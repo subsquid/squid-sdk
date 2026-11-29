@@ -3,8 +3,9 @@ import {BlockBatch, BlockRef, BlockStream, DataSource, StreamRequest, isForkExce
 import type {MetricsSink} from '@subsquid/util-internal-processor-tools'
 import {FiniteRange} from '@subsquid/util-internal-range'
 
-import {safeReturn, withTimeout} from './async'
+import {safeReturn} from './async'
 import {ProbeResult} from './capability'
+import {Claims, type HeightKind} from './claims'
 import {SourceErrorInfo, capabilityFailure, classifyError, freshnessFailure} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
@@ -88,28 +89,16 @@ export interface PaceReport {
     rates: PaceRates
 }
 
-/** Which of a source's claimed heights a stream is measured against. */
-type HeightKind = 'latest' | 'finalized'
-
-/** A polled claim: `height` is `undefined` when the poll failed. */
-interface ClaimedHeight {
-    height: number | undefined
-    at: number
-}
-
 /**
- * The two heights the supervisor tracks per source, kept apart on purpose.
+ * The two heights the supervisor tracks per source are kept apart on purpose:
  *
- * - `served`: the highest block the source actually delivered on the current stream. It is
- *   verified by the data itself, and only the active source moves it.
- * - `claimed`: what the source says it can serve (`getHead()` / `getFinalizedHead()`, i.e. Portal
- *   `/head` and `/finalized-head`, RPC `eth_blockNumber` or the `finalized` tag). Informative but
- *   unverified: a source can claim blocks it then fails to deliver, or lag behind its own claim.
+ * - served: the highest block the source actually delivered on the current stream (`#served`). It
+ *   is verified by the data itself, and only the active source moves it.
+ * - claimed: what the source says it can serve (`getHead()` / `getFinalizedHead()`, i.e. Portal
+ *   `/head` and `/finalized-head`, RPC `eth_blockNumber` or the `finalized` tag), held by
+ *   {@link Claims}. Informative but unverified: a source can claim blocks it then fails to deliver,
+ *   or lag behind its own claim.
  */
-interface SourceHeights {
-    served: number | undefined
-    claimed: Record<HeightKind, ClaimedHeight | undefined>
-}
 
 /**
  * Per-stream state. A `FallbackDataSource` drives one stream at a time (a second one opened while
@@ -194,7 +183,7 @@ export interface FallbackDataSourceOptions<B> {
  * the finalized high-watermark is the stateful target's job, not this stateless source's.
  *
  * **Served vs claimed heights.** Every decision distinguishes what a source has *served* (blocks it
- * delivered, see {@link SourceHeights}) from what it *claims* (its head endpoints). The stream's
+ * delivered) from what it *claims* (its head endpoints, see {@link Claims}). The stream's
  * served `frontier` is the last block delivered from any source. Comparisons are like for like by
  * default: claims are compared with claims (is the active source itself behind?), served with
  * served. Where a claim is compared with the served frontier, the comment at that comparison says
@@ -239,8 +228,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     /** The most recently started stream, for metrics (see {@link StreamState}). */
     #lastStream: StreamState | undefined
-    /** Served and claimed heights per source, see {@link SourceHeights}. */
-    #heights: SourceHeights[]
+    /** Per source: the highest block it delivered on the current stream. */
+    #served: (number | undefined)[]
+    /** Per source: what it claims it can serve, see {@link Claims}. */
+    private claims: Claims
     /** Guards against firing a second capability probe for a source while one is still in flight. */
     #capabilityProbing: boolean[] = []
     /** Per source: how long eager switch-up stays away after a failure for not delivering. */
@@ -261,7 +252,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.policy = resolvePolicy(options.policy)
         this.health = this.sources.map((s) => new SourceHealth(this.policy, !!s.probeCapability))
         this.selector = new Selector(this.health)
-        this.#heights = this.sources.map(() => ({served: undefined, claimed: {latest: undefined, finalized: undefined}}))
+        this.#served = this.sources.map(() => undefined)
+        this.claims = new Claims(this.sources.length, this.policy, {
+            request: (i, kind) => {
+                let source = this.sources[i].source
+                return kind === 'finalized' ? source.getFinalizedHead() : source.getHead()
+            },
+            // A head query *is* the liveness signal: a success records a liveness pass, which
+            // resets the consecutive-fail counter so earlier transient blips don't accumulate toward
+            // `livenessFailThreshold` across intervening successes. A failure is gated on that
+            // threshold rather than condemning the source on a single blip.
+            passed: (i) => this.health[i].onLivenessPass(),
+            failed: (i, e) => this.failSource(i, classifyError('liveness', e)),
+        })
         this.#reclaimBackoff = this.sources.map(() => ({
             failures: 0,
             delayMs: 0,
@@ -380,7 +383,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let st: StreamState = {kind: finalized ? 'finalized' : 'latest', frontier: req.from - 1, lagArmed: false}
         this.#lastStream = st
         // Served heights are per stream: a new stream has not been served anything yet.
-        for (let h of this.#heights) h.served = undefined
+        this.#served.fill(undefined)
 
         try {
             let exhausted = new Set<number>()
@@ -431,7 +434,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                                 ? this.getBlockRef(batch.blocks[batch.blocks.length - 1])
                                 : undefined
                             // Served as soon as it is delivered, whatever the consumer does with it.
-                            if (lastRef) this.#heights[active].served = lastRef.number
+                            if (lastRef) this.#served[active] = lastRef.number
                             let handedOver = this.policy.clock()
                             yield batch
                             // Time the consumer held the batch, as opposed to `waitedMs` above.
@@ -518,25 +521,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
-                // bound would fail over a healthy-but-busy source. A timeout is a liveness failure.
-                let timeoutMs = this.policy.activeHeadTimeoutMs
-                let head = await withTimeout(
-                    this.requestClaim(active, kind),
-                    timeoutMs,
-                    () => new Error(`head delegation timed out after ${timeoutMs}ms`),
-                )
-                this.#heights[active].claimed[kind] = {height: head.number, at: this.policy.clock()}
-                // A head query *is* the liveness signal (cf. `pollClaim`): a success records a
-                // liveness pass, which resets the consecutive-fail counter so earlier transient blips
-                // don't accumulate toward `livenessFailThreshold` across intervening successes.
-                this.health[active].onLivenessPass()
-                return head
-            } catch (e) {
-                // Gate the failure on the liveness-fail threshold rather than condemning the source on
-                // a single blip — head and stream share one `SourceHealth`, so an over-eager mark here
-                // would needlessly switch an otherwise-healthy stream. A below-threshold fail leaves
-                // the source eligible, so this retries it (transient-friendly) before failing over.
-                this.failSource(active, classifyError('liveness', e))
+                // bound would fail over a healthy-but-busy source. Success and failure are liveness
+                // signals (see `ClaimRole`), and the answer is recorded as the source's claim.
+                return await this.claims.request(active, kind, 'delegated')
+            } catch {
+                // The failure counted toward the liveness-fail threshold. Head and stream share one
+                // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
+                // retries it (transient-friendly) before failing over.
                 this.exhaust(active, exhausted)
             }
         }
@@ -602,8 +593,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 health: this.health[i].state,
                 active: this.activeIndex === i,
                 cause: this.health[i].cause,
-                servedHeight: this.#heights[i].served,
-                claimedHeight: this.#heights[i].claimed[kind]?.height,
+                servedHeight: this.#served[i],
+                claimedHeight: this.claims.last(i, kind)?.height,
             })),
             pace: this.#pace,
         }
@@ -628,54 +619,50 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let active = this.activeIndex
         if (active == null) return 0
         let kind = this.#lastStream?.kind ?? 'latest'
-        let mine = this.#heights[active].claimed[kind]?.height
+        let mine = this.claims.last(active, kind)?.height
         if (mine == null) return 0
         let others: number | undefined
-        for (let i = 0; i < this.sources.length; i++) {
-            if (i === active || this.health[i].state === 'unhealthy') continue
-            let h = this.#heights[i].claimed[kind]?.height
+        for (let i of this.eligibleOthers(active)) {
+            let h = this.claims.last(i, kind)?.height
             if (h != null && (others == null || h > others)) others = h
         }
         return others == null ? 0 : Math.max(0, others - mine)
     }
 
+    /** The sources other than `active` that are not `unhealthy`. */
+    private eligibleOthers(active: number): number[] {
+        let out: number[] = []
+        for (let i = 0; i < this.sources.length; i++) {
+            if (i !== active && this.health[i].state !== 'unhealthy') out.push(i)
+        }
+        return out
+    }
+
     /**
      * The best height the *other* eligible sources claim — an independent reference that avoids
      * the circular-lag trap (a source that stalls head and data together reads lag ≈ 0 against its
-     * own claim). Excludes `unhealthy` sources so a flagged-bad one can't define the tip. Claims are
-     * cached for `headTtlMs` to bound the probe rate.
+     * own claim). Excludes `unhealthy` sources so a flagged-bad one can't define the tip. Read with
+     * `since` (see {@link Claims}): cached for `headTtlMs` by default to bound the probe rate. The
+     * polls are standby polls, see {@link pollStandbys}.
      */
-    private async othersBestClaim(active: number, st: StreamState, fresh = false): Promise<number | undefined> {
-        let results = await Promise.all(
-            this.sources.map((_, i) =>
-                i === active || this.health[i].state === 'unhealthy'
-                    ? Promise.resolve(undefined)
-                    : this.pollClaim(i, st, fresh),
-            ),
-        )
-        let vals = results.filter((h): h is number => h != null)
-
-        return vals.length ? Math.max(...vals) : undefined
-    }
-
-    /** Whether the claims of all the other eligible sources were polled at or after `since`. */
-    private othersPolledSince(active: number, kind: HeightKind, since: number): boolean {
-        for (let i = 0; i < this.sources.length; i++) {
-            if (i === active || this.health[i].state === 'unhealthy') continue
-            let claim = this.#heights[i].claimed[kind]
-            if (claim == null || claim.at < since) return false
-        }
-        return true
+    private async othersBestClaim(
+        active: number,
+        st: StreamState,
+        since = this.claims.cacheBound(),
+    ): Promise<number | undefined> {
+        let heights = await this.pollStandbys(this.eligibleOthers(active), st, since)
+        let known = heights.filter((h): h is number => h != null)
+        return known.length ? Math.max(...known) : undefined
     }
 
     /**
-     * The stream's delivery lag right now, against claims polled now rather than cached ones. Used
-     * where two lags are compared over time: claims of different ages would distort that by what
-     * the chain produced in the meantime (up to `headTtlMs`, plus the time the boundary's own
+     * The stream's delivery lag right now, against claims requested now rather than cached ones.
+     * Used where two lags are compared over time: claims of different ages would distort that by
+     * what the chain produced in the meantime (up to `headTtlMs`, plus the time the boundary's own
      * requests took; a whole finality step on a finalized stream).
      */
     private async exactDeliveryLag(st: StreamState, active: number): Promise<number | undefined> {
-        let others = await this.othersBestClaim(active, st, true)
+        let others = await this.othersBestClaim(active, st, this.policy.clock())
         st.deliveryLag = others == null ? undefined : others - st.frontier
         // The gauges follow, as in `laggingTooFar`: they have to show the lag that is acted on.
         this.chainHead = others == null ? st.frontier : Math.max(others, st.frontier)
@@ -683,73 +670,20 @@ export class FallbackDataSource<B> implements DataSource<B> {
         return st.deliveryLag
     }
 
-    /** Ask source `i` for its claimed height of the given kind. */
-    private requestClaim(i: number, kind: HeightKind): Promise<BlockRef> {
-        let source = this.sources[i].source
-        return kind === 'finalized' ? source.getFinalizedHead() : source.getHead()
-    }
-
     /**
-     * A standby's claimed height for the current stream kind, cached for `headTtlMs` and
-     * time-boxed by `headPollTimeoutMs`. The poll doubles as the liveness probe: a success counts
-     * toward the passes that promote a standby to `healthy` (without which it could never be
-     * switched up to) and (re)confirms its capability; a failure counts as a liveness failure.
-     * `null` timeout defers to the underlying client's own request timeout.
+     * Standby claims for the current stream kind, read with `since` and time-boxed by
+     * `headPollTimeoutMs`. A poll doubles as the liveness probe: a success counts toward the passes
+     * that promote a standby to `healthy` (without which it could never be switched up to); a
+     * failure counts as a liveness failure. A standby with a known claim (it is reachable) is also
+     * given its capability probe, if it still needs one. `null` timeout defers to the underlying
+     * client's own request timeout.
      */
-    private async pollClaim(i: number, st: StreamState, fresh = false): Promise<number | undefined> {
-        let kind = st.kind
-        let now = this.policy.clock()
-        let cached = this.#heights[i].claimed[kind]
-        if (!fresh && cached && now - cached.at < this.policy.headTtlMs) return cached.height
-
-        let timeoutMs = this.policy.headPollTimeoutMs
-        try {
-            let head = await withTimeout(
-                this.requestClaim(i, kind),
-                timeoutMs,
-                () => new Error(`head poll timed out after ${timeoutMs}ms`),
-            )
-            this.#heights[i].claimed[kind] = {height: head.number, at: now}
-            this.health[i].onLivenessPass()
-            this.#maybeProbeCapability(i, st)
-            return head.number
-        } catch (e) {
-            this.#heights[i].claimed[kind] = {height: undefined, at: now}
-            this.failSource(i, classifyError('liveness', e))
-            return undefined
-        }
-    }
-
-    /**
-     * The *active* source's claimed height. Time-boxed by `activeHeadTimeoutMs` rather than the
-     * standby bound, because the request queues behind the source's own batch requests. A failure
-     * returns `undefined` ("not known") and is not counted against the source: the stream itself is
-     * its liveness signal. `fresh` skips the cache, for the idle check, where a claim polled a few
-     * seconds ago can predate the blocks just delivered.
-     */
-    private async activeClaim(
-        active: number,
-        st: StreamState,
-        fresh: boolean,
-    ): Promise<{height: number | undefined; cached: boolean}> {
-        let kind = st.kind
-        let now = this.policy.clock()
-        let cached = this.#heights[active].claimed[kind]
-        if (!fresh && cached?.height != null && now - cached.at < this.policy.headTtlMs) {
-            return {height: cached.height, cached: true}
-        }
-        try {
-            let timeoutMs = this.policy.activeHeadTimeoutMs
-            let head = await withTimeout(
-                this.requestClaim(active, kind),
-                timeoutMs,
-                () => new Error(`head request timed out after ${timeoutMs}ms`),
-            )
-            this.#heights[active].claimed[kind] = {height: head.number, at: now}
-            return {height: head.number, cached: false}
-        } catch {
-            return {height: undefined, cached: false}
-        }
+    private async pollStandbys(which: number[], st: StreamState, since: number): Promise<(number | undefined)[]> {
+        let heights = await Promise.all(which.map((i) => this.claims.get(i, st.kind, 'standby', since)))
+        which.forEach((i, k) => {
+            if (heights[k] != null) this.#maybeProbeCapability(i, st)
+        })
+        return heights
     }
 
     /**
@@ -759,11 +693,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * a failover, which is exactly when a recovered primary needs to be noticed.
      */
     private async probeHigherPreference(active: number, st: StreamState): Promise<void> {
-        await Promise.all(
-            this.sources.map((_, i) =>
-                i < active && this.health[i].state !== 'unhealthy' ? this.pollClaim(i, st) : Promise.resolve(undefined),
-            ),
-        )
+        let higher = this.eligibleOthers(active).filter((i) => i < active)
+        if (higher.length > 0) await this.pollStandbys(higher, st, this.claims.cacheBound())
     }
 
     /**
@@ -778,7 +709,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let probe = this.sources[i].probeCapability
         if (!probe || this.health[i].capabilityConfirmed || this.#capabilityProbing[i]) return
 
-        let claimed = this.#heights[i].claimed[st.kind]?.height
+        let claimed = this.claims.last(i, st.kind)?.height
         if (claimed == null) return // need a claim to clamp off the tip; skip until one is known
 
         // Served vs claimed, on purpose: the probe targets the block the stream is about to read
@@ -829,7 +760,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             if (this.health[i].state !== 'healthy') continue
             // Failed over for not delivering what it claims: its claim says nothing new yet.
             if (now < this.#reclaimBackoff[i].notBefore) continue
-            let claimed = this.#heights[i].claimed[st.kind]?.height
+            let claimed = this.claims.last(i, st.kind)?.height
             if (claimed == null || claimed + tolerance >= st.frontier) return i
         }
         return undefined
@@ -883,8 +814,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
     private worthFailingOver(active: number, supplyRate: number): boolean {
         let now = this.policy.clock()
         let better: number | undefined
-        for (let i = 0; i < this.sources.length; i++) {
-            if (i === active || this.health[i].state === 'unhealthy') continue
+        for (let i of this.eligibleOthers(active)) {
             let b = this.#reclaimBackoff[i]
             if (now >= b.notBefore) return true
             if (b.supplyRate == null || b.supplyRate <= supplyRate) continue
@@ -935,11 +865,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let others = await this.othersBestClaim(active, st)
         if (others != null && !st.lagArmed && others >= frontier && others - frontier <= maxLag) {
             // About to arm. A cached claim is an older, lower one, and would make a stream that never
-            // got this close look as if it had, so arm only against claims polled at this boundary.
-            // With several standbys their caches rarely expire together: poll them all if needed.
-            if (!this.othersPolledSince(active, st.kind, askedAt)) {
-                others = await this.othersBestClaim(active, st, true)
-            }
+            // got this close look as if it had, so arm only against claims requested at this
+            // boundary. With several standbys their caches rarely expire together: read them all
+            // with this boundary's bound (those already requested at it are reused).
+            others = await this.othersBestClaim(active, st, askedAt)
             if (others != null && others >= frontier && others - frontier <= maxLag) {
                 st.lagArmed = true // arm at tip (latched)
             }
@@ -972,14 +901,17 @@ export class FallbackDataSource<B> implements DataSource<B> {
             return false
         }
 
-        let claim = await this.activeClaim(active, st, emptyBatch)
+        // The active source's own claim, cached like the others'. A failed request is not held
+        // against it (see `ClaimRole`): its stream is its liveness signal.
+        let activeClaimed = await this.claims.get(active, st.kind, 'active', this.claims.cacheBound())
         // Claims expire independently: a freshly polled standby claim compared with an older cached
-        // active claim can show a deficit that is only the age difference. Refresh a cached value
-        // before acting on it (a value that was just requested needs no second request).
-        if (claim.cached && claim.height != null && others - claim.height > maxLag) {
-            claim = await this.activeClaim(active, st, true)
+        // active claim can show a deficit that is only the age difference. Before acting on a
+        // deficit, read the claim with this boundary's bound (one requested at it is reused). That
+        // also covers the idle check, where a claim from a few seconds ago can predate the blocks
+        // just delivered: a cached claim at or below the frontier always shows a deficit here.
+        if (activeClaimed != null && others - activeClaimed > maxLag) {
+            activeClaimed = await this.claims.get(active, st.kind, 'active', askedAt)
         }
-        let activeClaimed = claim.height
         if (activeClaimed == null) return false // not known: decide nothing, keep the grace timer
         // Served vs claimed of the *same* source: idle means it has served all it claims.
         let idle = emptyBatch && activeClaimed <= frontier
