@@ -9,48 +9,14 @@ import {Claims, type HeightKind} from './claims'
 import {SourceErrorInfo, capabilityFailure, classifyError, freshnessFailure} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
-import {
-    type PaceAssessment,
-    type PaceRates,
-    type PaceShortfall,
-    type PaceVerdict,
-    assessPace,
-    describePace,
-} from './pace'
+import {type PaceAssessment, type PaceRates, type PaceShortfall, type PaceVerdict, describePace} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
+import {ReclaimBackoff, afterTooSlow} from './reclaim'
 import {Selector} from './selector'
+import {StarvationWindow} from './starvation'
 
 /** Returned by the staleness-aware fetch when the active source must be failed over. */
 const STALE = Symbol('stale')
-
-/** The delay before a source failed for not delivering is taken back doubles up to this factor. */
-const MAX_RECLAIM_BACKOFF_FACTOR = 16
-
-/** Per-source record of failures for not delivering, see `FallbackPolicy.reclaimBackoffMs`. */
-interface ReclaimBackoff {
-    /** Such failures in a row, without a long enough spell of good service in between. */
-    failures: number
-    /** The delay applied after the last one. */
-    delayMs: number
-    /** Eager switch-up does not take the source back before this time. */
-    notBefore: number
-    /**
-     * The start of the current spell of good service: when the source was taken back, or when a
-     * starvation window on it was last judged too slow. Good service is time without such a
-     * verdict, in a backfill far behind the tip as much as near it. Kept per source, not per
-     * stream, because the batch processor opens a new stream after every chain reorganisation and
-     * no single one may last as long as the delay.
-     */
-    clearSince: number
-    /** The longest such spell since the last failure for not delivering. */
-    clearMs: number
-    /**
-     * How fast the source delivered when it last failed that way: blocks the stream advanced per
-     * millisecond of waiting on it. When every source has failed like this, the fastest one is
-     * the one to stay on.
-     */
-    supplyRate?: number
-}
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
 export interface FallbackMetrics {
@@ -126,32 +92,6 @@ interface StreamState {
     starvation?: StarvationWindow
     /** A starvation window on this stream found the active source fast enough: it showed its pace. */
     paceShown?: boolean
-}
-
-/**
- * Accounting for a spell in which the stream stays more than `maxLagBlocks` behind the other
- * sources' best claim: the measurements {@link assessPace} judges the source's pace from. Time
- * the supervisor itself spends (head polls between batches) counts for neither side.
- */
-interface StarvationWindow {
-    /** When the window opened. */
-    since: number
-    /** Time spent waiting on the active source for a batch since then. */
-    waitMs: number
-    /**
-     * Time the consumer held the delivered batches since then (parked at `yield`). It includes the
-     * consumer's own requests for the head, which go to the source.
-     */
-    consumerMs: number
-    /** The served frontier when the window opened. */
-    startFrontier: number
-    /** The other sources' best claim when the window opened, polled at that moment. */
-    startReference: number
-    /**
-     * Waiting time of the windows right before this one that found the source too slow, see
-     * `FallbackPolicy.slowdownGraceMs`.
-     */
-    slowMs: number
 }
 
 export interface RankedSource<B> {
@@ -234,8 +174,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
     private claims: Claims
     /** Guards against firing a second capability probe for a source while one is still in flight. */
     #capabilityProbing: boolean[] = []
-    /** Per source: how long eager switch-up stays away after a failure for not delivering. */
-    #reclaimBackoff: ReclaimBackoff[]
+    /** Per source: how long switch-up and selection stay away after a failure for not delivering. */
+    #reclaim: ReclaimBackoff[]
     /** Last source we drove, retained across an all-down gap so switch-counting stays correct. */
     #lastActive: number | undefined
     /** A stream is being read, see {@link runStream}. */
@@ -265,13 +205,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             passed: (i) => this.health[i].onLivenessPass(),
             failed: (i, e) => this.failSource(i, classifyError('liveness', e)),
         })
-        this.#reclaimBackoff = this.sources.map(() => ({
-            failures: 0,
-            delayMs: 0,
-            notBefore: 0,
-            clearSince: 0,
-            clearMs: 0,
-        }))
+        this.#reclaim = this.sources.map(() => new ReclaimBackoff(this.policy.reclaimBackoffMs))
     }
 
     /**
@@ -390,7 +324,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             for await (let active of this.selectActive(exhausted)) {
                 // Taken back: a spell of good service on this source starts now. A new stream on the
                 // source that was already being driven continues the spell (see `ReclaimBackoff`).
-                if (this.#lastActive !== active) this.#reclaimBackoff[active].clearSince = this.policy.clock()
+                if (this.#lastActive !== active) this.#reclaim[active].takenBack(this.policy.clock())
                 this.setActive(active)
                 st.lagExceededSince = undefined // a switch ends the lag episode
                 st.starvation = undefined
@@ -412,11 +346,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
                             let waitedMs = this.policy.clock() - asked
                             if (next === STALE) {
                                 // Source stopped delivering while a fresher source is ahead.
-                                this.failSource(
-                                    active,
-                                    freshnessFailure('stream', 'stale', 'no batch progress while a fresher source was ahead'),
-                                )
-                                this.exhaust(active, exhausted)
+                                let detail = 'no batch progress while a fresher source was ahead'
+                                this.condemn(active, freshnessFailure('stream', 'stale', detail), exhausted)
                                 break
                             }
                             if (next.done) return // bounded stream finished
@@ -446,42 +377,16 @@ export class FallbackDataSource<B> implements DataSource<B> {
                                 frontierHash = lastRef.hash
                             }
 
-                            if (await this.laggingTooFar(st, active, batch.blocks.length === 0)) {
-                                this.failSource(
-                                    active,
-                                    freshnessFailure('stream', 'lag', `fell behind the chain head by more than ${this.policy.maxLagBlocks} blocks`),
-                                )
-                                this.exhaust(active, exhausted)
+                            let verdict = await this.judgeBoundary(st, active, batch, waitedMs, consumerMs)
+                            if (verdict?.kind === 'fail') {
+                                this.condemn(active, verdict.cause, exhausted)
                                 break
                             }
-
-                            // The source may claim the tip and still not deliver it.
-                            let slow = await this.starvedBySource(st, active, waitedMs, consumerMs)
-                            if (slow != null) {
-                                let keptAwayMs = this.backOffReclaim(active, slow.supplyRate)
-                                let detail = [
-                                    `stayed more than ${this.policy.maxLagBlocks} blocks behind the chain head, and over`,
-                                    `${this.policy.maxStalenessMs}ms of waiting on it ${describePace(slow)}`,
-                                ]
-                                if (keptAwayMs > 0) detail.push(`(not preferred again for ${keptAwayMs}ms)`)
-                                this.failSource(active, freshnessFailure('stream', slow.shortfall!, detail.join(' ')))
-                                this.exhaust(active, exhausted)
+                            if (verdict?.kind === 'switch_up') {
+                                // Steer the re-selection past higher-preference sources that are
+                                // behind (or unproven); the next delivered batch clears the set.
+                                for (let i = 0; i < verdict.to; i++) exhausted.add(i)
                                 break
-                            }
-
-                            // Eager switch-up: reclaim a recovered higher-preference source at the
-                            // batch boundary (never mid-batch). Probe those candidates first so their
-                            // liveness/capability can recover them to `healthy` even when the freshness
-                            // head-polls are disabled — switch-up must not depend on that machinery.
-                            if (this.policy.preferPrimary === 'eager') {
-                                await this.probeHigherPreference(active, st)
-                                let up = this.pickSwitchUpTarget(active, st)
-                                if (up != null) {
-                                    // Steer the re-selection past higher-preference sources that are
-                                    // behind (or unproven); the next delivered batch clears the set.
-                                    for (let i = 0; i < up; i++) exhausted.add(i)
-                                    break
-                                }
                             }
                         }
                     } finally {
@@ -491,14 +396,51 @@ export class FallbackDataSource<B> implements DataSource<B> {
                     }
                 } catch (e) {
                     if (isForkException(e)) throw e // propagate; do NOT switch
-                    this.failSource(active, classifyError('stream', e))
-                    this.exhaust(active, exhausted)
+                    this.condemn(active, classifyError('stream', e), exhausted)
                     // re-select and resume from the served frontier on the next iteration
                 }
             }
         } finally {
             this.#streaming = false
         }
+    }
+
+    /**
+     * Everything decided at a batch boundary, in this order: the lag trigger, then starvation, then
+     * eager switch-up. Returns the first verdict that ends the stream on this source, or nothing.
+     */
+    private async judgeBoundary(
+        st: StreamState,
+        active: number,
+        batch: BlockBatch<B>,
+        waitedMs: number,
+        consumerMs: number,
+    ): Promise<{kind: 'fail'; cause: SourceErrorInfo} | {kind: 'switch_up'; to: number} | undefined> {
+        if (await this.laggingTooFar(st, active, batch.blocks.length === 0)) {
+            let detail = `fell behind the chain head by more than ${this.policy.maxLagBlocks} blocks`
+            return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
+        }
+
+        // The source may claim the tip and still not deliver it. Reads the lag `laggingTooFar` left.
+        let starved = await this.starvedBySource(st, active, waitedMs, consumerMs)
+        if (starved != null) return {kind: 'fail', cause: starved}
+
+        // Eager switch-up: reclaim a recovered higher-preference source at the batch boundary
+        // (never mid-batch). Probe those candidates first so their liveness/capability can recover
+        // them to `healthy` even when the freshness head-polls are disabled — switch-up must not
+        // depend on that machinery.
+        if (this.policy.preferPrimary === 'eager') {
+            await this.probeHigherPreference(active, st)
+            let up = this.pickSwitchUpTarget(active, st)
+            if (up != null) return {kind: 'switch_up', to: up}
+        }
+        return undefined
+    }
+
+    /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */
+    private condemn(i: number, cause: SourceErrorInfo, exhausted: Set<number>): void {
+        this.failSource(i, cause)
+        this.exhaust(i, exhausted)
     }
 
     /**
@@ -759,78 +701,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
         for (let i = 0; i < active; i++) {
             if (this.health[i].state !== 'healthy') continue
             // Failed over for not delivering what it claims: its claim says nothing new yet.
-            if (now < this.#reclaimBackoff[i].notBefore) continue
+            if (this.#reclaim[i].keptAway(now)) continue
             let claimed = this.claims.last(i, st.kind)?.height
             if (claimed == null || claimed + tolerance >= st.frontier) return i
         }
         return undefined
     }
 
-    /**
-     * Source `i` was just failed over for not delivering (see {@link starvedBySource}). It still
-     * claims the tip, and its claim is all eager switch-up can check, so keep switch-up away from it
-     * for `reclaimBackoffMs`, doubled for each such failure in a row. Selection (a new stream, a
-     * failover) passes it over as well while another source is eligible, see {@link selectActive}:
-     * otherwise every new stream would start on it again. If no other source is, it is used.
-     *
-     * A failure counts as a repeat unless the source, since it was taken back after the last one,
-     * served for longer than it was kept away without a starvation window on it being judged too
-     * slow (see `ReclaimBackoff.clearSince`). That holds in a backfill far behind the tip as much
-     * as near it. Time with no reference to compare against counts as such service.
-     */
-    private backOffReclaim(i: number, supplyRate: number): number {
-        let b = this.#reclaimBackoff[i]
-        if (b.clearMs > b.delayMs) b.failures = 0 // kept up for long enough: not a repeat
-        let factor = Math.min(2 ** b.failures, MAX_RECLAIM_BACKOFF_FACTOR)
-        b.failures += 1
-        b.delayMs = this.policy.reclaimBackoffMs * factor
-        b.notBefore = this.policy.clock() + b.delayMs
-        b.clearMs = 0
-        b.supplyRate = supplyRate
-        return b.delayMs
-    }
-
-    /**
-     * A starvation window on source `i` that opened at `since` found it too slow: the spell of good
-     * service ended when the window opened, and the next one starts now.
-     */
-    private endGoodService(i: number, since: number): void {
-        let b = this.#reclaimBackoff[i]
-        b.clearMs = Math.max(b.clearMs, since - b.clearSince)
-        b.clearSince = this.policy.clock()
-    }
-
-    /**
-     * The active source supplies blocks at `supplyRate` and would be failed over for not keeping
-     * up. Whether there is anything better to go to.
-     *
-     * If some other eligible source is not kept away, it is worth trying. If they all are, every
-     * source has recently been found too slow (a stretch of heavy blocks, say), and failing over
-     * would only alternate between them. Then the stream stays on the fastest of them: it goes back
-     * to one that supplied blocks faster than the active one, and holds otherwise, the way the
-     * staleness trigger holds in a chain stall. A source whose keep-away ends is tried again on the
-     * next judgement, so the hold is re-examined once per backoff period.
-     */
-    private worthFailingOver(active: number, supplyRate: number): boolean {
-        let now = this.policy.clock()
-        let better: number | undefined
-        for (let i of this.eligibleOthers(active)) {
-            let b = this.#reclaimBackoff[i]
-            if (now >= b.notBefore) return true
-            if (b.supplyRate == null || b.supplyRate <= supplyRate) continue
-            if (better == null || b.supplyRate > this.#reclaimBackoff[better].supplyRate!) better = i
-        }
-        if (better == null) return false
-        this.#reclaimBackoff[better].notBefore = now // back to the one that did better
-        return true
-    }
-
-    /** The sources eager switch-up and selection currently stay away from, see {@link backOffReclaim}. */
+    /** The sources eager switch-up and selection currently stay away from, see {@link ReclaimBackoff}. */
     private keptAway(): Set<number> {
         let now = this.policy.clock()
         let out = new Set<number>()
-        this.#reclaimBackoff.forEach((b, i) => {
-            if (now < b.notBefore) out.add(i)
+        this.#reclaim.forEach((b, i) => {
+            if (b.keptAway(now)) out.add(i)
         })
         return out
     }
@@ -948,7 +831,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * Served heights and time only: while the stream stays more than `maxLagBlocks` behind the
      * other sources' best claim (the delivery lag of the last boundary), the time it waits on the
      * source and the time the consumer holds the batches are added up. Each time the waiting
-     * exceeds `maxStalenessMs`, the window is judged by {@link assessPace}: is the source fast
+     * exceeds `maxStalenessMs`, the window is judged by `assessPace`: is the source fast
      * enough for the stream to keep up, given how fast the chain grows and how slow the consumer
      * is (up to `consumerHeadroom` times the chain)? Both references are claims polled at that
      * moment, not cached ones (see {@link exactDeliveryLag}); that costs one round of standby polls
@@ -960,7 +843,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      *   heavy blocks makes a source slower than the chain for a while without anything being wrong
      *   with it. A stream following the tip has no earlier window, so a source that slows down
      *   there gets no allowance;
-     * - there is nothing better to go to, see {@link worthFailingOver}.
+     * - there is nothing better to go to, see {@link afterTooSlow}.
      *
      * A consumer slower than the headroom never fails a source over that supplies the headroom; a
      * stream that starts behind (after a restart, say) on a source that cannot keep up is failed
@@ -973,15 +856,15 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * steady distance looks as if it caught up shortly before every new poll. Needs both
      * `maxLagBlocks` and `maxStalenessMs`.
      *
-     * Returns the assessment, with the source's supply rate (blocks per millisecond waited), when
-     * the source is to be failed over.
+     * Returns the failure cause when the source is to be failed over; it is then kept away from as
+     * {@link ReclaimBackoff} says.
      */
     private async starvedBySource(
         st: StreamState,
         active: number,
         waitedMs: number,
         consumerMs: number,
-    ): Promise<(PaceAssessment & {supplyRate: number}) | undefined> {
+    ): Promise<SourceErrorInfo | undefined> {
         let maxLag = this.policy.maxLagBlocks
         let maxWaitMs = this.policy.maxStalenessMs
         if (maxLag == null || maxWaitMs == null) {
@@ -994,13 +877,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let behind = st.deliveryLag != null && st.deliveryLag > maxLag
         let w = st.starvation
         if (w == null && !behind) return undefined
-        let judge = false
-        if (w != null) {
-            w.waitMs += waitedMs
-            w.consumerMs += consumerMs
-            judge = w.waitMs > maxWaitMs
-            if (behind && !judge) return undefined
-        }
+        w?.add(waitedMs, consumerMs)
+        let due = w?.due(maxWaitMs) ?? false
+        if (w != null && behind && !due) return undefined
         // A window opens, is judged, or looks caught up: each needs the exact lag.
         let lag = await this.exactDeliveryLag(st, active)
         if (lag == null || lag <= maxLag) {
@@ -1008,53 +887,55 @@ export class FallbackDataSource<B> implements DataSource<B> {
             this.#pace = undefined
             return undefined
         }
-        if (w != null && !judge) return undefined // only the cached claim said it had caught up
-        // The next window of the same spell; the wait for this batch is not counted in it.
+        if (w != null && !due) return undefined // only the cached claim said it had caught up
+
+        // The next window of the same spell starts now; the wait for this batch is not counted in it.
+        let now = this.policy.clock()
         let reference = st.frontier + lag
-        let next = (slowMs: number): StarvationWindow => ({
-            since: this.policy.clock(),
-            waitMs: 0,
-            consumerMs: 0,
-            startFrontier: st.frontier,
-            startReference: reference,
-            slowMs,
-        })
+        let open = (slowMs: number) => {
+            st.starvation = new StarvationWindow(now, st.frontier, reference, slowMs)
+        }
         if (w == null) {
-            st.starvation = next(0)
+            open(0)
             return undefined
         }
-        let advance = st.frontier - w.startFrontier
-        let pace = assessPace({
-            advance,
-            growth: reference - w.startReference,
-            waitMs: w.waitMs,
-            consumerMs: w.consumerMs,
-            wallMs: this.policy.clock() - w.since,
+
+        let j = w.judge(now, st.frontier, reference, {
             headroom: this.policy.consumerHeadroom,
+            slowdownGraceMs: this.policy.slowdownGraceMs,
+            paceShown: st.paceShown ?? false,
         })
-        if (pace.shortfall == null) {
+        if (j.outcome === 'passed') {
             st.paceShown = true
-            st.starvation = next(0)
-            this.reportPace(active, pace, pace.consumerTooSlow ? 'consumer_too_slow' : 'keeping_up')
+            open(0)
+            this.reportPace(active, j.pace, j.pace.consumerTooSlow ? 'consumer_too_slow' : 'keeping_up')
             return undefined
         }
-        this.endGoodService(active, w.since)
-        let slowMs = w.slowMs + w.waitMs
-        if (advance > 0 && st.paceShown && slowMs <= this.policy.slowdownGraceMs) {
-            st.starvation = next(slowMs)
-            this.reportPace(active, pace, 'slowdown_allowed')
+        this.#reclaim[active].foundSlow(w.since, now)
+        if (j.outcome === 'slowdown') {
+            open(j.slowMs)
+            this.reportPace(active, j.pace, 'slowdown_allowed')
             return undefined
         }
-        let supplyRate = advance / w.waitMs
-        if (!this.worthFailingOver(active, supplyRate)) {
-            st.starvation = next(slowMs)
-            this.reportPace(active, pace, 'no_better_source')
+        let others = this.eligibleOthers(active).map((index) => ({index, backoff: this.#reclaim[index]}))
+        let next = afterTooSlow(others, j.supplyRate, now)
+        if (next.kind === 'no_better_source') {
+            open(j.slowMs)
+            this.reportPace(active, j.pace, 'no_better_source')
             return undefined
         }
+        if (next.kind === 'back_to') this.#reclaim[next.index].release(now)
+
         st.starvation = undefined
         this.chainStalled = false
-        this.reportPace(active, pace, 'failed_over')
-        return {...pace, supplyRate}
+        this.reportPace(active, j.pace, 'failed_over')
+        let keptAwayMs = this.#reclaim[active].fail(j.supplyRate, now)
+        let detail = [
+            `stayed more than ${maxLag} blocks behind the chain head, and over`,
+            `${maxWaitMs}ms of waiting on it ${describePace(j.pace)}`,
+        ]
+        if (keptAwayMs > 0) detail.push(`(not preferred again for ${keptAwayMs}ms)`)
+        return freshnessFailure('stream', j.pace.shortfall!, detail.join(' '))
     }
 
     /**
