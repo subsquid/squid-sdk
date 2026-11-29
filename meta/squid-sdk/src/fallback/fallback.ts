@@ -1018,7 +1018,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * source and the time the consumer holds the batches are added up. Each time the waiting
      * exceeds `maxStalenessMs`, the window is judged by {@link assessPace}: is the source fast
      * enough for the stream to keep up, given how fast the chain grows and how slow the consumer
-     * is (up to `PIPELINE_HEADROOM` times the chain)? Both references are claims polled at that
+     * is (up to `consumerHeadroom` times the chain)? Both references are claims polled at that
      * moment, not cached ones (see {@link exactDeliveryLag}); that costs one round of standby polls
      * when a window opens and one when it is judged.
      *
@@ -1098,6 +1098,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             waitMs: w.waitMs,
             consumerMs: w.consumerMs,
             wallMs: this.policy.clock() - w.since,
+            headroom: this.policy.consumerHeadroom,
         })
         if (pace.shortfall == null) {
             st.paceShown = true

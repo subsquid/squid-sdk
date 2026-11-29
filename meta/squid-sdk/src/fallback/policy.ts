@@ -65,8 +65,8 @@ export interface FallbackPolicy {
      * source's pace is judged. Source and consumer run one after the other, so the source has to
      * supply enough for the stream as a whole to outpace the chain: with an instant consumer just
      * over the chain's rate, with a consumer at twice the chain's rate twice that. A consumer
-     * slower than twice the chain's rate is not compensated for: the source then only has to
-     * supply twice the chain's rate, and the consumer is reported as the bottleneck. A slow
+     * slower than `consumerHeadroom` times the chain's rate is not compensated for: the source then
+     * only has to supply that multiple, and the consumer is reported as the bottleneck. A slow
      * consumer on its own therefore never fails a source over, and a historical backfill that
      * makes headway is left alone. A source found too slow is failed over, except one that showed
      * its pace earlier on the stream and is slower for a while (`slowdownGraceMs`), and one with no
@@ -102,6 +102,20 @@ export interface FallbackPolicy {
      * `maxStalenessMs` of waiting finds it too slow.
      */
     slowdownGraceMs?: number
+    /**
+     * How fast the consumer is expected to be, as a multiple of the chain's block rate: the
+     * headroom it needs to catch up after falling behind. Source and consumer run one after the
+     * other, so the slower the consumer, the faster the source has to be for the stream to keep up
+     * (see `maxStalenessMs`). A consumer slower than this is not compensated for: the source then
+     * only has to supply this multiple of the chain's rate, and the consumer is reported as the
+     * stream's bottleneck (verdict `consumer_too_slow`, logged as a warning). Without such a floor,
+     * a consumer close to the chain's rate would demand a source of any speed, and one slower than
+     * the chain would fail every source over.
+     *
+     * Raise it to hold sources to a higher pace when the handler is known to be slow; a consumer
+     * below it is worth fixing in any case. Must be greater than 1. `2` by default.
+     */
+    consumerHeadroom?: number
     /**
      * How long the fallback stays away from a source that was failed over for not delivering (the
      * second part of `maxStalenessMs`). Such a source still claims the tip, and a claim is all
@@ -173,6 +187,7 @@ export interface ResolvedPolicy {
     finalizedLagGraceMs: number
     maxStalenessMs: number | null
     slowdownGraceMs: number
+    consumerHeadroom: number
     reclaimBackoffMs: number
     freshnessTickMs: number
     headTtlMs: number
@@ -194,6 +209,7 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     finalizedLagGraceMs: 60_000,
     maxStalenessMs: 180_000,
     slowdownGraceMs: 900_000,
+    consumerHeadroom: 2,
     reclaimBackoffMs: 1_800_000,
     freshnessTickMs: 1000,
     headTtlMs: 5000,
@@ -209,6 +225,11 @@ function orDefault<T>(value: T | undefined, fallback: T): T {
 }
 
 export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
+    let consumerHeadroom = p?.consumerHeadroom ?? DEFAULT_POLICY.consumerHeadroom
+    if (!(consumerHeadroom > 1)) {
+        // At 1 or below, a consumer as slow as the chain would need an infinitely fast source.
+        throw new RangeError(`fallback policy: consumerHeadroom must be greater than 1, got ${consumerHeadroom}`)
+    }
     return {
         preferPrimary: p?.preferPrimary ?? DEFAULT_POLICY.preferPrimary,
         allDownTimeoutMs: orDefault(p?.allDownTimeoutMs, DEFAULT_POLICY.allDownTimeoutMs),
@@ -220,6 +241,7 @@ export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
         finalizedLagGraceMs: p?.finalizedLagGraceMs ?? DEFAULT_POLICY.finalizedLagGraceMs,
         maxStalenessMs: orDefault(p?.maxStalenessMs, DEFAULT_POLICY.maxStalenessMs),
         slowdownGraceMs: p?.slowdownGraceMs ?? DEFAULT_POLICY.slowdownGraceMs,
+        consumerHeadroom,
         reclaimBackoffMs: p?.reclaimBackoffMs ?? DEFAULT_POLICY.reclaimBackoffMs,
         freshnessTickMs: p?.freshnessTickMs ?? DEFAULT_POLICY.freshnessTickMs,
         headTtlMs: p?.headTtlMs ?? DEFAULT_POLICY.headTtlMs,

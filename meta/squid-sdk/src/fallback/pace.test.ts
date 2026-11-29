@@ -9,6 +9,7 @@ const span = (advance: number, waitMs: number, consumerMs: number, more: Partial
     waitMs,
     consumerMs,
     wallMs: 10_000,
+    headroom: 2,
     ...more,
 })
 
@@ -61,6 +62,31 @@ describe('assessPace', () => {
             undefined,
             true,
         ],
+        // a higher headroom holds the source to more, a lower one to less
+        [
+            '2.5x source, 1.2x consumer, headroom 3',
+            span(250, 10_000, 20_833, {wallMs: 30_833, growth: 308, headroom: 3}),
+            'too_slow_for_pipeline',
+            true,
+        ],
+        [
+            '3.1x source, 1.2x consumer, headroom 3',
+            span(310, 10_000, 25_833, {wallMs: 35_833, growth: 358, headroom: 3}),
+            undefined,
+            true,
+        ],
+        [
+            '2x source, 2.1x consumer: compensated for with headroom 2, too slow with headroom 3',
+            span(200, 10_000, 9524, {wallMs: 19_524, growth: 195, headroom: 3}),
+            'too_slow_for_pipeline',
+            true,
+        ],
+        [
+            '1.6x source, 1.6x consumer, headroom 1.5: the consumer counts as fast, the source is too slow for it',
+            span(160, 10_000, 10_000, {wallMs: 20_000, growth: 200, headroom: 1.5}),
+            'too_slow_for_pipeline',
+            false,
+        ],
     ] as const)('%s', (_name, s, shortfall, consumerTooSlow) => {
         let p = assessPace(s)
         expect(p.shortfall).toBe(shortfall)
@@ -69,7 +95,7 @@ describe('assessPace', () => {
 
     it('reports the rates in blocks per second, with what the source needs', () => {
         // source 15/s, consumer 21.4/s, chain 10/s: needs 10 * 21.4 / 11.4 = 18.75
-        let p = assessPace({advance: 60, growth: 68, waitMs: 4000, consumerMs: 2800, wallMs: 6800})
+        let p = assessPace({advance: 60, growth: 68, waitMs: 4000, consumerMs: 2800, wallMs: 6800, headroom: 2})
         expect(p.rates.source).toBe(15)
         expect(p.rates.chain).toBe(10)
         expect(p.rates.consumer).toBeCloseTo(21.43, 2)
@@ -77,6 +103,7 @@ describe('assessPace', () => {
 
         let slowConsumer = assessPace(span(150, 10_000, 10_000, {wallMs: 20_000, growth: 200}))
         expect(slowConsumer.rates.needed).toBe(20) // 2x the chain
+        expect(assessPace(span(150, 10_000, 10_000, {wallMs: 20_000, growth: 200, headroom: 3})).rates.needed).toBe(30)
         expect(assessPace(span(150, 10_000, 0)).rates).toEqual({source: 15, chain: 10, consumer: undefined, needed: 10})
         expect(assessPace(span(0, 10_000, 5000, {growth: 0})).rates.needed).toBe(0)
     })
@@ -85,7 +112,7 @@ describe('assessPace', () => {
         [span(0, 10_000, 0), 'delivered no blocks while the chain made 10 blocks/s'],
         [span(50, 10_000, 0), 'slower than the chain (source 5 blocks/s'],
         [
-            {advance: 60, growth: 68, waitMs: 4000, consumerMs: 2800, wallMs: 6800},
+            {advance: 60, growth: 68, waitMs: 4000, consumerMs: 2800, wallMs: 6800, headroom: 2},
             'faster than the chain but too slow for the consumer: needs 19 blocks/s',
         ],
         [
@@ -93,6 +120,10 @@ describe('assessPace', () => {
             'slower than the 20 blocks/s it needs with a slow consumer, 2x the chain',
         ],
         [span(250, 10_000, 20_833, {wallMs: 30_833, growth: 308}), 'the consumer is the bottleneck'],
+        [
+            span(250, 10_000, 20_833, {wallMs: 30_833, growth: 308, headroom: 3}),
+            'slower than the 30 blocks/s it needs with a slow consumer, 3x the chain',
+        ],
         [
             span(150, 10_000, 0),
             'the source keeps up (source 15 blocks/s while waited on, chain 10 blocks/s, consumer took no measurable time)',

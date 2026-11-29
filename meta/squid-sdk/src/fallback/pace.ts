@@ -9,21 +9,18 @@
  *
  *     needed = 1 / (1/X - 1/C)      (X with an instant consumer, 2X with one at 2X)
  *
- * A consumer slower than {@link PIPELINE_HEADROOM} times the chain is not compensated for: the
- * source then only needs that many times the chain's rate, and the consumer is reported as the
- * bottleneck. Without that floor, a consumer close to the chain's rate would demand a source of
- * any speed, and one slower than the chain would fail every source over.
+ * A consumer slower than `headroom` times the chain (`FallbackPolicy.consumerHeadroom`) is not
+ * compensated for: the source then only needs that many times the chain's rate, and the consumer
+ * is reported as the bottleneck. Without that floor, a consumer close to the chain's rate would
+ * demand a source of any speed, and one slower than the chain would fail every source over.
  */
-
-/** A consumer slower than this many times the chain's rate is the stream's bottleneck. */
-export const PIPELINE_HEADROOM = 2
 
 /**
  * Why a source is too slow. Bounded, so it doubles as the failure `reason` label:
  * - `no_delivery`: it delivered nothing;
  * - `slower_than_chain`: it supplies fewer blocks than the chain makes, whatever the consumer;
  * - `too_slow_for_pipeline`: faster than the chain, but not fast enough for the consumer (or, with
- *   a consumer slower than the headroom, for {@link PIPELINE_HEADROOM} times the chain's rate).
+ *   a consumer slower than the headroom, for the headroom times the chain's rate).
  */
 export type PaceShortfall = 'no_delivery' | 'slower_than_chain' | 'too_slow_for_pipeline'
 
@@ -49,6 +46,8 @@ export interface PaceSpan {
     consumerMs: number
     /** Wall time of the span. */
     wallMs: number
+    /** `FallbackPolicy.consumerHeadroom`: a multiple of the chain's rate, greater than 1. */
+    headroom: number
 }
 
 /** Rates in blocks per second. `consumer` is absent when the consumer took no measurable time. */
@@ -66,8 +65,10 @@ export interface PaceRates {
 export interface PaceAssessment {
     /** Set when the source is too slow. */
     shortfall?: PaceShortfall
-    /** The consumer is slower than {@link PIPELINE_HEADROOM} times the chain. */
+    /** The consumer is slower than the headroom times the chain. */
     consumerTooSlow: boolean
+    /** The headroom it was judged with. */
+    headroom: number
     rates: PaceRates
 }
 
@@ -76,13 +77,13 @@ export interface PaceAssessment {
  * fast as needed is too slow, and a source that delivers nothing while the chain stands still is too.
  */
 export function assessPace(span: PaceSpan): PaceAssessment {
-    let {advance: a, waitMs: w, consumerMs: c, wallMs: wall} = span
+    let {advance: a, waitMs: w, consumerMs: c, wallMs: wall, headroom: h} = span
     let g = Math.max(0, span.growth) // a reference that went down is a chain that did not grow
     // consumer rate a/c below H·g/wall
-    let consumerTooSlow = g > 0 && a * wall < PIPELINE_HEADROOM * g * c
+    let consumerTooSlow = g > 0 && a * wall < h * g * c
     // Too slow for a slow consumer: not above H·g/wall. Otherwise: the stream as a whole (source
     // and consumer time) not faster than the chain.
-    let enough = consumerTooSlow ? a * wall > PIPELINE_HEADROOM * g * w : a * wall > g * (w + c)
+    let enough = consumerTooSlow ? a * wall > h * g * w : a * wall > g * (w + c)
 
     let shortfall: PaceShortfall | undefined
     if (!enough) {
@@ -95,10 +96,10 @@ export function assessPace(span: PaceSpan): PaceAssessment {
     let chain = (1000 * g) / wall
     let consumer = c > 0 ? (1000 * a) / c : undefined
     let needed: number
-    if (consumerTooSlow) needed = PIPELINE_HEADROOM * chain
+    if (consumerTooSlow) needed = h * chain
     else if (consumer == null || chain === 0) needed = chain
     else needed = (chain * consumer) / (consumer - chain) // consumer >= H·chain > chain here
-    return {shortfall, consumerTooSlow, rates: {source, chain, consumer, needed}}
+    return {shortfall, consumerTooSlow, headroom: h, rates: {source, chain, consumer, needed}}
 }
 
 /** One line for the logs and for the failure detail. */
@@ -114,11 +115,11 @@ export function describePace(p: PaceAssessment): string {
             return `the source is slower than the chain (${rates})`
         case 'too_slow_for_pipeline':
             return p.consumerTooSlow
-                ? `the source is slower than the ${f(r.needed)} it needs with a slow consumer, ${PIPELINE_HEADROOM}x the chain (${rates})`
+                ? `the source is slower than the ${f(r.needed)} it needs with a slow consumer, ${p.headroom}x the chain (${rates})`
                 : `the source is faster than the chain but too slow for the consumer: needs ${f(r.needed)} (${rates})`
         default:
             return p.consumerTooSlow
-                ? `the consumer is the bottleneck: slower than ${PIPELINE_HEADROOM}x the chain; the source keeps up (${rates})`
+                ? `the consumer is the bottleneck: slower than ${p.headroom}x the chain (consumerHeadroom); the source keeps up (${rates})`
                 : `the source keeps up (${rates})`
     }
 }

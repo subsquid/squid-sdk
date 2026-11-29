@@ -1678,29 +1678,45 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         expect(t.fb.health[0].cause?.detail).toContain('needs with a slow consumer')
     })
 
-    it('keeps a source at twice the chain\'s rate when the consumer is slower than that', async () => {
-        // As above, with the source delivering 80 blocks per 4 s wait (2x the chain's 10 blocks/s)
-        // plus one more: it supplies the headroom, so the consumer is reported as the bottleneck.
-        let t = setup(async function* (req, env) {
-            let n = req.from
-            yield batch([blk(n++)])
-            for (let i = 0; i < 120; i++) {
-                env.wait(4000)
-                env.advanceChain(40)
-                yield batch(Array.from({length: 81}, () => blk(n++)))
-                env.advanceChain(80)
+    for (let [consumerHeadroom, kept] of [
+        [undefined, true],
+        [3, false],
+    ] as const) {
+        let name = `${kept ? 'keeps' : 'fails over'} a source at twice the chain's rate with a slow consumer`
+        it(`${name} (consumerHeadroom ${consumerHeadroom ?? 'default'})`, async () => {
+            // The source delivers 81 blocks per 4 s wait, just over 2x the chain's 10 blocks/s; the
+            // consumer handles about the chain's rate. With the default headroom of 2 the source
+            // supplies enough and the consumer is reported as the bottleneck; with 3 it does not.
+            let t = setup(
+                async function* (req, env) {
+                    let n = req.from
+                    yield batch([blk(n++)])
+                    for (let i = 0; i < 120; i++) {
+                        env.wait(4000)
+                        env.advanceChain(40)
+                        yield batch(Array.from({length: 81}, () => blk(n++)))
+                        env.advanceChain(80)
+                    }
+                },
+                consumerHeadroom == null ? {} : {consumerHeadroom},
+            )
+            let verdicts = new Set<string>()
+            for await (let _ of t.fb.getStream({from: 100})) {
+                let p = t.fb.metrics().pace
+                if (p) verdicts.add(p.verdict)
+                if (t.fb.activeIndex !== 0) break
+                t.consume(8000) // 81 blocks in 8 s: about the chain's rate
+            }
+            if (kept) {
+                expect(t.fb.activeIndex).toBe(0)
+                expect([...verdicts]).toEqual(['consumer_too_slow'])
+            } else {
+                expect(t.fb.activeIndex).toBe(1)
+                expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
+                expect(t.fb.health[0].cause?.detail).toContain('it needs with a slow consumer, 3x the chain')
             }
         })
-        let verdicts = new Set<string>()
-        for await (let _ of t.fb.getStream({from: 100})) {
-            let p = t.fb.metrics().pace
-            if (p) verdicts.add(p.verdict)
-            if (t.fb.activeIndex !== 0) break
-            t.consume(8000) // 81 blocks in 8 s: about the chain's rate
-        }
-        expect(t.fb.activeIndex).toBe(0)
-        expect([...verdicts]).toEqual(['consumer_too_slow'])
-    })
+    }
 
     it('keeps a primary that is working through a backlog and getting closer to the tip', async () => {
         // The stream arms at the tip, then the chain jumps 6000 blocks ahead. The source is the

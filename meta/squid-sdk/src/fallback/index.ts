@@ -13,7 +13,7 @@ export {
 } from './fallback'
 
 // The pace judgement behind `FallbackMetrics.pace` and the slow-source failure reasons.
-export {type PaceVerdict, type PaceShortfall, type PaceRates, PIPELINE_HEADROOM} from './pace'
+export {type PaceVerdict, type PaceShortfall, type PaceRates} from './pace'
 
 // Failover policy, its default, and the all-sources-down error.
 export {type FallbackPolicy, DEFAULT_POLICY, type Health, AllSourcesDownError} from './policy'
