@@ -3143,3 +3143,173 @@ describe('FallbackDataSource — active capability confirmation', () => {
         expect(fb.metrics().sources[0].health).toBe('healthy')
     })
 })
+
+describe('FallbackDataSource — per-stream state across a switch', () => {
+    it('reports the claims of the kind the stream reads', async () => {
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
+            },
+            {head: async () => ({number: 200, hash: '0x'}), finalizedHead: async () => ({number: 150, hash: '0x'})},
+        )
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null})
+        await fb.getHead()
+        await fb.getFinalizedHead()
+
+        await collect(fb.getFinalizedStream({from: 1, to: 2}))
+        expect(fb.metrics().sources[0].claimedHeight).toBe(150)
+        await collect(fb.getStream({from: 3, to: 4}))
+        expect(fb.metrics().sources[0].claimedHeight).toBe(200)
+    })
+
+    it('gives the next source its own finalized grace period', async () => {
+        // A finalized stream on s0, idle at its own head from t=10 s, so its grace period runs; at
+        // t=50 s its stream fails. s1 is idle at its own head too: it gets a full 60 s of its own
+        // from its first empty batch (t=60 s), not the 10 s left of s0's. s2 is the reference.
+        let now = 0
+        let idle = (fails: boolean) =>
+            new MockSource(
+                async function* (req) {
+                    if (req.from === 1) yield batch([blk(1)])
+                    for (let i = 0; i < 30; i++) {
+                        now += 10_000
+                        if (fails && now >= 50_000) throw new Error('s0 down')
+                        yield batch([])
+                    }
+                },
+                {finalizedHead: async () => ({number: 1, hash: '0x'})},
+            )
+        let s0 = idle(true)
+        let s1 = idle(false)
+        let s2 = new MockSource(
+            async function* (req) {
+                yield batch([blk(req.from)])
+            },
+            {finalizedHead: async () => ({number: 900, hash: '0x'})},
+        )
+        let fb = fallback([s0, s1, s2], {
+            maxLagBlocks: 10,
+            maxStalenessMs: null,
+            headTtlMs: 0,
+            cooldownMs: 1e9,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+
+        let leftS1At: number | undefined
+        for await (let _ of fb.getFinalizedStream({from: 1, to: 2})) {
+            if (fb.activeIndex === 2) leftS1At ??= now
+        }
+        expect(s1.calls).toHaveLength(1)
+        expect(leftS1At).toBeGreaterThanOrEqual(120_000)
+    })
+
+    it('opens a new starvation window, and reports no pace, after a switch', async () => {
+        // The chain makes a block a second. s0 and s1 each deliver one block per 5 s of waiting.
+        // s0 falls behind and fails with 150 s of its window used; s1 gets its own 180 s before it
+        // is judged, and the pace s0 left behind is gone once s1 is driven. s2 keeps up.
+        let now = 0
+        let tip = () => 100 + Math.floor(now / 1000)
+        let claim = async () => ({number: tip(), hash: '0x'})
+        let slow = (failAt?: number) =>
+            new MockSource(
+                async function* (req) {
+                    let n = req.from
+                    while (true) {
+                        now += 5000
+                        if (failAt != null && now >= failAt) throw new Error('down')
+                        yield batch([blk(n++)])
+                    }
+                },
+                {head: claim},
+            )
+        let s0 = slow(200_000)
+        let s1 = slow()
+        let s2 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    let blocks: TestBlock[] = []
+                    while (n <= tip()) blocks.push(blk(n++))
+                    yield batch(blocks)
+                }
+            },
+            {head: claim},
+        )
+        let fb = fallback([s0, s1, s2], {
+            maxLagBlocks: 10,
+            maxStalenessMs: 180_000,
+            slowdownGraceMs: 0,
+            headTtlMs: 0,
+            cooldownMs: 1e9,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+
+        let onS1At: number | undefined
+        let leftS1At: number | undefined
+        let paceOnS1: (string | undefined)[] = []
+        for await (let _ of fb.getStream({from: 100})) {
+            if (fb.activeIndex === 1) {
+                onS1At ??= now
+                paceOnS1.push(fb.metrics().pace?.verdict)
+            }
+            if (fb.activeIndex === 2) {
+                leftS1At ??= now
+                break
+            }
+        }
+        expect(onS1At).toBeGreaterThanOrEqual(200_000)
+        expect(leftS1At! - onS1At!).toBeGreaterThanOrEqual(180_000)
+        expect(paceOnS1[0]).toBeUndefined()
+    })
+
+    it('reports no pace for the next source until it is judged', async () => {
+        // s0 is judged too slow and failed over; the verdict it left is not s1's.
+        let now = 0
+        let tip = () => 100 + Math.floor(now / 1000)
+        let claim = async () => ({number: tip(), hash: '0x'})
+        let s0 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 5000
+                    yield batch([blk(n++)])
+                }
+            },
+            {head: claim},
+        )
+        let s1 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    let blocks: TestBlock[] = []
+                    while (n <= tip()) blocks.push(blk(n++))
+                    yield batch(blocks)
+                }
+            },
+            {head: claim},
+        )
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            maxStalenessMs: 180_000,
+            slowdownGraceMs: 0,
+            headTtlMs: 0,
+            cooldownMs: 1e9,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+
+        let seen: (string | undefined)[] = []
+        for await (let _ of fb.getStream({from: 100})) {
+            if (fb.activeIndex === 1) {
+                seen.push(fb.metrics().pace?.verdict)
+                break
+            }
+        }
+        expect(fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(seen).toEqual([undefined])
+    })
+})
