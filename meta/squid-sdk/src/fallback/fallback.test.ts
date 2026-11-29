@@ -3143,3 +3143,50 @@ describe('FallbackDataSource — active capability confirmation', () => {
         expect(fb.metrics().sources[0].health).toBe('healthy')
     })
 })
+
+describe('FallbackDataSource — ranked sources given as classes', () => {
+    it('reads the source, its name and its capability probe through getters and methods', async () => {
+        let probed: number[] = []
+        // s0 serves blocks 1-2 while s1 is a standby (polled, so probed), then fails over to s1.
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; n <= 2; n++) yield batch([blk(n)])
+                throw new Error('s0 down')
+            },
+            {head: async () => ({number: 10, hash: '0x'})},
+        )
+        let s1 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
+            },
+            {head: async () => ({number: 10, hash: '0x'})},
+        )
+        class Ranked implements RankedSource<TestBlock> {
+            constructor(
+                private src: MockSource,
+                private label: string,
+            ) {}
+            get source() {
+                return this.src
+            }
+            get name() {
+                return this.label
+            }
+            async probeCapability(atBlock: number): Promise<ProbeResult> {
+                probed.push(atBlock)
+                return {ok: true}
+            }
+        }
+        let fb = new FallbackDataSource<TestBlock>({
+            sources: [new Ranked(s0, 's0'), new Ranked(s1, 's1')],
+            getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
+            policy: {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 1e9},
+        })
+
+        expect(numbers(await collect(fb.getStream({from: 1, to: 3})))).toEqual([1, 2, 3])
+        expect(fb.activeIndex).toBe(1) // s1's source, read through its getter
+        expect((await fb.getHead()).number).toBe(10)
+        expect(fb.metrics().sources.map((s) => s.name)).toEqual(['s0', 's1'])
+        expect(probed.length).toBeGreaterThan(0) // s1's probe method ran while it was a standby
+    })
+})

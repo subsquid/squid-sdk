@@ -51,6 +51,20 @@ describe('resolvePolicy', () => {
         expect(resolvePolicy({[key]: value} as any)[key]).toBe(value)
     })
 
+    it('reads options defined on the prototype', () => {
+        class Policy {
+            get maxStalenessMs() {
+                return null
+            }
+            get cooldownMs() {
+                return 5
+            }
+        }
+        let p = resolvePolicy(new Policy() as any)
+        expect(p.maxStalenessMs).toBeNull()
+        expect(p.cooldownMs).toBe(5)
+    })
+
     it('ignores options it does not know', () => {
         expect(resolvePolicy({nonsense: 1} as any)).toEqual(DEFAULT_POLICY)
     })

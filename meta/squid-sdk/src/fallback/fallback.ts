@@ -95,7 +95,12 @@ interface StreamState {
 }
 
 /** Everything the supervisor keeps per source, in the ranked order of `options.sources`. */
-interface SourceSlot<B> extends RankedSource<B> {
+interface SourceSlot<B> {
+    /**
+     * The caller's own object, not a copy: a `RankedSource` may define its members on a prototype
+     * (getters, methods), which a copy would lose.
+     */
+    ranked: RankedSource<B>
     health: SourceHealth
     /** A capability probe is in flight: never fire a second one for this source. */
     probing: boolean
@@ -197,7 +202,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.getBlockRef = options.getBlockRef
         this.policy = resolvePolicy(options.policy)
         this.slots = options.sources.map((s) => ({
-            ...s,
+            ranked: s,
             health: new SourceHealth(this.policy, !!s.probeCapability),
             probing: false,
             reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs),
@@ -206,7 +211,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.selector = new Selector(this.health)
         this.claims = new Claims(this.slots.length, this.policy, {
             request: (i, kind) => {
-                let source = this.slots[i].source
+                let source = this.slots[i].ranked.source
                 return kind === 'finalized' ? source.getFinalizedHead() : source.getHead()
             },
             // A head query *is* the liveness signal: a success records a liveness pass, which
@@ -225,7 +230,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * also reach {@link metrics}; the full `detail` (incl. the request) is logged, never a label.
      */
     private failSource(i: number, cause: SourceErrorInfo): void {
-        let {health, name} = this.slots[i]
+        let {health} = this.slots[i]
+        let name = this.slots[i].ranked.name
         let before = health.state
         switch (cause.check) {
             case 'stream':
@@ -329,7 +335,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 st.paceShown = false // shown by the source it was shown on
 
                 let streamReq: StreamRequest = {from: st.frontier + 1, to: req.to, parentHash: frontierHash}
-                let src = this.slots[active].source
+                let src = this.slots[active].ranked.source
 
                 try {
                     let iterator = (finalized ? src.getFinalizedStream(streamReq) : src.getStream(streamReq))[
@@ -502,7 +508,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     getBlocksCountInRange(range: FiniteRange): number {
         for (let s of this.slots) {
-            if (s.source.getBlocksCountInRange) return s.source.getBlocksCountInRange(range)
+            let source = s.ranked.source
+            if (source.getBlocksCountInRange) return source.getBlocksCountInRange(range)
         }
 
         return 0
@@ -529,7 +536,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             chainStalled: this.chainStalled,
             chainHead: this.chainHead,
             sources: this.slots.map((s, i) => ({
-                name: s.name,
+                name: s.ranked.name,
                 health: s.health.state,
                 active: this.activeIndex === i,
                 cause: s.health.cause,
@@ -647,7 +654,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     #maybeProbeCapability(i: number, st: StreamState): void {
         let slot = this.slots[i]
-        let probe = slot.probeCapability
+        // Read from the caller's object at each probe, as before slots existed.
+        let probe = slot.ranked.probeCapability
         if (!probe || slot.health.capabilityConfirmed || slot.probing) return
 
         let claimed = this.claims.last(i, st.kind)?.height
@@ -939,7 +947,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private reportPace(active: number, pace: PaceAssessment, verdict: PaceVerdict): void {
         this.#pace = {verdict, shortfall: pace.shortfall, rates: pace.rates}
-        let name = this.slots[active].name
+        let name = this.slots[active].ranked.name
         let fields = {source: name, verdict, shortfall: pace.shortfall, rates: pace.rates}
         let what = describePace(pace)
         switch (verdict) {
