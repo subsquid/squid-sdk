@@ -8,6 +8,7 @@ import {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
 import {SourceErrorInfo, capabilityFailure, classifyError, freshnessFailure} from './diagnostics'
 import {SourceHealth} from './health'
+import {type LagVerdict, judgeLag, nearTip, needsActiveClaim} from './lag'
 import {fallbackMetricsSink} from './metrics'
 import {type PaceAssessment, type PaceRates, type PaceShortfall, type PaceVerdict, describePace} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
@@ -714,24 +715,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
     }
 
     /**
-     * Boundary-evaluated lag trigger. It fails the active source over only when the *source* is
-     * behind, judged claim against claim: the other sources' best claim exceeds the active source's
-     * own claim by more than `maxLagBlocks`. A stream that is behind only because its consumer is
-     * slow (the active source claims the tip, the handler has not caught up) never fails over.
-     *
-     * Two gates decide whether the check runs at all, both against the served frontier:
-     * - *Delivery lag* (others' best claim − served frontier) must exceed `maxLagBlocks`. If the
-     *   stream is within bounds of the best claim, the active source cannot be behind by more, so no
-     *   request for its claim is made. This also arms the trigger (latched per stream) once the
-     *   stream first gets within `maxLagBlocks` of the tip, so a historical backfill never fires.
-     * - Before the trigger is armed, an empty batch with the active source claiming no more than the
-     *   frontier means it is *idle at its own claim*, with nothing left to serve (e.g. a Portal
-     *   dataset without real-time data). That enables the check for this boundary only.
-     *
-     * The active source's claim is cached like the others' (fresh for the idle check). When it is
-     * unknown (the request failed), the boundary decides nothing and keeps the grace timer. On a
-     * finalized stream, the source lag has to persist for `finalizedLagGraceMs` first: finality
-     * advances in steps that another source may claim a few seconds before the active one.
+     * Boundary-evaluated lag trigger: fetches what `judgeLag` needs (see `lag.ts`), arms the
+     * trigger, sets the lag gauges and the stream's delivery lag, and applies the finalized grace
+     * period. The active source's claim is requested only when the verdict needs it.
      */
     private async laggingTooFar(st: StreamState, active: number, emptyBatch: boolean): Promise<boolean> {
         st.deliveryLag = undefined
@@ -741,72 +727,52 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
         let askedAt = this.policy.clock()
         let others = await this.othersBestClaim(active, st)
-        if (others != null && !st.lagArmed && others >= frontier && others - frontier <= maxLag) {
+        if (others != null && !st.lagArmed && nearTip(others, frontier, maxLag)) {
             // About to arm. A cached claim is an older, lower one, and would make a stream that never
             // got this close look as if it had, so arm only against claims requested at this
             // boundary. With several standbys their caches rarely expire together: read them all
             // with this boundary's bound (those already requested at it are reused).
             others = await this.othersBestClaim(active, st, askedAt)
-            if (others != null && others >= frontier && others - frontier <= maxLag) {
-                st.lagArmed = true // arm at tip (latched)
-            }
+            if (others != null && nearTip(others, frontier, maxLag)) st.lagArmed = true // latched
         }
         // Claimed vs served: a lower bound on the chain height — the frontier was served, so the
         // chain is at least that high whatever the other sources claim.
         this.chainHead = others != null ? Math.max(others, frontier) : frontier
-        if (others == null) {
-            this.lag = 0 // no independent reference ⇒ lag is not computable; don't report a stale value
-            st.lagExceededSince = undefined // a later lag episode starts its own grace period
-            return false
-        }
+        // Without an independent reference the lag is not computable: don't report a stale value.
+        st.deliveryLag = others == null ? undefined : others - frontier
+        this.lag = st.deliveryLag == null ? 0 : Math.max(0, st.deliveryLag)
 
-        // Claimed vs served, on purpose: delivery lag is how far the stream (source and consumer
-        // together) is behind the best claim. It gates the check and arms it; it never fires it.
-        let deliveryLag = others - frontier
-        st.deliveryLag = deliveryLag
-        this.lag = Math.max(0, deliveryLag)
-        // The trigger is armed above, only once we are genuinely at/near the tip: within the
-        // threshold *and* not ahead of the reference. A reference behind us is itself stale or
-        // lagging — arming on that would let a later-recovering source's claim trip a spurious
-        // failover while we are still backfilling.
-        if (deliveryLag <= maxLag) {
+        let input = {others, frontier, armed: st.lagArmed, emptyBatch, maxLag}
+        let activeClaim: number | undefined
+        if (needsActiveClaim(input)) {
+            // The active source's own claim, cached like the others'. A failed request is not held
+            // against it (see `ClaimRole`): its stream is its liveness signal.
+            activeClaim = await this.claims.get(active, st.kind, 'active', this.claims.cacheBound())
+            // Claims expire independently: a freshly polled standby claim compared with an older
+            // cached active claim can show a deficit that is only the age difference. Before acting
+            // on a deficit, read the claim with this boundary's bound (one requested at it is
+            // reused). That also covers the idle check, where a claim from a few seconds ago can
+            // predate the blocks just delivered: a cached claim at or below the frontier always
+            // shows a deficit here.
+            if (activeClaim != null && others! - activeClaim > maxLag) {
+                activeClaim = await this.claims.get(active, st.kind, 'active', askedAt)
+            }
+        }
+        return this.lagGrace(st, judgeLag({...input, activeClaim}))
+    }
+
+    /**
+     * The lag verdict, through the finalized stream's grace period: on a finalized stream the
+     * source lag has to persist for `finalizedLagGraceMs`, because finality advances in steps that
+     * another source may claim a few seconds before the active one. An unknown active claim decides
+     * nothing and keeps the timer; any other verdict but `behind` ends the episode.
+     */
+    private lagGrace(st: StreamState, verdict: LagVerdict): boolean {
+        if (verdict === 'claim_unknown') return false
+        if (verdict !== 'behind') {
             st.lagExceededSince = undefined
             return false
         }
-        if (!st.lagArmed && !emptyBatch) {
-            // Backfilling below the tip: the check is not armed and the source is delivering.
-            st.lagExceededSince = undefined
-            return false
-        }
-
-        // The active source's own claim, cached like the others'. A failed request is not held
-        // against it (see `ClaimRole`): its stream is its liveness signal.
-        let activeClaimed = await this.claims.get(active, st.kind, 'active', this.claims.cacheBound())
-        // Claims expire independently: a freshly polled standby claim compared with an older cached
-        // active claim can show a deficit that is only the age difference. Before acting on a
-        // deficit, read the claim with this boundary's bound (one requested at it is reused). That
-        // also covers the idle check, where a claim from a few seconds ago can predate the blocks
-        // just delivered: a cached claim at or below the frontier always shows a deficit here.
-        if (activeClaimed != null && others - activeClaimed > maxLag) {
-            activeClaimed = await this.claims.get(active, st.kind, 'active', askedAt)
-        }
-        if (activeClaimed == null) return false // not known: decide nothing, keep the grace timer
-        // Served vs claimed of the *same* source: idle means it has served all it claims.
-        let idle = emptyBatch && activeClaimed <= frontier
-        if (!st.lagArmed && !idle) {
-            // An empty batch from a source still catching up (finality-only batches) is not idleness.
-            st.lagExceededSince = undefined
-            return false
-        }
-
-        // Claimed vs claimed: the decision itself.
-        let sourceLag = others - activeClaimed
-        if (sourceLag <= maxLag) {
-            // The source claims the tip; the stream is behind because the consumer is slower.
-            st.lagExceededSince = undefined
-            return false
-        }
-
         if (st.kind === 'finalized' && this.policy.finalizedLagGraceMs > 0) {
             let now = this.policy.clock()
             st.lagExceededSince ??= now
