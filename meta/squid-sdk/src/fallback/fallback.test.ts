@@ -3,6 +3,7 @@ import {describe, expect, it} from 'vitest'
 
 import {LogLevel, setLogLevelCallback} from '@subsquid/logger'
 
+import type {ProbeResult} from './capability'
 import {FallbackDataSource, RankedSource} from './fallback'
 import {FallbackPolicy} from './policy'
 
@@ -1313,6 +1314,49 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         expect(hashes).toEqual(['0x2', '0x3']) // served by s1
         expect(s0.calls).toHaveLength(1)
     })
+
+    it('does not fall back to a source switch-up passed over when its target fails at once', async () => {
+        // As above, but s1 fails again as soon as it is switched up to. s0, which the switch-up
+        // passed over because it is behind the frontier, stays out of that failover sweep: the
+        // stream goes back to s2. The next delivered batch ends the sweep.
+        let s0 = new MockSource(
+            async function* (_req, call) {
+                if (call === 0) throw new Error('s0 down')
+                for (let i = 0; i < 5; i++) yield batch([])
+            },
+            {head: async () => ({number: 0, hash: '0x'})},
+        )
+        let s1 = new MockSource(
+            async function* (_req, call) {
+                if (call >= 0) throw new Error(`s1 down (${call})`)
+                yield batch([])
+            },
+            {head: async () => ({number: 1000, hash: '0x'})},
+        )
+        let s2 = new MockSource(async function* (req) {
+            for (let n = req.from; n <= 3; n++) yield batch([blk(n, `0x${n}-s2`)])
+        })
+        let now = 0
+        let fb = fallback([s0, s1, s2], {
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+            headTtlMs: 0,
+            cooldownMs: 1000,
+            livenessFailThreshold: 100,
+            clock: () => now,
+        })
+        let it = fb.getStream({from: 1, to: 3})[Symbol.asyncIterator]()
+        expect(numbers((await it.next()).value.blocks)).toEqual([1]) // from s2
+
+        now = 1000
+        for (let i of [0, 1]) for (let k = 0; k < 3; k++) fb.health[i].onLivenessPass()
+
+        let hashes: string[] = []
+        for (let n = await it.next(); !n.done; n = await it.next()) hashes.push(...n.value.blocks.map((b) => b.header.hash))
+        expect(s1.calls).toHaveLength(2) // switched up to, and failed
+        expect(s0.calls).toHaveLength(1) // never tried again
+        expect(hashes).toEqual(['0x2-s2', '0x3-s2'])
+    })
 })
 
 describe('FallbackDataSource — served vs claimed heights', () => {
@@ -1498,6 +1542,64 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         expect(m.sources[1]).toMatchObject({claimedHeight: 130})
         expect(m.sources[1].servedHeight).toBeUndefined()
         expect(m.lag).toBe(39) // others' best claim (130) − served frontier (91)
+    })
+
+    it('reports no served height on a new stream until it delivers', async () => {
+        let release!: () => void
+        let gate = new Promise<void>((r) => {
+            release = r
+        })
+        let s0 = new MockSource(async function* (req, call) {
+            if (call === 1) await gate
+            for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
+        })
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null})
+
+        await collect(fb.getStream({from: 90, to: 91}))
+        expect(fb.metrics().sources[0].servedHeight).toBe(91)
+
+        let second = fb.getStream({from: 92, to: 92})[Symbol.asyncIterator]()
+        let next = second.next()
+        await new Promise((r) => setTimeout(r, 10))
+        expect(fb.metrics().sources[0].servedHeight).toBeUndefined() // nothing served on this stream yet
+        release()
+        expect(numbers((await next).value.blocks)).toEqual([92])
+        expect(fb.metrics().sources[0].servedHeight).toBe(92)
+        await second.return?.(undefined)
+    })
+
+    it('fires no second capability probe for a source while one is in flight', async () => {
+        // The standby's probe never answers; its head is polled at every boundary.
+        let probes = 0
+        let s0 = new MockSource(async function* (req) {
+            for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
+        })
+        let headPolls = 0
+        let s1 = new MockSource(async function* () {}, {
+            head: async () => {
+                headPolls++
+                return {number: 100, hash: '0x'}
+            },
+        })
+        let fb = new FallbackDataSource<TestBlock>({
+            sources: [
+                ranked(s0, 's0'),
+                {
+                    name: 's1',
+                    source: s1,
+                    probeCapability: () => {
+                        probes++
+                        return new Promise<ProbeResult>(() => {})
+                    },
+                },
+            ],
+            getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
+            policy: {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0},
+        })
+
+        await collect(fb.getStream({from: 90, to: 99}))
+        expect(headPolls).toBeGreaterThan(5)
+        expect(probes).toBe(1)
     })
 })
 
