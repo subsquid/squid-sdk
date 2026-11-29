@@ -147,6 +147,12 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
   `unhealthy` row carries the cause as `check`/`reason`/`code` labels.
 - `sqd_fallback_lag_blocks`, `sqd_fallback_staleness_ms`, `sqd_fallback_chain_stalled`,
   `sqd_fallback_switches` — fallback-wide gauges.
+- `sqd_fallback_pace_verdict{verdict,shortfall}` and `sqd_fallback_pace_blocks_per_second{rate}` —
+  while the stream is behind the tip: the last judgement of whether the active source supplies
+  blocks fast enough (`keeping_up`, `consumer_too_slow`, `slowdown_allowed`, `no_better_source`,
+  `failed_over`; shortfall `no_delivery`, `slower_than_chain` or `too_slow_for_pipeline`), and the
+  source, chain, consumer and needed rates it was made on. The same shortfall is the `reason` of a
+  source failed over for it.
 
 `run()` picks these up because the built source exposes `getMetricsSink()`. To export them onto a
 different registry, or under a custom prefix, the sink is also available directly:

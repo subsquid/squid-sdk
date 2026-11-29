@@ -13,12 +13,25 @@
 // `redactUrl` is a generic secret-redaction util shared with the RPC source; it lives in a neutral
 // module so `evm/rpc` need not depend on `fallback`. Re-exported below to keep the public surface stable.
 import {redactUrl} from '../redact'
+import type {PaceShortfall} from './pace'
 
 /** Which health check tripped — the leading "<…> failed" in the message. */
 export type FailedCheck = 'stream' | 'liveness' | 'capability'
 
-/** Coarse, bounded failure category. Kept small so it is safe as a metric label. */
-export type FailureReason = 'http' | 'rpc' | 'timeout' | 'connection' | 'stale' | 'lag' | 'fork' | 'unknown'
+/**
+ * Coarse, bounded failure category. Kept small so it is safe as a metric label. A source failed
+ * over for supplying blocks too slowly carries the {@link PaceShortfall} that showed it.
+ */
+export type FailureReason =
+    | 'http'
+    | 'rpc'
+    | 'timeout'
+    | 'connection'
+    | 'stale'
+    | 'lag'
+    | PaceShortfall
+    | 'fork'
+    | 'unknown'
 
 export interface SourceErrorInfo {
     /** Which check failed. */
@@ -108,7 +121,11 @@ export function classifyError(check: FailedCheck, err: unknown): SourceErrorInfo
 }
 
 /** Build a {@link SourceErrorInfo} for an internal freshness trip that has no thrown error. */
-export function freshnessFailure(check: FailedCheck, reason: 'stale' | 'lag', detail: string): SourceErrorInfo {
+export function freshnessFailure(
+    check: FailedCheck,
+    reason: 'stale' | 'lag' | PaceShortfall,
+    detail: string,
+): SourceErrorInfo {
     return {check, reason, detail: `${check} check failed: ${detail}`}
 }
 

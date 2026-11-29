@@ -17,10 +17,20 @@ const snapshot: FallbackMetrics = {
             name: 'portal',
             health: 'unhealthy',
             active: false,
-            cause: {check: 'capability', reason: 'http', code: 400, detail: 'capability check failed: http 400, request: …'},
+            cause: {
+                check: 'capability',
+                reason: 'http',
+                code: 400,
+                detail: 'capability check failed: http 400, request: …',
+            },
         },
         {name: 'rpc', health: 'unknown', active: true, servedHeight: 90, claimedHeight: 97},
     ],
+    pace: {
+        verdict: 'slowdown_allowed',
+        shortfall: 'too_slow_for_pipeline',
+        rates: {source: 1.5, chain: 1, consumer: 2, needed: 2},
+    },
 }
 
 describe('fallbackMetricsSink', () => {
@@ -47,6 +57,20 @@ describe('fallbackMetricsSink', () => {
         expect(text).toContain('sqd_fallback_staleness_ms 1500')
         expect(text).toContain('sqd_fallback_chain_stalled 1')
         expect(text).toContain('sqd_fallback_switches 2')
+        expect(text).toContain(
+            'sqd_fallback_pace_verdict{verdict="slowdown_allowed",shortfall="too_slow_for_pipeline"} 1',
+        )
+        expect(text).toContain('sqd_fallback_pace_blocks_per_second{rate="source"} 1.5')
+        expect(text).toContain('sqd_fallback_pace_blocks_per_second{rate="consumer"} 2')
+        expect(text).toContain('sqd_fallback_pace_blocks_per_second{rate="needed"} 2')
+    })
+
+    it('exports no pace series while the stream keeps near the tip', async () => {
+        let registry = new Registry()
+        fallbackMetricsSink({metrics: () => ({...snapshot, pace: undefined})}).register(registry)
+        let text = await registry.metrics()
+        expect(text).not.toMatch(/^sqd_fallback_pace_verdict\{/m)
+        expect(text).not.toMatch(/^sqd_fallback_pace_blocks_per_second\{/m)
     })
 
     it('is idempotent on a registry — registering the same source twice does not throw or duplicate', async () => {
