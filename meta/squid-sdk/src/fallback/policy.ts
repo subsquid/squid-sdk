@@ -217,8 +217,9 @@ const NULLABLE: ReadonlySet<keyof FallbackPolicy> = new Set([
  */
 export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
     let resolved: ResolvedPolicy = {...DEFAULT_POLICY}
-    for (let [key, value] of Object.entries(p ?? {}) as [keyof FallbackPolicy, unknown][]) {
-        if (!(key in DEFAULT_POLICY)) continue
+    // Each known option by property access, so options defined on a prototype (getters) count too.
+    for (let key of Object.keys(DEFAULT_POLICY) as (keyof FallbackPolicy)[]) {
+        let value: unknown = p?.[key]
         if (value === undefined || (value === null && !NULLABLE.has(key))) continue
         ;(resolved as Record<string, unknown>)[key] = value
     }

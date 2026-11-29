@@ -109,7 +109,7 @@ export class FallbackStream<B> {
 
             let streamReq: StreamRequest = {from: this.frontier + 1, to: this.req.to, parentHash: this.frontierHash}
             let slot = host.slots[active]
-            let src = slot.source
+            let src = slot.ranked.source
 
             try {
                 let iterator = (this.finalized ? src.getFinalizedStream(streamReq) : src.getStream(streamReq))[
@@ -475,7 +475,7 @@ export class FallbackStream<B> {
      */
     private reportPace(active: number, pace: PaceAssessment, verdict: PaceVerdict): void {
         this.host.gauges.pace = {verdict, shortfall: pace.shortfall, rates: pace.rates}
-        let name = this.host.slots[active].name
+        let name = this.host.slots[active].ranked.name
         let fields = {source: name, verdict, shortfall: pace.shortfall, rates: pace.rates}
         let what = describePace(pace)
         switch (verdict) {
