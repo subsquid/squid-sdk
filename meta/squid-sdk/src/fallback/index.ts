@@ -4,7 +4,16 @@
 
 // The supervisor and its construction API. The subpath is VM-agnostic: `FallbackDataSourceOptions` +
 // `RankedSource` let you build a fallback over any chain's `DataSource`, not just EVM.
-export {FallbackDataSource, type FallbackDataSourceOptions, type RankedSource, type FallbackMetrics} from './fallback'
+export {
+    FallbackDataSource,
+    type FallbackDataSourceOptions,
+    type RankedSource,
+    type FallbackMetrics,
+    type PaceReport,
+} from './fallback'
+
+// The pace judgement behind `FallbackMetrics.pace` and the slow-source failure reasons.
+export {type PaceVerdict, type PaceShortfall, type PaceRates, PIPELINE_HEADROOM} from './pace'
 
 // Failover policy, its default, and the all-sources-down error.
 export {type FallbackPolicy, DEFAULT_POLICY, type Health, AllSourcesDownError} from './policy'

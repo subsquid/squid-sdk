@@ -62,18 +62,27 @@ export interface FallbackPolicy {
      * The same limit applies to a source that keeps answering but does not keep up, whatever
      * height it claims: while the stream stays more than `maxLagBlocks` behind the other sources'
      * best claim, the time it waits on the active source is added up, and past this limit the
-     * source is failed over unless it supplied blocks faster than the chain made them (blocks per
-     * millisecond waited on it, against the chain's blocks per millisecond of wall time). A
-     * consumer slower than the source therefore never fails it over, and neither does a historical
-     * backfill that makes headway; a source slower than the chain is failed over even when the
-     * consumer is slower still. Left alone as well: a source that has made headway and is slower
-     * than the chain for a while (`slowdownGraceMs`), and a source with no better one to go to
-     * (`reclaimBackoffMs`). This part also needs `maxLagBlocks` to be set.
-     * The two lags it compares are taken against freshly polled claims, so the standbys are polled
-     * on the batch path when such a spell starts and when it is judged; these polls are bounded by
+     * source's pace is judged. Source and consumer run one after the other, so the source has to
+     * supply enough for the stream as a whole to outpace the chain: with an instant consumer just
+     * over the chain's rate, with a consumer at twice the chain's rate twice that. A consumer
+     * slower than twice the chain's rate is not compensated for: the source then only has to
+     * supply twice the chain's rate, and the consumer is reported as the bottleneck. A slow
+     * consumer on its own therefore never fails a source over, and a historical backfill that
+     * makes headway is left alone. A source found too slow is failed over, except one that showed
+     * its pace earlier on the stream and is slower for a while (`slowdownGraceMs`), and one with no
+     * better source to go to (`reclaimBackoffMs`). This part also needs `maxLagBlocks` to be set.
+     *
+     * Every judgement is logged with the rates it was made on (blocks per second: the source's
+     * while waited on, the chain's, the consumer's, and what the source needed) and exported as
+     * `metrics().pace` (the `_pace_verdict` and `_pace_blocks_per_second` gauges). A source failed
+     * over this way carries the reason `no_delivery`, `slower_than_chain` or
+     * `too_slow_for_pipeline`.
+     *
+     * The chain's growth is taken from freshly polled claims, so the standbys are polled on the
+     * batch path when such a spell starts and when it is judged; these polls are bounded by
      * `headPollTimeoutMs` like any other, and count as liveness probes.
      *
-     * Known limit: the time is added up per stream. A consumer that opens a new stream (the batch
+     * Known limit: the time is added up per stream, and so is a source's shown pace. A consumer that opens a new stream (the batch
      * processor does after every chain reorganisation) starts the count over, so on a chain that
      * reorganises more often than this limit a source that delivers too slowly can stay active.
      *
@@ -81,16 +90,16 @@ export interface FallbackPolicy {
      */
     maxStalenessMs?: number | null
     /**
-     * How long a source that delivers blocks may stay slower than the chain before it is failed
-     * over for not keeping up (the second part of `maxStalenessMs`), provided the stream is still
-     * closer to the tip than when it first fell behind. A backfill that crosses a stretch of heavy
-     * blocks can be slower than the chain for a while with nothing wrong with the source, and the
-     * other sources are usually slower still. A source that delivers nothing, or that has made no
-     * headway at all (a stream that starts behind on a source that cannot keep up), gets no such
-     * allowance and is failed over after `maxStalenessMs`.
+     * How long a source that delivers blocks may be too slow before it is failed over for not
+     * keeping up (the second part of `maxStalenessMs`), provided it was found fast enough earlier
+     * on the stream: a stretch of heavy blocks can make it slower than the chain for a while with
+     * nothing wrong with it, and the other sources are usually slower still. This holds with a
+     * slow consumer too. A source that delivers nothing, or that has not shown its pace on this
+     * stream (a stream that follows the tip, or starts behind on a source that cannot keep up),
+     * gets no such allowance and is failed over after `maxStalenessMs`.
      *
      * `900_000` ms (15 minutes) by default; `0` fails a source over as soon as one
-     * `maxStalenessMs` of waiting passes without the stream getting closer to the tip.
+     * `maxStalenessMs` of waiting finds it too slow.
      */
     slowdownGraceMs?: number
     /**
@@ -99,9 +108,9 @@ export interface FallbackPolicy {
      * eager switch-up can check, so without this it would be taken back as soon as its cooldown
      * ends and the stream would spend most of its time on it. The delay doubles each time the source fails
      * the same way again, up to 16 times this value, and starts over once the source, taken back,
-     * has served for longer than it was kept away without a stream on it falling more than
-     * `maxLagBlocks` behind (in one spell, which may span several streams). Time with no other
-     * source to compare against counts as such service.
+     * has served for longer than it was kept away without being found too slow (in one spell,
+     * which may span several streams). That holds in a backfill far behind the tip as much as
+     * near it; time with no other source to compare against counts as such service.
      *
      * In that time the source is also passed over when a new stream starts or the stream fails
      * over, as long as another source is eligible. If no other source is, it is used at once.

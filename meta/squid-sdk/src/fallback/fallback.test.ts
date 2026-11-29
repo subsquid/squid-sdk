@@ -1430,30 +1430,24 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         expect(activeCalls).toBe(1) // one boundary needed the claim, and asked once
     })
 
-    it('keeps the resume point per stream when two streams overlap', async () => {
-        // A finalized backfill and a live stream on the same instance. The backfill's source fails
-        // after the live stream moved to block 100; the backfill must resume after its own block 10.
+    it('reads one stream at a time', async () => {
+        // A second stream is refused while the first is being read, without disturbing it; once the
+        // first has ended, the next one starts from its own position.
         let s0 = new MockSource(async function* (req) {
-            if (req.from === 10) {
-                yield batch([blk(10)])
-                throw new Error('backfill source down')
-            }
-            yield batch([blk(100)])
+            for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
         })
-        let s1 = new MockSource(async function* (req) {
-            yield batch([blk(req.from, `0x${req.from}-s1`)])
-        })
-        let fb = fallback([s0, s1], {maxLagBlocks: null, maxStalenessMs: null, cooldownMs: 60_000})
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null})
 
-        let backfill = fb.getFinalizedStream({from: 10, to: 11})[Symbol.asyncIterator]()
-        let live = fb.getStream({from: 100, to: 100})[Symbol.asyncIterator]()
-        expect(numbers((await backfill.next()).value.blocks)).toEqual([10])
-        expect(numbers((await live.next()).value.blocks)).toEqual([100])
-        // Both streams resume at once: the live one commits block 100 while the backfill fails over.
-        let [b, l] = await Promise.all([backfill.next(), live.next()])
-        expect(l.done).toBe(true)
-        expect(numbers(b.value.blocks)).toEqual([11]) // not 101
-        expect(s1.calls[0]).toMatchObject({from: 11, parentHash: '0x10'})
+        let first = fb.getStream({from: 10, to: 12})[Symbol.asyncIterator]()
+        expect(numbers((await first.next()).value.blocks)).toEqual([10])
+        let second = fb.getFinalizedStream({from: 50, to: 50})[Symbol.asyncIterator]()
+        await expect(second.next()).rejects.toThrow('one stream at a time')
+        expect(numbers((await first.next()).value.blocks)).toEqual([11]) // undisturbed
+        await first.return?.(undefined)
+
+        expect(numbers(await collect(fb.getFinalizedStream({from: 50, to: 51})))).toEqual([50, 51])
+        // a stream that ends by itself frees the instance too
+        expect(numbers(await collect(fb.getStream({from: 60, to: 60})))).toEqual([60])
     })
 
     it('records the served height when a batch is delivered, before the consumer asks for more', async () => {
@@ -1579,7 +1573,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
         // not before `maxStalenessMs` of waiting on the source has passed
         expect(t.now()).toBeGreaterThan(180_000)
         expect(t.now()).toBeLessThan(240_000)
@@ -1597,7 +1591,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
     })
 
     for (let finalized of [false, true]) {
@@ -1622,17 +1616,90 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
     }
 
     it('keeps a primary that the consumer waits on a little, when the consumer takes most of the time', async () => {
-        // 1 s of source time and 9 s of handler time per batch: the wait on the source adds up to
-        // more than `maxStalenessMs`, but the source is not what holds the stream back.
+        // 1 s of source time and 9 s of handler time per block, while the chain makes 4 blocks in
+        // those 10 s. The wait on the source adds up to more than `maxStalenessMs`, but the source
+        // supplies 2.5 times the chain's rate: the consumer is what holds the stream back, and the
+        // judgement says so.
         let t = setup(async function* (req, env) {
             for (let n = req.from; n < req.from + 400; n++) {
                 env.wait(1000)
-                env.advanceChain(5)
+                env.advanceChain(4)
                 yield batch([blk(n)])
             }
         })
-        expect(await drive(t, t.fb.getStream({from: 100, to: 499}), 9000)).toBe(499)
+        let verdicts = new Set<string>()
+        let last: number | undefined
+        for await (let b of t.fb.getStream({from: 100, to: 499})) {
+            last = b.blocks[b.blocks.length - 1].header.number
+            let p = t.fb.metrics().pace
+            if (p) verdicts.add(`${p.verdict}/${p.shortfall ?? ''}`)
+            t.consume(9000)
+        }
+        expect(last).toBe(499)
         expect(t.fb.activeIndex).toBe(0)
+        expect([...verdicts]).toEqual(['consumer_too_slow/'])
+    })
+
+    // The chain makes 10 blocks/s here: 40 blocks during each 4 s wait on the source, which then
+    // delivers 60 (15 blocks/s, 1.5 times the chain's rate), and as many during the consumer's time.
+    function pipeline(env: Env, consumerMs: number) {
+        return async function* (req: StreamRequest) {
+            let n = req.from
+            yield batch([blk(n++)])
+            for (let i = 0; i < 300; i++) {
+                env.wait(4000)
+                env.advanceChain(40)
+                yield batch(Array.from({length: 60}, () => blk(n++)))
+                env.advanceChain(consumerMs / 100) // the chain went on while the consumer worked
+            }
+        }
+    }
+
+    it('fails over a source that is faster than the chain but too slow for the consumer', async () => {
+        // The consumer handles the 60 blocks in 2.8 s, about 2.1 times the chain's rate. Source and
+        // consumer together manage under 10 blocks/s, so the stream falls behind for good; this
+        // consumer would keep up with a source at 19 blocks/s or more.
+        let t: ReturnType<typeof setup> = setup((req, env) => pipeline(env, 2800)(req))
+        await drive(t, t.fb.getStream({from: 100}), 2800)
+
+        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
+        expect(t.fb.health[0].cause?.detail).toContain('too slow for the consumer: needs 19 blocks/s')
+    })
+
+    it('fails over a source below twice the chain\'s rate when the consumer is slower than that', async () => {
+        // The consumer handles the 60 blocks in 4 s, 1.5 times the chain's rate: under the 2x
+        // headroom, so it is not compensated for, and the source has to supply 2x itself.
+        let t: ReturnType<typeof setup> = setup((req, env) => pipeline(env, 4000)(req))
+        await drive(t, t.fb.getStream({from: 100}), 4000)
+
+        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
+        expect(t.fb.health[0].cause?.detail).toContain('needs with a slow consumer')
+    })
+
+    it('keeps a source at twice the chain\'s rate when the consumer is slower than that', async () => {
+        // As above, with the source delivering 80 blocks per 4 s wait (2x the chain's 10 blocks/s)
+        // plus one more: it supplies the headroom, so the consumer is reported as the bottleneck.
+        let t = setup(async function* (req, env) {
+            let n = req.from
+            yield batch([blk(n++)])
+            for (let i = 0; i < 120; i++) {
+                env.wait(4000)
+                env.advanceChain(40)
+                yield batch(Array.from({length: 81}, () => blk(n++)))
+                env.advanceChain(80)
+            }
+        })
+        let verdicts = new Set<string>()
+        for await (let _ of t.fb.getStream({from: 100})) {
+            let p = t.fb.metrics().pace
+            if (p) verdicts.add(p.verdict)
+            if (t.fb.activeIndex !== 0) break
+            t.consume(8000) // 81 blocks in 8 s: about the chain's rate
+        }
+        expect(t.fb.activeIndex).toBe(0)
+        expect([...verdicts]).toEqual(['consumer_too_slow'])
     })
 
     it('keeps a primary that is working through a backlog and getting closer to the tip', async () => {
@@ -1673,7 +1740,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             await drive(t, t.fb.getStream({from: 100}))
 
             expect(t.fb.activeIndex).toBe(1)
-            expect(t.fb.health[0].cause?.reason).toBe('stale')
+            expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
             expect(t.now()).toBeGreaterThan(180_000)
             expect(t.now()).toBeLessThan(200_000)
         })
@@ -1698,6 +1765,32 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         expect(t.s1.calls).toHaveLength(0)
     })
 
+    it('reports the pace while the stream is behind, and nothing once it is back near the tip', async () => {
+        // 10_000 blocks behind; 200 blocks per 5 s against the chain's 5: judged as keeping up after
+        // 180 s of waiting, near the tip after about 250 s.
+        let t = setup(
+            async function* (req, env) {
+                let n = req.from
+                while (true) {
+                    env.wait(5000)
+                    env.advanceChain(5)
+                    let blocks: TestBlock[] = []
+                    while (blocks.length < 200 && n <= t.tip()) blocks.push(blk(n++))
+                    yield batch(blocks)
+                }
+            },
+            {},
+            {tip: 10_100},
+        )
+        let seen: (string | undefined)[] = ['before']
+        for await (let _ of t.fb.getStream({from: 100})) {
+            let v = t.fb.metrics().pace?.verdict
+            if (seen[seen.length - 1] !== v) seen.push(v)
+            if (t.now() > 400_000) break
+        }
+        expect(seen).toEqual(['before', undefined, 'keeping_up', undefined])
+    })
+
     it('fails over a primary that stops delivering in the middle of a backfill while claiming more', async () => {
         // Never armed, and not idle at its own claim (it claims the tip), so neither the lag trigger
         // nor the idle check applies; the empty batches keep the staleness clock quiet.
@@ -1715,7 +1808,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
     })
 
     it('starts over when the stream gets back within maxLagBlocks of the tip', async () => {
@@ -1787,7 +1880,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
     })
 
     it('does not let a slow head endpoint excuse a source slower than the chain', async () => {
@@ -1819,7 +1912,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         }
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
     })
 
     it('fails over a source slower than the chain even when the consumer is slower still', async () => {
@@ -1837,7 +1930,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}), 9000)
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
     })
 
     it('reports the lag it acts on, not the one a cached claim suggests', async () => {
@@ -2000,7 +2093,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('stale')
+        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
         // the window is neither closed nor judged early when the cached claim is corrected
         expect(t.now()).toBeGreaterThan(180_000)
         expect(t.now()).toBeLessThan(200_000)
@@ -2115,14 +2208,12 @@ describe('FallbackDataSource — taking back a source that was failed over for n
     // Both sources follow a chain that makes one block per second and always claim its tip. The
     // second source delivers everything up to the tip once a second. The primary does the same
     // while `primaryKeepsUp(now)`, and otherwise delivers one block per 5 s. While `secondDown(now)`,
-    // the second source fails its stream and its head requests. The consumer is instant, and opens
-    // a new stream at the first batch boundary after each of the `restartAt` times.
+    // the second source fails its stream and its head requests. The consumer is instant.
     async function follow(
         policy: FallbackPolicy,
         durationMs: number,
         primaryKeepsUp: (now: number) => boolean = () => false,
         secondDown: (now: number) => boolean = () => false,
-        restartAt: number[] = [],
     ) {
         let now = 0
         let tip = () => 100 + Math.floor(now / 1000)
@@ -2174,22 +2265,15 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         let last = 99
         let prevNow = 0
         let prevActive: number | undefined
-        let restarts = [...restartAt]
-        while (now < durationMs) {
-            for await (let b of fb.getStream({from: last + 1})) {
-                let active = fb.activeIndex!
-                if (prevActive != null && active !== prevActive) switches.push({at: prevNow, to: active})
-                if (active === 0) onPrimaryMs += now - prevNow
-                if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
-                maxLag = Math.max(maxLag, tip() - last)
-                prevNow = now
-                prevActive = active
-                if (now >= durationMs) break
-                if (restarts.length && now >= restarts[0]) {
-                    restarts.shift() // the consumer opens a new stream, as after a reorganisation
-                    break
-                }
-            }
+        for await (let b of fb.getStream({from: 100})) {
+            let active = fb.activeIndex!
+            if (prevActive != null && active !== prevActive) switches.push({at: prevNow, to: active})
+            if (active === 0) onPrimaryMs += now - prevNow
+            if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
+            maxLag = Math.max(maxLag, tip() - last)
+            prevNow = now
+            prevActive = active
+            if (now >= durationMs) break
         }
         return {fb, switches, primaryShare: onPrimaryMs / now, maxLag}
     }
@@ -2235,31 +2319,6 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         }
     })
 
-    for (let [how, restartAt] of [
-        ['by catching up', []],
-        ['by the stream ending', [133_000]],
-    ] as const) {
-        it(`counts good service again after a spell behind the tip ends ${how}`, async () => {
-            // Taken back at about t=100 s, the primary is slow from t=115 s to t=140 s: more than 10
-            // blocks behind from about t=130 s, not yet failed. That spell ends when it catches up
-            // or, in the second case, when the consumer opens a new stream at t=133 s. It then keeps
-            // up until t=1000 s: when it fails again after that, it is a first failure.
-            let r = await follow(
-                {reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000},
-                1_400_000,
-                (now) => now >= 100_000 && now < 1_000_000 && (now < 115_000 || now >= 140_000),
-                () => false,
-                [...restartAt],
-            )
-
-            let failedAt = r.switches.filter((s) => s.to === 1).map((s) => s.at)
-            let reclaimedAt = r.switches.filter((s) => s.to === 0).map((s) => s.at)
-            expect(failedAt[0]).toBeLessThan(100_000)
-            expect(failedAt[1]).toBeGreaterThan(1_000_000)
-            expect(reclaimedAt[1] - failedAt[1]).toBeLessThan(60_000 + 30_000) // not doubled
-        })
-    }
-
     it('starts from the base delay again after the source has kept up for as long as it was kept away', async () => {
         // Slow until t=100 s (fails once), fine until t=1000 s, slow again after. The second failure
         // comes after more than the 60 s delay of good service, so it is treated as a first one.
@@ -2276,11 +2335,10 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         expect(reclaimedAt[1] - failedAt[1]).toBeLessThan(60_000 + 30_000) // not doubled
     })
 
-    it('does not count spells behind the tip as good service, even short ones', async () => {
+    it('counts short spells behind the tip as good service when none is judged too slow', async () => {
         // Taken back at about t=100 s, the primary falls more than 10 blocks behind every 28 s and
-        // catches up again before the 20 s limit fails it, until t=400 s, and stays slow after.
-        // That is minutes since it was taken back, but never 60 s in a row without falling behind:
-        // when it fails, it is a repeat failure.
+        // catches up again before 20 s of waiting on it are judged, until t=400 s, and stays slow
+        // after. Nothing found it too slow in those minutes: when it fails, it is a first failure.
         let r = await follow(
             {reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000},
             900_000,
@@ -2292,7 +2350,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         expect(failedAt[0]).toBeLessThan(100_000)
         expect(failedAt[1]).toBeGreaterThan(400_000) // the short spells did not fail it
         let retried = reclaimedAt.find((at) => at > failedAt[1])!
-        expect(retried - failedAt[1]).toBeGreaterThanOrEqual(120_000) // doubled
+        expect(retried - failedAt[1]).toBeLessThan(90_000) // the base delay, not a doubled one
     })
 
     it('counts time without a reference as good service', async () => {
@@ -2391,228 +2449,6 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         expect(failedAt[1]).toBeGreaterThan(400_000)
         expect(reclaimedAt[1] - failedAt[1]).toBeGreaterThanOrEqual(60_000)
         expect(reclaimedAt[1] - failedAt[1]).toBeLessThan(100_000) // the base delay, not a doubled one
-    })
-
-    it('does not count time as good service on the word of a cached claim', async () => {
-        // The chain makes 5 blocks/s. The primary falls behind and fails once (kept away for 60 s).
-        // From t=60 s to t=500 s it holds a steady 15 blocks behind the tip, with a batch every 4 s,
-        // and the consumer opens a new stream after every second batch, so no stream lasts long
-        // enough to fail it. Claims are cached for 20 s here: one polled 8 s earlier is 40 blocks old,
-        // which puts it below the stream's own frontier, and the lag reads as negative. That is not
-        // keeping up: when the primary falls behind again after t=500 s, it is a repeat failure.
-        let now = 0
-        let tip = () => 100 + 5 * Math.floor(now / 1000)
-        let claim = async () => ({number: tip(), hash: '0x'})
-        let steady = () => now >= 60_000 && now < 500_000
-        let s0 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                while (true) {
-                    let blocks: TestBlock[] = []
-                    if (steady()) {
-                        now += 4000
-                        while (next <= tip() - 15) blocks.push(blk(next++))
-                    } else {
-                        now += 1000
-                        if (next <= tip()) blocks.push(blk(next++)) // a fifth of the chain's pace
-                    }
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let s1 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                while (true) {
-                    now += 1000
-                    let blocks: TestBlock[] = []
-                    while (next <= tip()) blocks.push(blk(next++))
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let fb = fallback([s0, s1], {
-            clock: () => now,
-            reclaimBackoffMs: 60_000,
-            maxStalenessMs: 20_000,
-            cooldownMs: 1000,
-            headTtlMs: 20_000,
-        })
-
-        let last = 99
-        let prev: number | undefined
-        let failedAt: number[] = []
-        let reclaimedAt: number[] = []
-        while (now < 800_000) {
-            let batches = 0
-            for await (let b of fb.getStream({from: last + 1})) {
-                let active = fb.activeIndex!
-                if (prev === 0 && active === 1) failedAt.push(now)
-                if (prev === 1 && active === 0) reclaimedAt.push(now)
-                prev = active
-                if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
-                if (now >= 800_000) break
-                if (++batches >= 2 && steady()) break
-            }
-        }
-
-        expect(failedAt[0]).toBeLessThan(60_000)
-        expect(failedAt[1]).toBeGreaterThan(500_000) // nothing failed it in between
-        let retried = reclaimedAt.find((at) => at > failedAt[1])!
-        expect(retried - failedAt[1]).toBeGreaterThanOrEqual(120_000) // doubled
-    })
-
-    it('counts good service once when two streams run on the source at the same time', async () => {
-        // The primary fails once (kept away for 60 s), is taken back and keeps up until t=140 s. For
-        // the last 30 s of that a second stream runs next to the first. Together that is less than
-        // a minute of good service (with the 15 s the stream takes to be seen behind afterwards),
-        // not the 85 s it would be if both streams counted. When the primary is slow again, that is
-        // a repeat failure. (Only the first stream moves the clock.)
-        let now = 0
-        let ticking = true
-        let tip = () => 100 + Math.floor(now / 1000)
-        let claim = async () => ({number: tip(), hash: '0x'})
-        let keepsUp = () => now >= 100_000 && now < 140_000
-        let s0 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                while (true) {
-                    let blocks: TestBlock[] = []
-                    if (keepsUp()) {
-                        if (ticking) now += 1000
-                        while (next <= tip()) blocks.push(blk(next++))
-                    } else {
-                        now += 5000
-                        if (next <= tip()) blocks.push(blk(next++))
-                    }
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let s1 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                while (true) {
-                    now += 1000
-                    let blocks: TestBlock[] = []
-                    while (next <= tip()) blocks.push(blk(next++))
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let fb = fallback([s0, s1], {
-            clock: () => now,
-            reclaimBackoffMs: 60_000,
-            maxStalenessMs: 20_000,
-            cooldownMs: 1000,
-        })
-
-        let first = fb.getStream({from: 100})[Symbol.asyncIterator]()
-        let prev: number | undefined
-        let failedAt: number[] = []
-        let reclaimedAt: number[] = []
-        let step = async () => {
-            await first.next()
-            let active = fb.activeIndex!
-            if (prev === 0 && active === 1) failedAt.push(now)
-            if (prev === 1 && active === 0) reclaimedAt.push(now)
-            prev = active
-        }
-        while (now < 110_000) await step()
-        expect(fb.activeIndex).toBe(0) // taken back, keeping up
-        expect(reclaimedAt[0]).toBeGreaterThan(100_000)
-
-        let second = fb.getStream({from: tip()})[Symbol.asyncIterator]()
-        while (now < 140_000) {
-            await step()
-            ticking = false
-            await second.next()
-            ticking = true
-        }
-        await second.return?.()
-
-        while (now < 600_000) await step()
-        expect(failedAt[1]).toBeGreaterThan(140_000)
-        expect(reclaimedAt[1] - failedAt[1]).toBeGreaterThanOrEqual(120_000) // doubled
-    })
-
-    it('does not forgive a source while another stream on it is behind', async () => {
-        // The primary fails once (kept away for 60 s), is taken back and keeps up until t=250 s:
-        // well over a minute of good service on the live stream. Next to it a backfill runs on the
-        // same source, thousands of blocks behind the whole time. Good service is counted per
-        // source, so that holds it back: when the primary is slow again, it is a repeat failure.
-        // (Only the live stream moves the clock. The backfill stays open until the end.)
-        let now = 0
-        let tip = () => 5000 + Math.floor(now / 1000)
-        let claim = async () => ({number: tip(), hash: '0x'})
-        let keepsUp = () => now >= 100_000 && now < 250_000
-        let s0 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                let backfill = req.from < 1000
-                while (true) {
-                    let blocks: TestBlock[] = []
-                    if (backfill) {
-                        blocks.push(blk(next++)) // one block per round, never near the tip
-                    } else if (keepsUp()) {
-                        now += 1000
-                        while (next <= tip()) blocks.push(blk(next++))
-                    } else {
-                        now += 5000
-                        if (next <= tip()) blocks.push(blk(next++))
-                    }
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let s1 = new MockSource(
-            async function* (req) {
-                let next = req.from
-                while (true) {
-                    now += 1000
-                    let blocks: TestBlock[] = []
-                    while (next <= tip()) blocks.push(blk(next++))
-                    yield batch(blocks)
-                }
-            },
-            {head: claim},
-        )
-        let fb = fallback([s0, s1], {
-            clock: () => now,
-            reclaimBackoffMs: 60_000,
-            maxStalenessMs: 20_000,
-            cooldownMs: 1000,
-        })
-
-        let live = fb.getStream({from: 5000})[Symbol.asyncIterator]()
-        let prev: number | undefined
-        let failedAt: number[] = []
-        let reclaimedAt: number[] = []
-        let step = async () => {
-            await live.next()
-            let active = fb.activeIndex!
-            if (prev === 0 && active === 1) failedAt.push(now)
-            if (prev === 1 && active === 0) reclaimedAt.push(now)
-            prev = active
-        }
-        while (now < 110_000) await step()
-        expect(fb.activeIndex).toBe(0) // taken back, keeping up
-
-        let backfill = fb.getFinalizedStream({from: 0})[Symbol.asyncIterator]()
-        while (now < 250_000) {
-            await step()
-            await backfill.next()
-        }
-
-        while (now < 600_000) await step() // the backfill stays open, and behind
-        await backfill.return?.()
-        expect(failedAt[1]).toBeGreaterThan(250_000)
-        expect(reclaimedAt[1] - failedAt[1]).toBeGreaterThanOrEqual(120_000) // doubled
     })
 
     it('takes it back right after the cooldown with reclaimBackoffMs: 0', async () => {
@@ -2765,11 +2601,13 @@ describe('FallbackDataSource — taking back a source that was failed over for n
 describe('FallbackDataSource — sources that are slower than the chain for a while', () => {
     // The chain makes 4 blocks/s and the stream starts 200_000 blocks behind. Each source delivers
     // `rate(block)` blocks per second, never past the tip, and always claims the tip. The consumer
-    // is instant. Runs until the stream is within 10 blocks of the tip, or for `limitMs`.
+    // takes `consumerMsPerBlock` (instant by default). Runs until the stream is within 10 blocks of
+    // the tip, past `untilBlock`, or for `limitMs`. `failures` has the detail of each failover.
     async function backfill(
         rates: ((block: number) => number)[],
         policy: FallbackPolicy = {},
         limitMs = 40_000_000,
+        opts: {consumerMsPerBlock?: number; untilBlock?: number} = {},
     ) {
         let now = 0
         let tip = () => 200_000 + 4 * Math.floor(now / 1000)
@@ -2793,20 +2631,25 @@ describe('FallbackDataSource — sources that are slower than the chain for a wh
         let fb = fallback(sources, {clock: () => now, ...policy})
 
         let switches: {at: number; to: number}[] = []
+        let failures: string[] = []
         let activeMs = sources.map(() => 0)
         let prev: number | undefined
         let prevNow = 0
         let last = -1
         for await (let b of fb.getStream({from: 0})) {
             let active = fb.activeIndex!
-            if (prev != null && active !== prev) switches.push({at: prevNow, to: active})
+            if (prev != null && active !== prev) {
+                switches.push({at: prevNow, to: active})
+                failures.push(fb.health[prev].cause?.detail ?? '')
+            }
             activeMs[active] += now - prevNow
             prev = active
             prevNow = now
             if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
-            if (tip() - last <= 10 || now >= limitMs) break
+            if (tip() - last <= 10 || now >= limitMs || last >= (opts.untilBlock ?? Number.POSITIVE_INFINITY)) break
+            now += b.blocks.length * (opts.consumerMsPerBlock ?? 0)
         }
-        return {fb, sources, switches, activeMs, endedAt: now}
+        return {fb, sources, switches, failures, activeMs, endedAt: now}
     }
 
     // Like a Portal: fast, except in a stretch of heavy blocks where it makes 3 blocks/s.
@@ -2883,6 +2726,42 @@ describe('FallbackDataSource — sources that are slower than the chain for a wh
         expect(r.fb.activeIndex).toBe(1)
         expect(r.switches).toHaveLength(1)
     })
+
+    it('allows a slowdown also while a slow consumer keeps the stream falling behind', async () => {
+        // The consumer handles 4 blocks/s, the chain's rate, so the stream loses ground all the time
+        // and the source (40 blocks/s) is reported as kept with a slow consumer. Then 1800 heavy
+        // blocks at 3 blocks/s: slower than the chain, but this source has shown its pace.
+        let heavy = (block: number) => (block >= 2000 && block < 3800 ? 3 : 40)
+        let r = await backfill([heavy, slow], {}, 40_000_000, {consumerMsPerBlock: 250, untilBlock: 4000})
+
+        expect(r.switches).toEqual([])
+        expect(r.sources[1].calls).toHaveLength(0)
+    })
+
+    // A first failure in a 1200-block heavy stretch at block 10_000 (with no allowance; kept away
+    // for 5 minutes), then a second one in a 1800-block stretch `gapBlocks` later. The fast blocks
+    // in between take the primary gapBlocks / 400 seconds, all of it far behind the tip, and none
+    // of it is found too slow. Windows are 180 s of waiting, so a short gap disappears into one
+    // that passes: what counts is the time until the first window found too slow.
+    for (let [gapBlocks, delay] of [
+        [160_000, 300_000],
+        [8000, 600_000],
+    ]) {
+        let after = gapBlocks / 400
+        it(`after ${after} s of fast blocks in a backfill, keeps the source away for ${delay / 1000} s`, async () => {
+            let second = 11_200 + gapBlocks
+            let heavy = (block: number) =>
+                (block >= 10_000 && block < 11_200) || (block >= second && block < second + 1800) ? 3 : 400
+            let r = await backfill([heavy, slow], {slowdownGraceMs: 0, reclaimBackoffMs: 300_000}, 40_000_000, {
+                untilBlock: second + 1800,
+            })
+
+            let primaryFailures = r.failures.filter((_, i) => r.switches[i].to === 1)
+            expect(primaryFailures.length).toBeGreaterThanOrEqual(2)
+            expect(primaryFailures[0]).toContain('not preferred again for 300000ms')
+            expect(primaryFailures[1]).toContain(`not preferred again for ${delay}ms`)
+        })
+    }
 
     it('gives no allowance to a source that delivers nothing', async () => {
         // Empty batches from block 100_000 on: gained ground does not excuse that.

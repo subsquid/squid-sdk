@@ -141,6 +141,42 @@ export function fallbackMetricsSink(source: FallbackMetricsSource, prefix = 'sqd
                 },
             })
 
+            new Gauge({
+                name: `${prefix}_pace_verdict`,
+                help:
+                    'While the stream is behind: the verdict on the last judged span of waiting on the ' +
+                    'active source (1), with the reason it was too slow, if it was. keeping_up, ' +
+                    'consumer_too_slow, slowdown_allowed, no_better_source or failed_over; shortfall ' +
+                    'no_delivery, slower_than_chain or too_slow_for_pipeline. No series while the ' +
+                    'stream keeps near the tip.',
+                labelNames: ['verdict', 'shortfall'],
+                registers: [registry],
+                collect() {
+                    this.reset()
+                    let p = source.metrics().pace
+                    if (p) this.set({verdict: p.verdict, shortfall: p.shortfall ?? ''}, 1)
+                },
+            })
+
+            new Gauge({
+                name: `${prefix}_pace_blocks_per_second`,
+                help:
+                    'The rates behind the last pace verdict: source (blocks per second of waiting on it), ' +
+                    'chain, consumer (blocks per second of its own time) and needed (what the source ' +
+                    'has to supply for the stream to keep up).',
+                labelNames: ['rate'],
+                registers: [registry],
+                collect() {
+                    this.reset()
+                    let r = source.metrics().pace?.rates
+                    if (!r) return
+                    this.set({rate: 'source'}, r.source)
+                    this.set({rate: 'chain'}, r.chain)
+                    if (r.consumer != null) this.set({rate: 'consumer'}, r.consumer)
+                    this.set({rate: 'needed'}, r.needed)
+                },
+            })
+
             // Gauge, not Counter (set to an absolute snapshot on scrape), so it carries no
             // `_total` suffix — that suffix is reserved for Counters by Prometheus convention.
             new Gauge({
