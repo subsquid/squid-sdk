@@ -84,11 +84,13 @@ export class Claims {
     /** The last head each source answered with, kept when a later request fails. */
     #known: Record<HeightKind, BlockRef | undefined>[]
     /**
-     * Requests to a source's head that have not settled, by `source:kind`: a background refresh
-     * never adds a second one. A request that timed out still counts until it settles, since the
-     * timeout does not cancel it.
+     * Requests to a source's head that have not settled, by `source:kind`: how many, and when the
+     * newest started. A background refresh does not add another while one is in flight. A request
+     * that timed out still counts until it settles, since the timeout does not cancel it; but one
+     * outstanding for longer than `activeHeadTimeoutMs` is taken for abandoned, so a head that hung
+     * once does not block refreshes for good (see {@link refresh}).
      */
-    #inFlight = new Map<string, number>()
+    #inFlight = new Map<string, {count: number; newest: number}>()
     /** Started requests, for {@link Claim.seq}. */
     #seq = 0
     /** The `seq` of the request behind each source's `#known` head. */
@@ -165,7 +167,15 @@ export class Claims {
      * later reads find it there.
      */
     refresh(i: number, kind: HeightKind): void {
-        if (this.fresh(i, kind, 'cached') || this.#inFlight.has(`${i}:${kind}`)) return
+        if (this.fresh(i, kind, 'cached')) return
+        let pending = this.#inFlight.get(`${i}:${kind}`)
+        if (pending != null) {
+            // A replacement for an abandoned request, at most one per `activeHeadTimeoutMs`: the
+            // newest one has to be older than that. With no timeout configured, nothing is
+            // abandoned.
+            let timeoutMs = this.policy.activeHeadTimeoutMs
+            if (timeoutMs == null || this.policy.clock() - pending.newest < timeoutMs) return
+        }
         void this.request(i, kind, 'active').catch(() => {})
     }
 
@@ -187,10 +197,11 @@ export class Claims {
             pending = Promise.reject(e) // a source that throws instead of rejecting
         }
         // Held until the request itself settles, not until it times out.
-        this.#inFlight.set(key, (this.#inFlight.get(key) ?? 0) + 1)
+        let entry = this.#inFlight.get(key)
+        this.#inFlight.set(key, {count: (entry?.count ?? 0) + 1, newest: at})
         let settled = () => {
-            let n = this.#inFlight.get(key)! - 1
-            if (n > 0) this.#inFlight.set(key, n)
+            let e = this.#inFlight.get(key)!
+            if (e.count > 1) this.#inFlight.set(key, {count: e.count - 1, newest: e.newest})
             else this.#inFlight.delete(key)
         }
         pending.then(settled, settled)

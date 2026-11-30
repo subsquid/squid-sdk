@@ -268,4 +268,25 @@ describe('Claims', () => {
         t.claims.refresh(0, 'latest')
         expect(calls).toBe(2)
     })
+
+    it('replaces a request that hangs for good, at most once per activeHeadTimeoutMs', async () => {
+        // The first request never settles. It blocks refreshes until it is older than the timeout;
+        // then one replacement is sent, and that one answers.
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return calls === 1 ? new Promise<BlockRef>(() => {}) : Promise.resolve({number: 100, hash: '0x'})
+        }
+        t.claims.refresh(0, 'latest')
+        t.advance(999)
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(1) // not yet abandoned
+        t.advance(1)
+        t.claims.refresh(0, 'latest')
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(2) // one replacement, not one per call
+        await wait(0)
+        expect(t.claims.known(0, 'latest')).toBe(100)
+    })
 })
