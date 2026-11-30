@@ -105,6 +105,8 @@ export class Claims {
     #inFlight = new Map<string, {count: number; newest: number; refreshes: number}>()
     /** Started requests, for {@link Claim.seq}. */
     #seq = 0
+    /** The highest head each source has ever answered with. */
+    #highest: Record<HeightKind, BlockRef | undefined>[]
     /** The `seq` of the request behind each source's `#known` head. */
     #knownSeq: Record<HeightKind, number>[]
 
@@ -115,6 +117,7 @@ export class Claims {
     ) {
         this.#claims = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
         this.#known = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
+        this.#highest = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
         this.#knownSeq = Array.from({length: count}, () => ({latest: 0, finalized: 0}))
     }
 
@@ -130,6 +133,15 @@ export class Claims {
      */
     known(i: number, kind: HeightKind): number | undefined {
         return this.#known[i][kind]?.number
+    }
+
+    /**
+     * The highest head source `i` has ever answered with, however old. Unlike {@link known} it is
+     * not lowered by a later, lower answer (a rollback), so it stays a bound on how high the chain
+     * has been seen; the lag check needs the last answer instead.
+     */
+    highestHead(i: number, kind: HeightKind): BlockRef | undefined {
+        return this.#highest[i][kind]
     }
 
     /** The head behind {@link known}, with its hash. */
@@ -235,6 +247,8 @@ export class Claims {
                 () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
             )
             if (newest()) this.#claims[i][kind] = {height: head.number, at, answeredAt: this.policy.clock(), seq}
+            let top = this.#highest[i][kind]
+            if (top == null || head.number > top.number) this.#highest[i][kind] = head
             if (seq > this.#knownSeq[i][kind]) {
                 this.#known[i][kind] = head
                 this.#knownSeq[i][kind] = seq

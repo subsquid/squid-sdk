@@ -432,4 +432,71 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         await expect(fb.getHead()).rejects.toThrow(AllSourcesDownError)
         expect(fb.health[0].state).toBe('unhealthy')
     })
+
+    /**
+     * The primary yields batches of 100 blocks from 100 (100..199, 200..299, ...); its head answers `heads` in
+     * turn and then fails. `standby` is the second source's head (latest and finalized).
+     */
+    function held(o: {heads?: number[]; standby?: () => Promise<BlockRef>}) {
+        let heads = [...(o.heads ?? [])]
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let from = req.from; ; from += 100) {
+                    yield batch(Array.from({length: 100}, (_, k) => blk(from + k, `0x${from + k}`)))
+                }
+            },
+            {
+                head: async () => {
+                    let h = heads.shift()
+                    if (h == null) throw new Error('head request timed out')
+                    return {number: h, hash: `0x${h}`}
+                },
+            },
+        )
+        let sources = [s0]
+        if (o.standby) sources.push(new MockSource(async function* () {}, {head: o.standby, finalizedHead: o.standby}))
+        return fallback(sources, {allDownTimeoutMs: 0, livenessFailThreshold: 2})
+    }
+
+    it('judges answers against the batch the processor holds, not the previous frontier', async () => {
+        // The processor holds the batch 100..199 and asks for the head: the stream's frontier is
+        // still 99. A standby at 150 is behind what was delivered and must not make it `isHead`.
+        let fb = held({standby: async () => ({number: 150, hash: '0x150'})})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next() // holding 100..199
+        expect((await fb.getHead()).number).toBeGreaterThanOrEqual(199)
+        void it.return?.()
+    })
+
+    it('remembers the highest head ever answered, not the last one, when nobody answers', async () => {
+        // The source answered 5000, then 105 after a rollback, and now fails; nothing else answers.
+        let fb = held({heads: [5000, 105]})
+        expect((await fb.getHead()).number).toBe(5000)
+        expect((await fb.getHead()).number).toBe(105)
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        expect(await fb.getHead()).toEqual({number: 5000, hash: '0x5000'})
+        void it.return?.()
+    })
+
+    it('does not take a live stream\'s blocks for finalized ones', async () => {
+        // A live stream has delivered up to 299 (its frontier is 199); the only finalized head
+        // known is 120.
+        let fb = held({standby: async () => ({number: 120, hash: '0x120'})})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        await it.next()
+        // The standby's finalized head is below the live stream, which is normal: it is the answer.
+        expect((await fb.getFinalizedHead()).number).toBe(120)
+        void it.return?.()
+
+        // With the standby gone as well, the highest finalized head ever answered, not block 199.
+        let lone = held({heads: [120]})
+        expect((await lone.getFinalizedHead()).number).toBe(120)
+        let it2 = lone.getStream({from: 100})[Symbol.asyncIterator]()
+        await it2.next()
+        await it2.next()
+        expect((await lone.getFinalizedHead()).number).toBe(120)
+        void it2.return?.()
+    })
 })

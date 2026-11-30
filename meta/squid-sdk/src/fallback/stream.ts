@@ -74,6 +74,11 @@ export class FallbackStream<B> {
     frontier: number
     /** The hash of the frontier block, the resume point's parent. */
     frontierHash: string | undefined
+    /**
+     * The last block delivered to the consumer, set before it gets the batch. `frontier` moves only
+     * when the consumer asks for more, so while it holds a batch this is the higher of the two.
+     */
+    deliveredHead: BlockRef | undefined
     /** Whether the source being driven has delivered a batch, empty or not, since it was taken. */
     delivered = false
     /** Since when the stream has been waiting on the source for a batch; unset while the consumer holds one. */
@@ -150,7 +155,10 @@ export class FallbackStream<B> {
                             ? host.getBlockRef(batch.blocks[batch.blocks.length - 1])
                             : undefined
                         // Served as soon as it is delivered, whatever the consumer does with it.
-                        if (lastRef) slot.served = lastRef.number
+                        if (lastRef) {
+                            slot.served = lastRef.number
+                            this.deliveredHead = lastRef
+                        }
                         let handedOver = host.policy.clock()
                         yield batch
                         // Time the consumer held the batch, as opposed to `waitedMs` above.

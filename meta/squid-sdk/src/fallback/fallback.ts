@@ -435,13 +435,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
 
         let since = this.policy.clock()
-        let frontier = this.#lastStream?.frontier
+        let floor = this.servedFloor(kind)
         let keptAway = this.keptAway()
         let others = this.eligibleOthers(i).sort((a, b) => Number(keptAway.has(a)) - Number(keptAway.has(b)) || a - b)
         for (let j of others) {
             try {
                 let head = await this.claims.request(j, kind, 'delegated')
-                if (frontier == null || head.number >= frontier) return head
+                if (floor == null || head.number >= floor.number) return head
             } catch {
                 // a liveness failure of that source; try the next one
             }
@@ -451,11 +451,25 @@ export class FallbackDataSource<B> implements DataSource<B> {
     }
 
     /**
+     * The highest block the stream has delivered, as a lower bound on a `kind` head: the chain is
+     * at least that high. Only when the stream's blocks are of that kind: a live stream's blocks
+     * may not be final, so they say nothing about the finalized head (a finalized stream's blocks
+     * are a bound on the latest head too). Set before the consumer gets a batch, so it covers the
+     * batch the processor is holding while it asks.
+     */
+    private servedFloor(kind: HeightKind): BlockRef | undefined {
+        let stream = this.#lastStream
+        if (stream == null || (kind === 'finalized' && stream.kind !== 'finalized')) return undefined
+        if (stream.deliveredHead != null) return stream.deliveredHead
+        return stream.frontierHash != null ? {number: stream.frontier, hash: stream.frontierHash} : undefined
+    }
+
+    /**
      * What to tell the processor when no source answers for a delivering stream: the highest head
-     * any source has ever answered with, even one now `unhealthy`. It is a lower bound on the chain
-     * height, and usually far above a backfill's position, so the processor's `isHead` stays false
-     * there. If the stream has already read past it, the stream's frontier: the chain is at least
-     * that high. When no source has ever answered, there is nothing honest to return: wait for an
+     * any source has ever answered with, even one now `unhealthy` or since rolled back. It is a
+     * bound on how high the chain has been seen, and usually far above a backfill's position, so
+     * the processor's `isHead` stays false there. If the stream has already delivered past it, the
+     * last block it delivered (see {@link servedFloor}): the chain is at least that high. When no source has ever answered, there is nothing honest to return: wait for an
      * answer as when every source is down (`allDownPollMs`, up to `allDownTimeoutMs`), without
      * condemning the delivering source. The wait is logged when it starts: the batch processor
      * awaits this call between batches, so the stream is not read meanwhile.
@@ -465,15 +479,12 @@ export class FallbackDataSource<B> implements DataSource<B> {
         while (true) {
             let best: BlockRef | undefined
             for (let j = 0; j < this.slots.length; j++) {
-                let h = this.claims.knownHead(j, kind)
+                let h = this.claims.highestHead(j, kind)
                 if (h != null && (best == null || h.number > best.number)) best = h
             }
             if (best != null) {
-                let stream = this.#lastStream
-                if (stream != null && stream.frontierHash != null && stream.frontier > best.number) {
-                    return {number: stream.frontier, hash: stream.frontierHash}
-                }
-                return best
+                let floor = this.servedFloor(kind)
+                return floor != null && floor.number > best.number ? floor : best
             }
             if (!warned) {
                 warned = true
