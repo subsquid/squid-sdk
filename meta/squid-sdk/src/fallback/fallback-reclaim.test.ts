@@ -91,6 +91,22 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         expect(r.fb.activeIndex).toBe(1)
     })
 
+    it('stops doubling the delay at maxReclaimBackoffMs', async () => {
+        let r = await follow(
+            {reclaimBackoffMs: 60_000, maxReclaimBackoffMs: 120_000, maxStalenessMs: 20_000, cooldownMs: 1000},
+            HOUR,
+        )
+
+        let failedAt = r.switches.filter((s) => s.to === 1).map((s) => s.at)
+        let reclaimedAt = r.switches.filter((s) => s.to === 0).map((s) => s.at)
+        let delays = reclaimedAt.map((at, i) => at - failedAt[i])
+        expect(delays.length).toBeGreaterThanOrEqual(4)
+        for (let [i, d] of [60_000, 120_000, 120_000, 120_000].entries()) {
+            expect(delays[i]).toBeGreaterThanOrEqual(d)
+            expect(delays[i]).toBeLessThan(d + 30_000)
+        }
+    })
+
     it('doubles the delay each time the source fails the same way again', async () => {
         let r = await follow({reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000}, HOUR)
 

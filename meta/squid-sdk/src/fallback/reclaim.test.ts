@@ -1,12 +1,12 @@
 import {describe, expect, it} from 'vitest'
 
-import {MAX_RECLAIM_BACKOFF_FACTOR, ReclaimBackoff, afterTooSlow} from './reclaim'
+import {ReclaimBackoff, afterTooSlow} from './reclaim'
 
 const MIN = 60_000
 
 describe('ReclaimBackoff', () => {
     it('keeps the source away for the base delay after a first failure', () => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         expect(b.keptAway(0)).toBe(false)
         expect(b.fail(0.001, 1000)).toBe(MIN)
         expect(b.keptAway(1000 + MIN - 1)).toBe(true)
@@ -15,13 +15,25 @@ describe('ReclaimBackoff', () => {
     })
 
     it('doubles the delay on repeats, up to the cap', () => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         let delays = Array.from({length: 7}, (_, k) => {
             b.takenBack(k * 1000)
             return b.fail(0, k * 1000 + 1)
         })
         expect(delays).toEqual([1, 2, 4, 8, 16, 16, 16].map((f) => f * MIN))
-        expect(MAX_RECLAIM_BACKOFF_FACTOR).toBe(16)
+    })
+
+    it.each([
+        ['a cap between two doublings', 5 * MIN, [1, 2, 4, 5, 5]],
+        ['a cap at the base delay', MIN, [1, 1, 1, 1, 1]],
+        ['a cap below the base delay', MIN / 2, [0.5, 0.5, 0.5, 0.5, 0.5]],
+    ])('never keeps the source away longer than the cap: %s', (_n, maxMs, factors) => {
+        let b = new ReclaimBackoff(MIN, maxMs)
+        let delays = factors.map((_, k) => {
+            b.takenBack(k * 1000)
+            return b.fail(0, k * 1000 + 1)
+        })
+        expect(delays).toEqual(factors.map((f) => f * MIN))
     })
 
     it.each([
@@ -34,7 +46,7 @@ describe('ReclaimBackoff', () => {
         ['a new spell starts when that window was judged', [[10_000, 20_000]], 70_000, 2 * MIN],
         ['and is long enough after it', [[10_000, 20_000]], 85_000, MIN],
     ] as [string, [number, number][], number, number][])('%s', (_n, slow, failingSince, delay) => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         b.fail(0, -1) // the first failure, kept away for MIN
         b.takenBack(0)
         for (let [since, at] of slow) b.foundSlow(since, at)
@@ -43,7 +55,7 @@ describe('ReclaimBackoff', () => {
     })
 
     it('does not carry a spell over a failure', () => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         b.takenBack(0)
         b.foundSlow(100_000, 110_000) // a 100 s spell, then a first failure
         expect(b.fail(0, 110_000)).toBe(MIN)
@@ -53,7 +65,7 @@ describe('ReclaimBackoff', () => {
     })
 
     it('starts the spell again when taken back', () => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         b.fail(0, 0)
         b.takenBack(100_000) // taken back late: only from here on
         b.foundSlow(150_000, 160_000)
@@ -61,14 +73,14 @@ describe('ReclaimBackoff', () => {
     })
 
     it('stays away no longer once released', () => {
-        let b = new ReclaimBackoff(MIN)
+        let b = new ReclaimBackoff(MIN, 16 * MIN)
         b.fail(0, 0)
         b.release(10)
         expect(b.keptAway(10)).toBe(false)
     })
 
     it('takes the source back at once with a base delay of 0', () => {
-        let b = new ReclaimBackoff(0)
+        let b = new ReclaimBackoff(0, 0)
         expect(b.fail(0, 0)).toBe(0)
         expect(b.keptAway(0)).toBe(false)
     })
@@ -76,7 +88,7 @@ describe('ReclaimBackoff', () => {
 
 describe('afterTooSlow', () => {
     let keptAwayWith = (rate: number | undefined, until = 1000) => {
-        let b = new ReclaimBackoff(until)
+        let b = new ReclaimBackoff(until, 16 * until)
         if (rate != null) b.fail(rate, 0)
         return b
     }
