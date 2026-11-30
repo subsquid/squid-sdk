@@ -115,7 +115,7 @@ export interface FallbackDataSourceOptions<B> {
  * why. In short:
  *
  * - lag failover: fires only when the active source's *claim* trails the other sources' best
- *   *claim* by more than `maxLagBlocks` (or the active is idle at its own claim). The served
+ *   *claim* by more than `maxLagBlocks`, once the stream has read what it claims. The served
  *   frontier only gates whether the check runs, so a consumer that is slower than a healthy
  *   source never fails it over;
  * - staleness: a stream that served nothing for `maxStalenessMs` while others claim blocks beyond

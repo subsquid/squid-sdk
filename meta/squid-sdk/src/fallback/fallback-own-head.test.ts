@@ -5,10 +5,9 @@ import {FallbackDataSource} from './fallback'
 import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './test-util'
 
 describe('FallbackDataSource — a primary that stops at its own head (dataset without real-time data)', () => {
-    it('fails over once the idle primary is more than maxLagBlocks behind', async () => {
-        // s0 serves 1..2, then sits at its own head and only returns empty polls. Its empty batches
-        // keep the staleness clock from ever tripping and it never gets within maxLagBlocks of the
-        // reference, so only an empty batch can arm the lag trigger.
+    it('fails over once the stream has read a lagging primary to within maxLagBlocks of its head', async () => {
+        // s0 claims 2 while the chain is at 1000. Once the stream is within maxLagBlocks of s0's
+        // head (at block 1 already), s0 has nothing more worth waiting for: s1 serves the rest.
         let s0 = new MockSource(
             async function* () {
                 yield batch([blk(1)])
@@ -19,8 +18,8 @@ describe('FallbackDataSource — a primary that stops at its own head (dataset w
         )
         let s1 = new MockSource(
             async function* (req) {
-                expect(req.from).toBe(3)
-                yield batch([blk(3)])
+                expect(req.from).toBe(2)
+                for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
             },
             {head: async () => ({number: 1_000, hash: '0x'})},
         )
@@ -92,7 +91,8 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
 
     it("fails a finalized stream over when the idle primary is behind the others' finalized heads", async () => {
         // The finalized-stream variant of the parked primary: s0 stops at finalized block 2, s1 is
-        // finalized up to 100_000. Compared against finalized heads, s0 is lagging.
+        // finalized up to 100_000. Compared against finalized heads, s0 is lagging, and the stream
+        // has read it to within maxLagBlocks of its head after block 1.
         let s0 = new MockSource(
             async function* () {
                 yield batch([blk(1)])
@@ -103,8 +103,8 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         )
         let s1 = new MockSource(
             async function* (req) {
-                expect(req.from).toBe(3)
-                yield batch([blk(3)])
+                expect(req.from).toBe(2)
+                for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
             },
             {
                 head: async () => ({number: 100_100, hash: '0x'}),
@@ -206,8 +206,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
             clock: () => now,
         })
         let it = fb.getStream({from: 100, to: 102})[Symbol.asyncIterator]()
-        expect(numbers((await it.next()).value.blocks)).toEqual([100])
-        expect(numbers((await it.next()).value.blocks)).toEqual([]) // s0 idle: failed over after this
+        expect(numbers((await it.next()).value.blocks)).toEqual([100]) // s0 read to its head: failed over
         expect(numbers((await it.next()).value.blocks)).toEqual([101]) // from s1
         expect(fb.activeIndex).toBe(1)
 
@@ -581,5 +580,118 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         expect(s1.calls).toHaveLength(2) // switched up to, and failed
         expect(s0.calls).toHaveLength(1) // never tried again
         expect(hashes).toEqual(['0x2-s2', '0x3-s2'])
+    })
+})
+
+describe('FallbackDataSource — a primary whose head lags the chain', () => {
+    // The chain makes a block a second. s1 follows it; s0 claims `lagBy` blocks less and delivers
+    // up to its own claim, one batch per second. The consumer takes `consumerMs` per batch.
+    async function lagging(opts: {lagBy: number; from: number; jumpAt?: number; jump?: number; consumerMs?: number}) {
+        let now = 0
+        let extra = 0
+        let tip = () => 1000 + Math.floor(now / 1000) + extra
+        let s0 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    if (opts.jumpAt != null && now === opts.jumpAt) extra += opts.jump!
+                    let blocks: TestBlock[] = []
+                    while (n <= tip() - opts.lagBy && blocks.length < 100) blocks.push(blk(n++))
+                    yield batch(blocks)
+                }
+            },
+            {head: async () => ({number: tip() - opts.lagBy, hash: '0x'})},
+        )
+        let s1 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    let blocks: TestBlock[] = []
+                    while (n <= tip()) blocks.push(blk(n++))
+                    yield batch(blocks)
+                }
+            },
+            {head: async () => ({number: tip(), hash: '0x'})},
+        )
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            headTtlMs: 0,
+            cooldownMs: 1e9,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+        let last = opts.from - 1
+        let leftAt: {now: number; frontier: number} | undefined
+        for await (let b of fb.getStream({from: opts.from})) {
+            if (fb.activeIndex === 1) {
+                leftAt = {now, frontier: last}
+                break
+            }
+            if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
+            now += opts.consumerMs ?? 0
+            if (now > 3_600_000) break
+        }
+        return {fb, leftAt, tip}
+    }
+
+    it('fails over on lag as soon as the stream has read a source that lags but keeps advancing', async () => {
+        // s0 lags by 100 blocks and keeps up with the chain at that distance: its batches are never
+        // empty, and the stream is never near the tip. Once the stream has read it, it is left.
+        let r = await lagging({lagBy: 100, from: 800})
+        expect(r.fb.health[0].cause?.reason).toBe('lag')
+        expect(r.leftAt!.now).toBeLessThan(10_000)
+    })
+
+    it('keeps a lagging source while the stream works through a backlog on it', async () => {
+        // At t=5 s the chain jumps 2000 blocks; s0 then lags it by 50. The consumer is slow (100
+        // blocks per 4 s), so the stream falls far behind both. s0 is left only once the stream
+        // has read it to within maxLagBlocks of its head, not as soon as it is behind.
+        let r = await lagging({lagBy: 50, from: 1000, jumpAt: 5000, jump: 2000, consumerMs: 3000})
+        expect(r.fb.health[0].cause?.reason).toBe('lag')
+        let s0Head = r.tip() - 50
+        expect(r.leftAt!.frontier).toBeGreaterThanOrEqual(s0Head - 10 - 100) // within one batch of it
+        expect(r.leftAt!.now).toBeGreaterThan(60_000)
+    })
+})
+
+describe('FallbackDataSource — head requests to a lagging source with a backlog', () => {
+    it('asks the active source for its head once per headTtlMs while the stream works through it', async () => {
+        // s0 claims 50 blocks less than s1 (it lags), and the stream is 5000 blocks below s0's head:
+        // a batch of 100 blocks a second. Nothing is decided on s0's claim while it has that much to
+        // give, so the cached claim is enough: no fresh request at every batch.
+        let now = 0
+        let tip = () => 10_000 + Math.floor(now / 1000)
+        let s0Heads = 0
+        let s0 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    yield batch(Array.from({length: 100}, () => blk(n++)))
+                }
+            },
+            {
+                head: async () => {
+                    s0Heads++
+                    return {number: tip() - 50, hash: '0x'}
+                },
+            },
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: tip(), hash: '0x'})})
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            headTtlMs: 5000,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+
+        let batches = 0
+        for await (let _ of fb.getStream({from: 4950})) {
+            if (++batches >= 30) break
+        }
+        expect(fb.activeIndex).toBe(0)
+        expect(s0Heads).toBeLessThanOrEqual(30 / 5 + 1)
     })
 })
