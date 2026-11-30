@@ -23,6 +23,23 @@ describe('ReclaimBackoff', () => {
         expect(delays).toEqual([1, 2, 4, 8, 16, 16, 16].map((f) => f * MIN))
     })
 
+    it('stays a number however often the source fails, also with a zero base delay', () => {
+        for (let [base, max] of [
+            [0, 0],
+            [0, MIN],
+            [MIN, 16 * MIN],
+        ]) {
+            let b = new ReclaimBackoff(base, max)
+            let delays = Array.from({length: 1100}, (_, k) => {
+                b.takenBack(k * 1000)
+                return b.fail(0, k * 1000 + 1)
+            })
+            expect(delays.every(Number.isFinite)).toBe(true)
+            expect(delays[delays.length - 1]).toBe(Math.min(max, base * 16))
+            expect(b.keptAway(1_100_000 + Math.min(max, base * 16) + 1)).toBe(false)
+        }
+    })
+
     it.each([
         ['a cap between two doublings', 5 * MIN, [1, 2, 4, 5, 5]],
         ['a cap at the base delay', MIN, [1, 1, 1, 1, 1]],

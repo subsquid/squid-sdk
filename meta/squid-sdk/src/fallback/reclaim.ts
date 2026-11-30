@@ -61,7 +61,10 @@ export class ReclaimBackoff {
     /** The source was failed over for not delivering, at `now`. Returns how long it is kept away. */
     fail(supplyRate: number, now: number): number {
         if (this.#clearMs > this.#delayMs) this.#failures = 0 // kept up for long enough: not a repeat
-        this.#delayMs = Math.min(this.baseMs * 2 ** this.#failures, this.maxMs)
+        // Double the last delay rather than compute a power: that never overflows, however often
+        // the source fails (a power of 2 does, and times a zero base it is not a number).
+        let delayMs = this.#failures === 0 ? this.baseMs : this.#delayMs * 2
+        this.#delayMs = Math.min(delayMs, this.maxMs)
         this.#failures += 1
         this.#notBefore = now + this.#delayMs
         this.#clearMs = 0
