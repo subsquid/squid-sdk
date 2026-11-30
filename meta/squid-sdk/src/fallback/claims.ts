@@ -66,6 +66,13 @@ const TIMEOUT_LABEL: Record<ClaimRole, string> = {
 }
 
 /**
+ * How many requests to one source's head `Claims.refresh` lets be outstanding: the original and
+ * one replacement for it if it hangs. The head API has no cancellation, so a request that never
+ * settles is only abandoned, not stopped; this bounds what such requests can hold.
+ */
+export const MAX_UNSETTLED_REFRESH = 2
+
+/**
  * Every source's claimed heights, and the one way to request them.
  *
  * Reads take a {@link Freshness}, and anything recorded that is not fresh enough is requested
@@ -88,7 +95,8 @@ export class Claims {
      * newest started. A background refresh does not add another while one is in flight. A request
      * that timed out still counts until it settles, since the timeout does not cancel it; but one
      * outstanding for longer than `activeHeadTimeoutMs` is taken for abandoned, so a head that hung
-     * once does not block refreshes for good (see {@link refresh}).
+     * once does not block refreshes for good (see {@link refresh}). At most
+     * {@link MAX_UNSETTLED_REFRESH} are outstanding, so hung requests cannot pile up.
      */
     #inFlight = new Map<string, {count: number; newest: number}>()
     /** Started requests, for {@link Claim.seq}. */
@@ -170,11 +178,13 @@ export class Claims {
         if (this.fresh(i, kind, 'cached')) return
         let pending = this.#inFlight.get(`${i}:${kind}`)
         if (pending != null) {
-            // A replacement for an abandoned request, at most one per `activeHeadTimeoutMs`: the
-            // newest one has to be older than that. With no timeout configured, nothing is
-            // abandoned.
+            // A replacement for an abandoned request: the newest one has to be older than
+            // `activeHeadTimeoutMs`. With no timeout configured, nothing is abandoned.
             let timeoutMs = this.policy.activeHeadTimeoutMs
             if (timeoutMs == null || this.policy.clock() - pending.newest < timeoutMs) return
+            // Bounded: once the original and a replacement both hang, nothing more is sent until
+            // one of them settles.
+            if (pending.count >= MAX_UNSETTLED_REFRESH) return
         }
         void this.request(i, kind, 'active').catch(() => {})
     }

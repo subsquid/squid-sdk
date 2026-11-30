@@ -289,4 +289,26 @@ describe('Claims', () => {
         await wait(0)
         expect(t.claims.known(0, 'latest')).toBe(100)
     })
+
+    it('keeps at most two hung requests outstanding however long they hang', async () => {
+        // Every request hangs, and the clock keeps moving past the timeout: the original and one
+        // replacement, then nothing until one of them settles.
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
+        let settles: (() => void)[] = []
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return new Promise<BlockRef>((_, reject) => settles.push(() => reject(new Error('gone'))))
+        }
+        for (let k = 0; k < 20; k++) {
+            t.claims.refresh(0, 'latest')
+            t.advance(2000)
+            await wait(0)
+        }
+        expect(calls).toBe(2)
+        settles[0]() // one of them settles: room for another
+        await wait(0)
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(3)
+    })
 })
