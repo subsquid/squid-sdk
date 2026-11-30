@@ -58,7 +58,7 @@ export interface PaceReport {
 /**
  * The two heights the supervisor tracks per source are kept apart on purpose:
  *
- * - served: the highest block the source actually delivered on the current stream (`#served`). It
+ * - served: the highest block the source actually delivered on the current stream (`served`). It
  *   is verified by the data itself, and only the active source moves it.
  * - claimed: what the source says it can serve (`getHead()` / `getFinalizedHead()`, i.e. Portal
  *   `/head` and `/finalized-head`, RPC `eth_blockNumber` or the `finalized` tag), held by
@@ -92,6 +92,22 @@ interface StreamState {
     starvation?: StarvationWindow
     /** A starvation window on this stream found the active source fast enough: it showed its pace. */
     paceShown?: boolean
+}
+
+/** Everything the supervisor keeps per source, in the ranked order of `options.sources`. */
+interface SourceSlot<B> {
+    /**
+     * The caller's own object, not a copy: a `RankedSource` may define its members on a prototype
+     * (getters, methods), which a copy would lose.
+     */
+    ranked: RankedSource<B>
+    health: SourceHealth
+    /** A capability probe is in flight: never fire a second one for this source. */
+    probing: boolean
+    /** The highest block it delivered on the current stream (verified by the data). */
+    served?: number
+    /** How long switch-up and selection stay away after a failure for not delivering. */
+    reclaim: ReclaimBackoff
 }
 
 export interface RankedSource<B> {
@@ -147,9 +163,11 @@ export interface FallbackDataSourceOptions<B> {
  * - head delegation reports the *claim* of the source the stream is driving.
  */
 export class FallbackDataSource<B> implements DataSource<B> {
-    private sources: RankedSource<B>[]
+    /** One record per source, see {@link SourceSlot}. Claims are kept in {@link Claims}. */
+    private slots: SourceSlot<B>[]
     private getBlockRef: (block: B) => BlockRef
     readonly policy: ResolvedPolicy
+    /** Each source's health (the slots' own objects), for metrics and tests. */
     readonly health: SourceHealth[]
     private selector: Selector
     // Static, VM-agnostic namespace (`sqd:<component>`, like `sqd:evm-rpc`) — the supervisor is not
@@ -168,14 +186,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     /** The most recently started stream, for metrics (see {@link StreamState}). */
     #lastStream: StreamState | undefined
-    /** Per source: the highest block it delivered on the current stream. */
-    #served: (number | undefined)[]
     /** Per source: what it claims it can serve, see {@link Claims}. */
     private claims: Claims
-    /** Guards against firing a second capability probe for a source while one is still in flight. */
-    #capabilityProbing: boolean[] = []
-    /** Per source: how long switch-up and selection stay away after a failure for not delivering. */
-    #reclaim: ReclaimBackoff[]
     /** Last source we drove, retained across an all-down gap so switch-counting stays correct. */
     #lastActive: number | undefined
     /** A stream is being read, see {@link runStream}. */
@@ -187,25 +199,28 @@ export class FallbackDataSource<B> implements DataSource<B> {
         if (options.sources.length === 0) {
             throw new Error('FallbackDataSource requires at least one source')
         }
-        this.sources = options.sources
         this.getBlockRef = options.getBlockRef
         this.policy = resolvePolicy(options.policy)
-        this.health = this.sources.map((s) => new SourceHealth(this.policy, !!s.probeCapability))
+        this.slots = options.sources.map((s) => ({
+            ranked: s,
+            health: new SourceHealth(this.policy, !!s.probeCapability),
+            probing: false,
+            reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs),
+        }))
+        this.health = this.slots.map((s) => s.health)
         this.selector = new Selector(this.health)
-        this.#served = this.sources.map(() => undefined)
-        this.claims = new Claims(this.sources.length, this.policy, {
+        this.claims = new Claims(this.slots.length, this.policy, {
             request: (i, kind) => {
-                let source = this.sources[i].source
+                let source = this.slots[i].ranked.source
                 return kind === 'finalized' ? source.getFinalizedHead() : source.getHead()
             },
             // A head query *is* the liveness signal: a success records a liveness pass, which
             // resets the consecutive-fail counter so earlier transient blips don't accumulate toward
             // `livenessFailThreshold` across intervening successes. A failure is gated on that
             // threshold rather than condemning the source on a single blip.
-            passed: (i) => this.health[i].onLivenessPass(),
+            passed: (i) => this.slots[i].health.onLivenessPass(),
             failed: (i, e) => this.failSource(i, classifyError('liveness', e)),
         })
-        this.#reclaim = this.sources.map(() => new ReclaimBackoff(this.policy.reclaimBackoffMs))
     }
 
     /**
@@ -215,22 +230,24 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * also reach {@link metrics}; the full `detail` (incl. the request) is logged, never a label.
      */
     private failSource(i: number, cause: SourceErrorInfo): void {
-        let before = this.health[i].state
+        let {health} = this.slots[i]
+        let name = this.slots[i].ranked.name
+        let before = health.state
         switch (cause.check) {
             case 'stream':
-                this.health[i].onStreamError(cause)
+                health.onStreamError(cause)
                 break
             case 'liveness':
-                this.health[i].onLivenessFail(cause)
+                health.onLivenessFail(cause)
                 break
             case 'capability':
-                this.health[i].onCapability(false, cause)
+                health.onCapability(false, cause)
                 break
         }
-        if (before !== 'unhealthy' && this.health[i].state === 'unhealthy') {
+        if (before !== 'unhealthy' && health.state === 'unhealthy') {
             this.logger.warn(
-                {source: this.sources[i].name, check: cause.check, reason: cause.reason, code: cause.code},
-                `fallback source "${this.sources[i].name}" marked unhealthy: ${cause.detail}`,
+                {source: name, check: cause.check, reason: cause.reason, code: cause.code},
+                `fallback source "${name}" marked unhealthy: ${cause.detail}`,
             )
         }
     }
@@ -269,10 +286,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
     private async *selectActive(exhausted: Set<number>): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
-            let active = this.pickEligible(exhausted)
+            let active = this.selector.pick(exhausted, this.keptAway())
             if (active == null && exhausted.size > 0) {
                 exhausted.clear() // sweep complete: retry whatever has recovered since
-                active = this.pickEligible(exhausted)
+                active = this.selector.pick(exhausted, this.keptAway())
             }
             if (active == null) {
                 this.clearActive()
@@ -282,19 +299,6 @@ export class FallbackDataSource<B> implements DataSource<B> {
             allDownSince = undefined
             yield active
         }
-    }
-
-    /**
-     * The source to drive next, skipping `exhausted`: by preference one that is not kept away for
-     * not delivering (see {@link keptAway}), otherwise any eligible one.
-     */
-    private pickEligible(exhausted: ReadonlySet<number>): number | undefined {
-        let keptAway = this.keptAway()
-        if (keptAway.size > 0) {
-            let preferred = this.selector.pickForFailover(new Set([...exhausted, ...keptAway]))
-            if (preferred != null) return preferred
-        }
-        return this.selector.pickForFailover(exhausted)
     }
 
     /**
@@ -317,21 +321,21 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let st: StreamState = {kind: finalized ? 'finalized' : 'latest', frontier: req.from - 1, lagArmed: false}
         this.#lastStream = st
         // Served heights are per stream: a new stream has not been served anything yet.
-        this.#served.fill(undefined)
+        for (let slot of this.slots) slot.served = undefined
 
         try {
             let exhausted = new Set<number>()
             for await (let active of this.selectActive(exhausted)) {
                 // Taken back: a spell of good service on this source starts now. A new stream on the
                 // source that was already being driven continues the spell (see `ReclaimBackoff`).
-                if (this.#lastActive !== active) this.#reclaim[active].takenBack(this.policy.clock())
+                if (this.#lastActive !== active) this.slots[active].reclaim.takenBack(this.policy.clock())
                 this.setActive(active)
                 st.lagExceededSince = undefined // a switch ends the lag episode
                 st.starvation = undefined
                 st.paceShown = false // shown by the source it was shown on
 
                 let streamReq: StreamRequest = {from: st.frontier + 1, to: req.to, parentHash: frontierHash}
-                let src = this.sources[active].source
+                let src = this.slots[active].ranked.source
 
                 try {
                     let iterator = (finalized ? src.getFinalizedStream(streamReq) : src.getStream(streamReq))[
@@ -358,14 +362,14 @@ export class FallbackDataSource<B> implements DataSource<B> {
                             // than yields). Confirm capability here — the standby capability probe never
                             // runs for the active source, so without this a cold-start primary would serve
                             // forever yet never leave `unknown` for `healthy`.
-                            this.health[active].onBatch()
-                            this.health[active].onCapability(true)
+                            this.slots[active].health.onBatch()
+                            this.slots[active].health.onCapability(true)
                             exhausted.clear() // a delivered batch ends the failover sweep
                             let lastRef = batch.blocks.length
                                 ? this.getBlockRef(batch.blocks[batch.blocks.length - 1])
                                 : undefined
                             // Served as soon as it is delivered, whatever the consumer does with it.
-                            if (lastRef) this.#served[active] = lastRef.number
+                            if (lastRef) this.slots[active].served = lastRef.number
                             let handedOver = this.policy.clock()
                             yield batch
                             // Time the consumer held the batch, as opposed to `waitedMs` above.
@@ -488,7 +492,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let streaming = this.activeIndex
         // Retry the streaming source through transient failures: only once they have marked it
         // `unhealthy` does the usual failover order (possibly the parked primary) take over.
-        while (streaming != null && this.health[streaming].state !== 'unhealthy') {
+        while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
             yield streaming
         }
         yield* this.selectActive(exhausted)
@@ -499,12 +503,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * it. A below-threshold liveness fail leaves it eligible, so it is retried as before.
      */
     private exhaust(i: number, exhausted: Set<number>): void {
-        if (this.health[i].state === 'unhealthy') exhausted.add(i)
+        if (this.slots[i].health.state === 'unhealthy') exhausted.add(i)
     }
 
     getBlocksCountInRange(range: FiniteRange): number {
-        for (let s of this.sources) {
-            if (s.source.getBlocksCountInRange) return s.source.getBlocksCountInRange(range)
+        for (let s of this.slots) {
+            let source = s.ranked.source
+            if (source.getBlocksCountInRange) return source.getBlocksCountInRange(range)
         }
 
         return 0
@@ -530,12 +535,12 @@ export class FallbackDataSource<B> implements DataSource<B> {
             staleness: this.staleness,
             chainStalled: this.chainStalled,
             chainHead: this.chainHead,
-            sources: this.sources.map((s, i) => ({
-                name: s.name,
-                health: this.health[i].state,
+            sources: this.slots.map((s, i) => ({
+                name: s.ranked.name,
+                health: s.health.state,
                 active: this.activeIndex === i,
-                cause: this.health[i].cause,
-                servedHeight: this.#served[i],
+                cause: s.health.cause,
+                servedHeight: s.served,
                 claimedHeight: this.claims.last(i, kind)?.height,
             })),
             pace: this.#pace,
@@ -574,9 +579,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
     /** The sources other than `active` that are not `unhealthy`. */
     private eligibleOthers(active: number): number[] {
         let out: number[] = []
-        for (let i = 0; i < this.sources.length; i++) {
-            if (i !== active && this.health[i].state !== 'unhealthy') out.push(i)
-        }
+        this.slots.forEach((slot, i) => {
+            if (i !== active && slot.health.state !== 'unhealthy') out.push(i)
+        })
         return out
     }
 
@@ -648,8 +653,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * capability after confirmation, is a future refinement.
      */
     #maybeProbeCapability(i: number, st: StreamState): void {
-        let probe = this.sources[i].probeCapability
-        if (!probe || this.health[i].capabilityConfirmed || this.#capabilityProbing[i]) return
+        let slot = this.slots[i]
+        // Read from the caller's object at each probe, as before slots existed.
+        let probe = slot.ranked.probeCapability
+        if (!probe || slot.health.capabilityConfirmed || slot.probing) return
 
         let claimed = this.claims.last(i, st.kind)?.height
         if (claimed == null) return // need a claim to clamp off the tip; skip until one is known
@@ -663,9 +670,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
             Math.min(st.frontier + this.policy.capabilityLookahead, claimed - this.policy.capabilityTipMargin),
         )
 
-        this.#capabilityProbing[i] = true
+        slot.probing = true
         // `Promise.resolve().then(() => probe(target))` normalizes a *synchronously*-throwing custom
-        // probe into a rejection, so the throw can't escape this method (stranding `#capabilityProbing[i]`
+        // probe into a rejection, so the throw can't escape this method (stranding `slot.probing`
         // at `true` and blocking all future probes for the source) — it flows to the rejection handler
         // and the `.finally` still clears the flag.
         Promise.resolve()
@@ -673,7 +680,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             .then(
                 (r) => {
                     if (r.ok) {
-                        this.health[i].onCapability(true)
+                        slot.health.onCapability(true)
                     } else {
                         this.failSource(i, r.cause ?? capabilityFailure('probe reported not-capable'))
                     }
@@ -681,7 +688,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 (e) => this.failSource(i, classifyError('capability', e)),
             )
             .finally(() => {
-                this.#capabilityProbing[i] = false
+                slot.probing = false
             })
     }
 
@@ -697,23 +704,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private pickSwitchUpTarget(active: number, st: StreamState): number | undefined {
         let tolerance = this.policy.maxLagBlocks ?? 0
-        let now = this.policy.clock()
-        for (let i = 0; i < active; i++) {
-            if (this.health[i].state !== 'healthy') continue
-            // Failed over for not delivering what it claims: its claim says nothing new yet.
-            if (this.#reclaim[i].keptAway(now)) continue
+        // Kept away: failed over for not delivering what it claims, so its claim says nothing new yet.
+        return this.selector.switchUpTarget(active, this.keptAway(), (i) => {
             let claimed = this.claims.last(i, st.kind)?.height
-            if (claimed == null || claimed + tolerance >= st.frontier) return i
-        }
-        return undefined
+            return claimed == null || claimed + tolerance >= st.frontier
+        })
     }
 
     /** The sources eager switch-up and selection currently stay away from, see {@link ReclaimBackoff}. */
     private keptAway(): Set<number> {
         let now = this.policy.clock()
         let out = new Set<number>()
-        this.#reclaim.forEach((b, i) => {
-            if (b.keptAway(now)) out.add(i)
+        this.slots.forEach((slot, i) => {
+            if (slot.reclaim.keptAway(now)) out.add(i)
         })
         return out
     }
@@ -911,25 +914,25 @@ export class FallbackDataSource<B> implements DataSource<B> {
             this.reportPace(active, j.pace, j.pace.consumerTooSlow ? 'consumer_too_slow' : 'keeping_up')
             return undefined
         }
-        this.#reclaim[active].foundSlow(w.since, now)
+        this.slots[active].reclaim.foundSlow(w.since, now)
         if (j.outcome === 'slowdown') {
             open(j.slowMs)
             this.reportPace(active, j.pace, 'slowdown_allowed')
             return undefined
         }
-        let others = this.eligibleOthers(active).map((index) => ({index, backoff: this.#reclaim[index]}))
+        let others = this.eligibleOthers(active).map((index) => ({index, backoff: this.slots[index].reclaim}))
         let next = afterTooSlow(others, j.supplyRate, now)
         if (next.kind === 'no_better_source') {
             open(j.slowMs)
             this.reportPace(active, j.pace, 'no_better_source')
             return undefined
         }
-        if (next.kind === 'back_to') this.#reclaim[next.index].release(now)
+        if (next.kind === 'back_to') this.slots[next.index].reclaim.release(now)
 
         st.starvation = undefined
         this.chainStalled = false
         this.reportPace(active, j.pace, 'failed_over')
-        let keptAwayMs = this.#reclaim[active].fail(j.supplyRate, now)
+        let keptAwayMs = this.slots[active].reclaim.fail(j.supplyRate, now)
         let detail = [
             `stayed more than ${maxLag} blocks behind the chain head, and over`,
             `${maxWaitMs}ms of waiting on it ${describePace(j.pace)}`,
@@ -944,7 +947,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private reportPace(active: number, pace: PaceAssessment, verdict: PaceVerdict): void {
         this.#pace = {verdict, shortfall: pace.shortfall, rates: pace.rates}
-        let name = this.sources[active].name
+        let name = this.slots[active].ranked.name
         let fields = {source: name, verdict, shortfall: pace.shortfall, rates: pace.rates}
         let what = describePace(pace)
         switch (verdict) {

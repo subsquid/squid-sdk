@@ -176,27 +176,8 @@ export interface FallbackPolicy {
     clock?: () => number
 }
 
-export interface ResolvedPolicy {
-    preferPrimary: 'eager' | 'onFailureOnly'
-    allDownTimeoutMs: number | null
-    allDownPollMs: number
-    cooldownMs: number
-    livenessFailThreshold: number
-    livenessRecoverThreshold: number
-    maxLagBlocks: number | null
-    finalizedLagGraceMs: number
-    maxStalenessMs: number | null
-    slowdownGraceMs: number
-    consumerHeadroom: number
-    reclaimBackoffMs: number
-    freshnessTickMs: number
-    headTtlMs: number
-    headPollTimeoutMs: number | null
-    activeHeadTimeoutMs: number | null
-    capabilityLookahead: number
-    capabilityTipMargin: number
-    clock: () => number
-}
+/** A policy with every option set. */
+export type ResolvedPolicy = Required<FallbackPolicy>
 
 export const DEFAULT_POLICY: ResolvedPolicy = {
     preferPrimary: 'eager',
@@ -220,37 +201,35 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     clock: () => Date.now(),
 }
 
-function orDefault<T>(value: T | undefined, fallback: T): T {
-    return value === undefined ? fallback : value
-}
+/** The options whose type admits `null`: there, `null` turns the guard off. */
+const NULLABLE: ReadonlySet<keyof FallbackPolicy> = new Set([
+    'allDownTimeoutMs',
+    'maxLagBlocks',
+    'maxStalenessMs',
+    'headPollTimeoutMs',
+    'activeHeadTimeoutMs',
+])
 
+/**
+ * The policy with every option not given taken from {@link DEFAULT_POLICY}. An option left out or
+ * `undefined` is not given; so is `null` (from an untyped caller) for an option whose type does
+ * not admit it.
+ */
 export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
-    let consumerHeadroom = p?.consumerHeadroom ?? DEFAULT_POLICY.consumerHeadroom
-    if (!(consumerHeadroom > 1)) {
+    let resolved: ResolvedPolicy = {...DEFAULT_POLICY}
+    // Each known option by property access, so options defined on a prototype (getters) count too.
+    for (let key of Object.keys(DEFAULT_POLICY) as (keyof FallbackPolicy)[]) {
+        let value: unknown = p?.[key]
+        if (value === undefined || (value === null && !NULLABLE.has(key))) continue
+        ;(resolved as Record<string, unknown>)[key] = value
+    }
+    if (!(resolved.consumerHeadroom > 1)) {
         // At 1 or below, a consumer as slow as the chain would need an infinitely fast source.
-        throw new RangeError(`fallback policy: consumerHeadroom must be greater than 1, got ${consumerHeadroom}`)
+        throw new RangeError(
+            `fallback policy: consumerHeadroom must be greater than 1, got ${resolved.consumerHeadroom}`,
+        )
     }
-    return {
-        preferPrimary: p?.preferPrimary ?? DEFAULT_POLICY.preferPrimary,
-        allDownTimeoutMs: orDefault(p?.allDownTimeoutMs, DEFAULT_POLICY.allDownTimeoutMs),
-        allDownPollMs: p?.allDownPollMs ?? DEFAULT_POLICY.allDownPollMs,
-        cooldownMs: p?.cooldownMs ?? DEFAULT_POLICY.cooldownMs,
-        livenessFailThreshold: p?.livenessFailThreshold ?? DEFAULT_POLICY.livenessFailThreshold,
-        livenessRecoverThreshold: p?.livenessRecoverThreshold ?? DEFAULT_POLICY.livenessRecoverThreshold,
-        maxLagBlocks: orDefault(p?.maxLagBlocks, DEFAULT_POLICY.maxLagBlocks),
-        finalizedLagGraceMs: p?.finalizedLagGraceMs ?? DEFAULT_POLICY.finalizedLagGraceMs,
-        maxStalenessMs: orDefault(p?.maxStalenessMs, DEFAULT_POLICY.maxStalenessMs),
-        slowdownGraceMs: p?.slowdownGraceMs ?? DEFAULT_POLICY.slowdownGraceMs,
-        consumerHeadroom,
-        reclaimBackoffMs: p?.reclaimBackoffMs ?? DEFAULT_POLICY.reclaimBackoffMs,
-        freshnessTickMs: p?.freshnessTickMs ?? DEFAULT_POLICY.freshnessTickMs,
-        headTtlMs: p?.headTtlMs ?? DEFAULT_POLICY.headTtlMs,
-        headPollTimeoutMs: orDefault(p?.headPollTimeoutMs, DEFAULT_POLICY.headPollTimeoutMs),
-        activeHeadTimeoutMs: orDefault(p?.activeHeadTimeoutMs, DEFAULT_POLICY.activeHeadTimeoutMs),
-        capabilityLookahead: p?.capabilityLookahead ?? DEFAULT_POLICY.capabilityLookahead,
-        capabilityTipMargin: p?.capabilityTipMargin ?? DEFAULT_POLICY.capabilityTipMargin,
-        clock: p?.clock ?? DEFAULT_POLICY.clock,
-    }
+    return resolved
 }
 
 export class AllSourcesDownError extends Error {

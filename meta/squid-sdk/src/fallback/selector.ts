@@ -24,4 +24,34 @@ export class Selector {
 
         return undefined
     }
+
+    /**
+     * The source to drive next, skipping `skip`: by preference one that is not in `keptAway` (failed
+     * over for not delivering, see `ReclaimBackoff`), otherwise any eligible one. A kept-away source
+     * still claims the tip, so it would otherwise be the first choice of every new stream as soon
+     * as its cooldown ends.
+     */
+    pick(skip: ReadonlySet<number>, keptAway: ReadonlySet<number>): number | undefined {
+        if (keptAway.size > 0) {
+            let preferred = this.pickForFailover(new Set([...skip, ...keptAway]))
+            if (preferred != null) return preferred
+        }
+        return this.pickForFailover(skip)
+    }
+
+    /**
+     * The most-preferred `healthy` source above `active` (lower index) that is not in `keptAway` and
+     * that `canContinue` accepts (the supervisor checks its claim against the stream's frontier).
+     */
+    switchUpTarget(
+        active: number,
+        keptAway: ReadonlySet<number>,
+        canContinue: (i: number) => boolean,
+    ): number | undefined {
+        for (let i = 0; i < active; i++) {
+            if (this.health[i].state !== 'healthy' || keptAway.has(i)) continue
+            if (canContinue(i)) return i
+        }
+        return undefined
+    }
 }
