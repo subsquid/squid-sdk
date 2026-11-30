@@ -19,6 +19,8 @@ export interface Claim {
     height: number | undefined
     at: number
     answeredAt: number
+    /** Order in which the request started; a later-started request's result is never overwritten. */
+    seq: number
 }
 
 /**
@@ -81,8 +83,16 @@ export class Claims {
     #claims: Record<HeightKind, Claim | undefined>[]
     /** The last head each source answered with, kept when a later request fails. */
     #known: Record<HeightKind, BlockRef | undefined>[]
-    /** Requests in flight, by `source:kind`: a background refresh never adds a second one. */
+    /**
+     * Requests to a source's head that have not settled, by `source:kind`: a background refresh
+     * never adds a second one. A request that timed out still counts until it settles, since the
+     * timeout does not cancel it.
+     */
     #inFlight = new Map<string, number>()
+    /** Started requests, for {@link Claim.seq}. */
+    #seq = 0
+    /** The `seq` of the request behind each source's `#known` head. */
+    #knownSeq: Record<HeightKind, number>[]
 
     constructor(
         count: number,
@@ -91,6 +101,7 @@ export class Claims {
     ) {
         this.#claims = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
         this.#known = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
+        this.#knownSeq = Array.from({length: count}, () => ({latest: 0, finalized: 0}))
     }
 
     /** The last recorded claim of source `i`, without a request. */
@@ -158,33 +169,52 @@ export class Claims {
         void this.request(i, kind, 'active').catch(() => {})
     }
 
-    /** Request source `i`'s claim now and record it. Throws when the request fails. */
+    /**
+     * Request source `i`'s claim now and record it. Throws when the request fails. Results can
+     * arrive out of order (a background refresh and a delegated request may overlap): a result is
+     * recorded only if no request started after it has been recorded already, so an older answer
+     * never replaces a newer one (a rollback the newer one saw, say).
+     */
     async request(i: number, kind: HeightKind, role: ClaimRole): Promise<BlockRef> {
         let key = `${i}:${kind}`
-        this.#inFlight.set(key, (this.#inFlight.get(key) ?? 0) + 1)
+        let seq = ++this.#seq
         let at = this.policy.clock()
         let timeoutMs = role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
+        let pending: Promise<BlockRef>
         try {
-            let head = await withTimeout(
-                this.hooks.request(i, kind),
-                timeoutMs,
-                () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
-            )
-            this.#claims[i][kind] = {height: head.number, at, answeredAt: this.policy.clock()}
-            this.#known[i][kind] = head
-            if (role !== 'active') this.hooks.passed(i)
-            return head
+            pending = this.hooks.request(i, kind)
         } catch (e) {
-            if (role !== 'delegated') {
-                let now = this.policy.clock()
-                this.#claims[i][kind] = {height: undefined, at: now, answeredAt: now}
-            }
-            if (role !== 'active') this.hooks.failed(i, e)
-            throw e
-        } finally {
+            pending = Promise.reject(e) // a source that throws instead of rejecting
+        }
+        // Held until the request itself settles, not until it times out.
+        this.#inFlight.set(key, (this.#inFlight.get(key) ?? 0) + 1)
+        let settled = () => {
             let n = this.#inFlight.get(key)! - 1
             if (n > 0) this.#inFlight.set(key, n)
             else this.#inFlight.delete(key)
+        }
+        pending.then(settled, settled)
+        let newest = () => seq > (this.#claims[i][kind]?.seq ?? 0)
+        try {
+            let head = await withTimeout(
+                pending,
+                timeoutMs,
+                () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
+            )
+            if (newest()) this.#claims[i][kind] = {height: head.number, at, answeredAt: this.policy.clock(), seq}
+            if (seq > this.#knownSeq[i][kind]) {
+                this.#known[i][kind] = head
+                this.#knownSeq[i][kind] = seq
+            }
+            if (role !== 'active') this.hooks.passed(i)
+            return head
+        } catch (e) {
+            if (role !== 'delegated' && newest()) {
+                let now = this.policy.clock()
+                this.#claims[i][kind] = {height: undefined, at: now, answeredAt: now, seq}
+            }
+            if (role !== 'active') this.hooks.failed(i, e)
+            throw e
         }
     }
 }

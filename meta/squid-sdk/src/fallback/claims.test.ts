@@ -53,7 +53,7 @@ describe('Claims', () => {
     it('reuses a claim recorded at or after `since`, and requests an older one again', async () => {
         let t = setup()
         expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
-        expect(t.claims.last(0, 'latest')).toEqual({height: 100, at: 1000, answeredAt: 1000})
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: 100, at: 1000, answeredAt: 1000})
 
         t.heads[0] = 101
         t.advance(10)
@@ -92,7 +92,7 @@ describe('Claims', () => {
         let p = t.claims.request(0, 'latest', 'active')
         t.advance(20_000)
         await p
-        expect(t.claims.last(0, 'latest')).toEqual({height: 100, at: 1000, answeredAt: 21_000})
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: 100, at: 1000, answeredAt: 21_000})
         t.advance(4000)
         expect(await t.claims.get(0, 'latest', 'active', 'cached')).toBe(100)
         expect(t.requests).toHaveLength(1) // reused, not asked again
@@ -168,7 +168,7 @@ describe('Claims', () => {
             t.advance(1)
             t.heads[0] = new Error('down')
             await t.claims.request(0, 'latest', role).catch(() => {})
-            expect(t.claims.last(0, 'latest')).toEqual(
+            expect(t.claims.last(0, 'latest')).toMatchObject(
                 recordsFailure ? {height: undefined, at: 1001, answeredAt: 1001} : {height: 100, at: 1000, answeredAt: 1000},
             )
         })
@@ -193,7 +193,7 @@ describe('Claims', () => {
         let p = t.claims.request(0, 'latest', 'active').catch(() => {})
         t.advance(700)
         await p
-        expect(t.claims.last(0, 'latest')).toEqual({height: undefined, at: 1700, answeredAt: 1700})
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: undefined, at: 1700, answeredAt: 1700})
     })
 
     it('reads an active failure as unknown without reporting it', async () => {
@@ -232,5 +232,40 @@ describe('Claims', () => {
         let t = setup({headPollTimeoutMs: null})
         t.delayMs[0] = 30
         expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
+    })
+
+    it('never lets an older request overwrite a newer one that settled first', async () => {
+        // A background refresh asked first and answers last, with the old 5000; a request started
+        // after it already saw the rollback to 105.
+        let t = setup()
+        let answers: ((ref: BlockRef) => void)[] = []
+        ;(t.claims as any).hooks.request = () => new Promise<BlockRef>((r) => answers.push(r))
+        let older = t.claims.request(0, 'latest', 'active')
+        t.advance(1)
+        let newer = t.claims.request(0, 'latest', 'delegated')
+        answers[1]({number: 105, hash: '0x105'})
+        await newer
+        answers[0]({number: 5000, hash: '0x5000'})
+        await older
+        expect(t.claims.last(0, 'latest')?.height).toBe(105)
+        expect(t.claims.known(0, 'latest')).toBe(105)
+    })
+
+    it('keeps a timed-out request in flight until it settles, so refresh does not pile up', async () => {
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 20})
+        let settle!: (ref: BlockRef) => void
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return new Promise<BlockRef>((r) => (settle = r))
+        }
+        t.claims.refresh(0, 'latest')
+        await wait(40) // timed out; the request itself is still running
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(1)
+        settle({number: 100, hash: '0x'})
+        await wait(0)
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(2)
     })
 })
