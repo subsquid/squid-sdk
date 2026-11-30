@@ -175,8 +175,8 @@ export interface FallbackPolicy {
      * while its stream delivers (it has delivered on this stream and no request to it has been
      * outstanding for `maxStalenessMs`): then its batches are its liveness signal, a failing head
      * does not condemn it, and the other sources answer for it until a background request gets an
-     * answer from its head again. If none of them can, the processor gets the source's last head,
-     * or the block its stream last served.
+     * answer from its head again. If none of them can, the processor gets the highest head any
+     * source has answered with; if none ever has, it waits as when every source is down.
      *
      * Deliberately separate from (and much larger than) `headPollTimeoutMs`: the active source's head
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a

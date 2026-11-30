@@ -75,12 +75,6 @@ export interface SourceSlot<B> {
     probing: boolean
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
-    /** The hash of `served`. */
-    servedHash?: string
-    /** When it last delivered a batch on the current stream, empty or not. */
-    deliveredAt?: number
-    /** Since when the stream has been waiting on it for a batch; unset while the consumer holds one. */
-    awaitingSince?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
 }
@@ -326,12 +320,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             let stream = new FallbackStream(this.#host, req, finalized)
             this.#lastStream = stream
             // Served heights are per stream: a new stream has not been served anything yet.
-            for (let slot of this.slots) {
-                slot.served = undefined
-                slot.servedHash = undefined
-                slot.deliveredAt = undefined
-                slot.awaitingSince = undefined
-            }
+            for (let slot of this.slots) slot.served = undefined
             yield* stream.run()
         } finally {
             this.#streaming = false
@@ -411,10 +400,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * With the staleness trigger disabled, having delivered is enough.
      */
     private delivering(i: number): boolean {
-        let slot = this.slots[i]
-        if (this.activeIndex !== i || slot.deliveredAt == null) return false
+        let stream = this.#lastStream
+        if (this.activeIndex !== i || stream == null || !stream.delivered) return false
         let window = this.policy.maxStalenessMs
-        return window == null || slot.awaitingSince == null || this.policy.clock() - slot.awaitingSince < window
+        return window == null || stream.awaitingSince == null || this.policy.clock() - stream.awaitingSince < window
     }
 
     /**
@@ -427,8 +416,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * - then the other eligible sources, as `delegated`, preferring those not kept away. An answer
      *   below what the stream has already served describes a chain behind the one it reads (a
      *   source parked at its own head, say), and is passed over;
-     * - if none of them answers, its own last head, or the block its stream last served, whichever
-     *   is higher. The processor gets a head, and the source is not failed for it.
+     * - if none of them answers, the highest head any source has answered with (see
+     *   {@link highestKnownHead}). The source is not failed for it.
      */
     private async headOfDelivering(i: number, kind: HeightKind): Promise<BlockRef> {
         let last = this.claims.last(i, kind)
@@ -444,23 +433,48 @@ export class FallbackDataSource<B> implements DataSource<B> {
             }
         }
 
-        let slot = this.slots[i]
+        let since = this.policy.clock()
+        let frontier = this.#lastStream?.frontier
         let keptAway = this.keptAway()
         let others = this.eligibleOthers(i).sort((a, b) => Number(keptAway.has(a)) - Number(keptAway.has(b)) || a - b)
         for (let j of others) {
             try {
                 let head = await this.claims.request(j, kind, 'delegated')
-                if (slot.served == null || head.number >= slot.served) return head
+                if (frontier == null || head.number >= frontier) return head
             } catch {
                 // a liveness failure of that source; try the next one
             }
         }
 
-        let known = this.claims.knownHead(i, kind)
-        let served = slot.served != null && slot.servedHash != null ? {number: slot.served, hash: slot.servedHash} : undefined
-        let head = known != null && (served == null || known.number >= served.number) ? known : served
-        if (head == null) throw new AllSourcesDownError()
-        return head
+        return this.highestKnownHead(kind, since)
+    }
+
+    /**
+     * What to tell the processor when no source answers for a delivering stream: the highest head
+     * any source has ever answered with, even one now `unhealthy`. It is a lower bound on the chain
+     * height, and usually far above a backfill's position, so the processor's `isHead` stays false
+     * there. If the stream has already read past it, the stream's frontier: the chain is at least
+     * that high. When no source has ever answered, there is nothing honest to return: wait for an
+     * answer as when every source is down (`allDownPollMs`, up to `allDownTimeoutMs`), without
+     * condemning the delivering source.
+     */
+    private async highestKnownHead(kind: HeightKind, since: number): Promise<BlockRef> {
+        while (true) {
+            let best: BlockRef | undefined
+            for (let j = 0; j < this.slots.length; j++) {
+                let h = this.claims.knownHead(j, kind)
+                if (h != null && (best == null || h.number > best.number)) best = h
+            }
+            if (best != null) {
+                let stream = this.#lastStream
+                if (stream != null && stream.frontierHash != null && stream.frontier > best.number) {
+                    return {number: stream.frontier, hash: stream.frontierHash}
+                }
+                return best
+            }
+            if (!(await this.waitAllDown(since))) throw new AllSourcesDownError()
+            for (let j = 0; j < this.slots.length; j++) this.claims.refresh(j, kind)
+        }
     }
 
     /**

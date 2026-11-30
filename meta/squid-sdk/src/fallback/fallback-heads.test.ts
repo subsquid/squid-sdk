@@ -2,6 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
+import {AllSourcesDownError} from './policy'
 import {batch, blk, type StreamFn, MockSource, fallback, hang, wait} from './test-util'
 
 describe('FallbackDataSource — getHead delegation', () => {
@@ -317,37 +318,54 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect(w.s1.calls).toHaveLength(0)
     })
 
-    /** One or two sources; the primary streams blocks from 100, its head fails; `standby` is its head. */
-    function alone(standby?: () => Promise<BlockRef>) {
+    /**
+     * One or two sources; the primary streams blocks from 100 and its head fails after `answers`
+     * successful answers of 5000; `standby` is the second source's head.
+     */
+    function alone(o: {answers?: number; standby?: () => Promise<BlockRef>}) {
+        let answers = o.answers ?? 0
         let s0 = new MockSource(
             async function* (req) {
                 for (let n = req.from; ; n++) yield batch([blk(n, `0x${n}`)])
             },
             {
                 head: async () => {
+                    if (answers-- > 0) return {number: 5000, hash: '0x5000'}
                     throw new Error('head request timed out')
                 },
             },
         )
         let sources = [s0]
-        if (standby) sources.push(new MockSource(async function* () {}, {head: standby}))
+        if (o.standby) sources.push(new MockSource(async function* () {}, {head: o.standby}))
         return fallback(sources, {allDownTimeoutMs: 0, livenessFailThreshold: 2})
+    }
+
+    const standbyDown = async (): Promise<BlockRef> => {
+        throw new Error('standby down')
     }
 
     it.each([
         ['the only source', undefined],
-        [
-            'the standby is down too',
-            async (): Promise<BlockRef> => {
-                throw new Error('standby down')
-            },
-        ],
-    ] as const)('answers for it when no other source can (%s)', async (_, standby) => {
-        let fb = alone(standby)
+        ['the standby is down too', standbyDown],
+    ] as const)('answers with the highest head ever answered when no source can (%s)', async (_, standby) => {
+        // The batch processor asks for the head before it reads: that first answer is 5000.
+        let fb = alone({answers: 1, standby})
+        expect((await fb.getHead()).number).toBe(5000)
         let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
         for (let i = 0; i < 3; i++) await it.next() // blocks 100..102
-        // Its head fails and nothing else answers: the block its stream last served.
-        expect(await fb.getHead()).toEqual({number: 102, hash: '0x102'})
+        // Its head fails now and nothing else answers: not the block just served, which would tell
+        // the processor it is at the head (`isHead`) in the middle of a backfill.
+        expect(await fb.getHead()).toEqual({number: 5000, hash: '0x5000'})
+        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.activeIndex).toBe(0)
+        await it.return?.()
+    })
+
+    it('waits as when all sources are down if no source has ever answered, without condemning it', async () => {
+        let fb = alone({standby: standbyDown})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        for (let i = 0; i < 3; i++) await it.next()
+        await expect(fb.getHead()).rejects.toThrow(AllSourcesDownError) // allDownTimeoutMs: 0
         expect(fb.health[0].state).not.toBe('unhealthy')
         expect(fb.activeIndex).toBe(0)
         await it.return?.()
@@ -355,11 +373,11 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
 
     it('passes over an answer below what the stream has served', async () => {
         // The standby is parked at block 50, below the stream: its head would describe a chain
-        // behind the one the stream reads.
-        let fb = alone(async () => ({number: 50, hash: '0x50'}))
+        // behind the one the stream reads. The stream's frontier is the best lower bound then.
+        let fb = alone({standby: async () => ({number: 50, hash: '0x50'})})
         let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
         for (let i = 0; i < 3; i++) await it.next()
-        expect(await fb.getHead()).toEqual({number: 102, hash: '0x102'})
+        expect((await fb.getHead()).number).toBeGreaterThanOrEqual(101)
         await it.return?.()
     })
 })

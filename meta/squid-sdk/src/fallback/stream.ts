@@ -74,6 +74,10 @@ export class FallbackStream<B> {
     frontier: number
     /** The hash of the frontier block, the resume point's parent. */
     frontierHash: string | undefined
+    /** Whether the source being driven has delivered a batch, empty or not, since it was taken. */
+    delivered = false
+    /** Since when the stream has been waiting on the source for a batch; unset while the consumer holds one. */
+    awaitingSince: number | undefined
     /** On a finalized stream: when the source lag was first seen above `maxLagBlocks`. */
     lagExceededSince?: number
     /**
@@ -101,6 +105,8 @@ export class FallbackStream<B> {
         let sweep = new Sweep()
         for await (let active of host.selectActive(sweep)) {
             host.activate(active)
+            this.delivered = false // nothing from this source yet
+            this.awaitingSince = undefined
             this.lagExceededSince = undefined // a switch ends the lag episode
             this.starvation = undefined
             this.paceShown = false // shown by the source it was shown on
@@ -116,9 +122,9 @@ export class FallbackStream<B> {
                 try {
                     while (true) {
                         let asked = host.policy.clock()
-                        slot.awaitingSince = asked
+                        this.awaitingSince = asked
                         let next = await this.nextWithStaleness(iterator, active)
-                        slot.awaitingSince = undefined
+                        this.awaitingSince = undefined
                         // Time the stream waited on the source for this batch; time at `yield`
                         // below is the consumer's and is not counted.
                         let waitedMs = host.policy.clock() - asked
@@ -137,17 +143,14 @@ export class FallbackStream<B> {
                         // runs for the active source, so without this a cold-start primary would serve
                         // forever yet never leave `unknown` for `healthy`.
                         slot.health.onBatch()
-                        slot.deliveredAt = host.policy.clock()
+                        this.delivered = true
                         slot.health.onCapability(true)
                         sweep.end() // a delivered batch ends the failover sweep
                         let lastRef = batch.blocks.length
                             ? host.getBlockRef(batch.blocks[batch.blocks.length - 1])
                             : undefined
                         // Served as soon as it is delivered, whatever the consumer does with it.
-                        if (lastRef) {
-                            slot.served = lastRef.number
-                            slot.servedHash = lastRef.hash
-                        }
+                        if (lastRef) slot.served = lastRef.number
                         let handedOver = host.policy.clock()
                         yield batch
                         // Time the consumer held the batch, as opposed to `waitedMs` above.
