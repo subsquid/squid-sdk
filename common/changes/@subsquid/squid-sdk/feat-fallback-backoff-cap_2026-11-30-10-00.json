@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: the longest a source failed over for not delivering is kept away is the new `maxReclaimBackoffMs` policy option (8 hours by default, as before with the default `reclaimBackoffMs`), instead of a fixed 16 times `reclaimBackoffMs`",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

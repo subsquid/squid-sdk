@@ -3,9 +3,6 @@
  * Pure and timer-free, like `SourceHealth`: fed signals with the time they happened, read for state.
  */
 
-/** The delay doubles with each repeat failure, up to this many times `reclaimBackoffMs`. */
-export const MAX_RECLAIM_BACKOFF_FACTOR = 16
-
 /**
  * One source's record. A source failed over for not delivering still claims the tip, and its
  * claim is all eager switch-up can check, so switch-up (and selection, while another source is
@@ -28,7 +25,14 @@ export class ReclaimBackoff {
     #clearMs = 0
     #supplyRate: number | undefined
 
-    constructor(private baseMs: number) {}
+    /**
+     * `baseMs` is the delay after a first failure (`reclaimBackoffMs`); it doubles with each
+     * repeat, up to `maxMs` (`maxReclaimBackoffMs`).
+     */
+    constructor(
+        private baseMs: number,
+        private maxMs: number,
+    ) {}
 
     /** Whether switch-up and selection stay away from the source at `now`. */
     keptAway(now: number): boolean {
@@ -57,9 +61,11 @@ export class ReclaimBackoff {
     /** The source was failed over for not delivering, at `now`. Returns how long it is kept away. */
     fail(supplyRate: number, now: number): number {
         if (this.#clearMs > this.#delayMs) this.#failures = 0 // kept up for long enough: not a repeat
-        let factor = Math.min(2 ** this.#failures, MAX_RECLAIM_BACKOFF_FACTOR)
+        // Double the last delay rather than compute a power: that never overflows, however often
+        // the source fails (a power of 2 does, and times a zero base it is not a number).
+        let delayMs = this.#failures === 0 ? this.baseMs : this.#delayMs * 2
+        this.#delayMs = Math.min(delayMs, this.maxMs)
         this.#failures += 1
-        this.#delayMs = this.baseMs * factor
         this.#notBefore = now + this.#delayMs
         this.#clearMs = 0
         this.#supplyRate = supplyRate

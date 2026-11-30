@@ -170,7 +170,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             ranked: s,
             health: new SourceHealth(this.policy, !!s.probeCapability),
             probing: false,
-            reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs),
+            reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs, this.policy.maxReclaimBackoffMs),
         }))
         this.health = this.slots.map((s) => s.health)
         this.selector = new Selector(this.health)

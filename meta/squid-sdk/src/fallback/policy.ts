@@ -121,7 +121,7 @@ export interface FallbackPolicy {
      * second part of `maxStalenessMs`). Such a source still claims the tip, and a claim is all
      * eager switch-up can check, so without this it would be taken back as soon as its cooldown
      * ends and the stream would spend most of its time on it. The delay doubles each time the source fails
-     * the same way again, up to 16 times this value, and starts over once the source, taken back,
+     * the same way again, up to `maxReclaimBackoffMs`, and starts over once the source, taken back,
      * has served for longer than it was kept away without being found too slow (in one spell,
      * which may span several streams). That holds in a backfill far behind the tip as much as
      * near it; time with no other source to compare against counts as such service.
@@ -135,6 +135,12 @@ export interface FallbackPolicy {
      * `1_800_000` ms (30 minutes) by default; `0` takes the source back right after its cooldown.
      */
     reclaimBackoffMs?: number
+    /**
+     * The longest the fallback stays away from a source failed over for not delivering, however
+     * often it failed that way (see `reclaimBackoffMs`, which doubles up to this). `28_800_000` ms
+     * (8 hours, 16 times the default `reclaimBackoffMs`) by default.
+     */
+    maxReclaimBackoffMs?: number
     /** How often the staleness clock is checked while a request is outstanding. */
     freshnessTickMs?: number
     /** Max age of a cached per-source head before it is re-fetched for the lag reference. */
@@ -192,6 +198,7 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     slowdownGraceMs: 900_000,
     consumerHeadroom: 2,
     reclaimBackoffMs: 1_800_000,
+    maxReclaimBackoffMs: 28_800_000,
     freshnessTickMs: 1000,
     headTtlMs: 5000,
     headPollTimeoutMs: 500,
