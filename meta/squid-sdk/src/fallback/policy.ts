@@ -177,6 +177,11 @@ export interface FallbackPolicy {
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a
      * healthy-but-busy source. Keep it above the source client's own worst case — for an RPC source,
      * `requestTimeout × (retryAttempts + 1)` — so the client's error normally fires first.
+     *
+     * The lag trigger bounds its own requests for the active source's claim by this too. It waits
+     * for one only when the source's last answer leaves the stream no backlog (or after an empty
+     * batch), so a backfill is not held up by a slow head; a failed answer is reused until
+     * `headTtlMs` passes it.
      * `60_000` ms by default; `null` disables the guard.
      */
     activeHeadTimeoutMs?: number | null

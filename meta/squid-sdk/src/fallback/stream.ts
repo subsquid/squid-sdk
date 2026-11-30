@@ -186,13 +186,16 @@ export class FallbackStream<B> {
         waitedMs: number,
         consumerMs: number,
     ): Promise<{kind: 'fail'; cause: SourceErrorInfo} | {kind: 'switch_up'; to: number} | undefined> {
-        if (await this.laggingTooFar(active)) {
+        let lag = await this.laggingTooFar(active, batch.blocks.length === 0)
+        if (lag.fail) {
             let detail = `fell behind the chain head by more than ${this.host.policy.maxLagBlocks} blocks`
             return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
         }
 
         // The source may claim the tip and still not deliver it. Reads the lag `laggingTooFar` left.
-        let starved = await this.starvedBySource(active, waitedMs, consumerMs)
+        // The boundary's own wait for the active source's head is time spent on that source: the
+        // stream reads nothing meanwhile, so the pace check has to see it.
+        let starved = await this.starvedBySource(active, waitedMs + lag.activeHeadMs, consumerMs)
         if (starved != null) return {kind: 'fail', cause: starved}
 
         // Eager switch-up: reclaim a recovered higher-preference source at the batch boundary
@@ -281,14 +284,35 @@ export class FallbackStream<B> {
         })
     }
 
+    /** The active source's claim being refreshed in the background, see {@link laggingTooFar}. */
+    private activeRefresh: {source: number} | undefined
+
+    /**
+     * Request the active source's claim without waiting for it; at most one such request per source
+     * at a time. The result is recorded in the claims (a failure too), and a later boundary reads it
+     * from there.
+     */
+    private refreshActiveClaim(active: number): void {
+        if (this.activeRefresh?.source === active) return
+        let refresh = {source: active}
+        this.activeRefresh = refresh
+        void this.host.claims.get(active, this.kind, 'active', this.host.policy.clock()).finally(() => {
+            if (this.activeRefresh === refresh) this.activeRefresh = undefined
+        })
+    }
+
     /**
      * Boundary-evaluated lag trigger: fetches what `judgeLag` needs (see `lag.ts`), sets the lag
      * gauges and the stream's delivery lag, and applies the finalized grace period. The active
-     * source's claim is requested only when the verdict needs it.
+     * source's claim is needed only when the stream is more than `maxLagBlocks` behind, and the
+     * boundary waits for it only when the source's last answer leaves the stream no backlog (see
+     * below). Returns whether to fail the source over, and how long the boundary waited for the
+     * active source's head.
      */
-    private async laggingTooFar(active: number): Promise<boolean> {
+    private async laggingTooFar(active: number, emptyBatch: boolean): Promise<{fail: boolean; activeHeadMs: number}> {
         this.deliveryLag = undefined
-        if (this.host.policy.maxLagBlocks == null) return false
+        let activeHeadMs = 0
+        if (this.host.policy.maxLagBlocks == null) return {fail: false, activeHeadMs}
         let maxLag = this.host.policy.maxLagBlocks
         let frontier = this.frontier
 
@@ -304,19 +328,40 @@ export class FallbackStream<B> {
         let input = {others, frontier, maxLag}
         let activeClaim: number | undefined
         if (needsActiveClaim(input)) {
-            // The active source's own claim, cached like the others'. A failed request is not held
-            // against it (see `ClaimRole`): its stream is its liveness signal.
-            activeClaim = await this.host.claims.get(active, this.kind, 'active', this.host.claims.cacheBound())
-            // Claims expire independently: a freshly polled standby claim compared with an older
-            // cached active claim can show a deficit that is only the age difference. Before
-            // failing the source over on a cached claim, read it with this boundary's bound (one
-            // requested at it is reused). Only then: a source with a backlog for the stream is
-            // left alone whatever its cached claim, so a backfill on it needs no fresh request.
-            if (judgeLag({...input, activeClaim}) === 'behind') {
-                activeClaim = await this.host.claims.get(active, this.kind, 'active', askedAt)
+            // Served vs claimed of the same source, against its last answer however old. A head
+            // does not go back by more than a reorganisation, so a backlog by that answer is a
+            // backlog now and the verdict is `ok`. That is the whole of a backfill, which must not
+            // wait for the source's head at every boundary: the request queues behind the source's
+            // own batch requests and can take up to `activeHeadTimeoutMs`. Not after an empty
+            // batch: a source with nothing to give is the case where its current claim matters (a
+            // Portal dataset parked at its head, or one rolled back below what it answered before).
+            let known = this.host.claims.known(active, this.kind)
+            let last = this.host.claims.last(active, this.kind)
+            if (!emptyBatch && known != null && known - frontier > maxLag) {
+                activeClaim = known
+            } else if (!emptyBatch && known == null && last != null && last.height == null) {
+                // It has never answered and its last request failed: an unknown claim decides
+                // nothing, so the boundary does not wait for another failure. Ask in the background;
+                // a later boundary reads the answer, or the recorded failure until it expires.
+                this.refreshActiveClaim(active)
+            } else {
+                // The stream has read the source to within `maxLagBlocks` of its last answer, or the
+                // source had nothing to give: its current claim decides, and the boundary waits.
+                let headAsked = this.host.policy.clock()
+                // The active source's own claim, cached like the others'. A failed request is not
+                // held against its health (see `ClaimRole`): its stream is its liveness signal.
+                activeClaim = await this.host.claims.get(active, this.kind, 'active', this.host.claims.cacheBound())
+                // Claims expire independently: a freshly polled standby claim compared with an
+                // older cached active claim can show a deficit that is only the age difference.
+                // Before failing the source over on a cached claim, read it with this boundary's
+                // bound (one requested at it is reused).
+                if (judgeLag({...input, activeClaim}) === 'behind') {
+                    activeClaim = await this.host.claims.get(active, this.kind, 'active', askedAt)
+                }
+                activeHeadMs = this.host.policy.clock() - headAsked
             }
         }
-        return this.lagGrace(judgeLag({...input, activeClaim}))
+        return {fail: this.lagGrace(judgeLag({...input, activeClaim})), activeHeadMs}
     }
 
     /**

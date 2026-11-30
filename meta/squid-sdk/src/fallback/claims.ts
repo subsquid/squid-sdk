@@ -8,8 +8,11 @@ export type HeightKind = 'latest' | 'finalized'
 
 /**
  * What a source said it can serve (`getHead()` / `getFinalizedHead()`), and when it was asked.
- * `height` is `undefined` when the request failed. `at` is when the request *started*, so a claim
- * recorded at or after an instant was answered after it.
+ * `height` is `undefined` when the request failed. For an answer, `at` is when the request
+ * *started*, so a claim recorded at or after an instant was answered after it. For a failure, `at`
+ * is when the failure came: a failure says nothing about the chain at any instant, so there is
+ * nothing to compare, and stamping it with the start would make a request that timed out look
+ * older than the cache bound the moment it is recorded.
  */
 export interface Claim {
     height: number | undefined
@@ -22,8 +25,12 @@ export interface Claim {
  * | role        | timeout               | liveness signal | failure                    |
  * |-------------|-----------------------|-----------------|----------------------------|
  * | `standby`   | `headPollTimeoutMs`   | yes             | recorded, read as unknown  |
- * | `active`    | `activeHeadTimeoutMs` | no              | not recorded, unknown      |
+ * | `active`    | `activeHeadTimeoutMs` | no              | recorded, read as unknown  |
  * | `delegated` | `activeHeadTimeoutMs` | yes             | not recorded, thrown       |
+ *
+ * A recorded failure is reused like an answer until the read's `since` passes it, so a failing
+ * head is not asked again at every read: for the active source that read sits on the stream's
+ * batch path, and a request that times out holds the stream for `activeHeadTimeoutMs`.
  *
  * The active source's head request queues behind its own batch requests, hence its longer bound;
  * its stream is its liveness signal, so its claim requests are not. A delegated head request is
@@ -61,6 +68,8 @@ const TIMEOUT_LABEL: Record<ClaimRole, string> = {
  */
 export class Claims {
     #claims: Record<HeightKind, Claim | undefined>[]
+    /** The last *answered* claim of each source, kept when a later request fails. */
+    #known: Record<HeightKind, Claim | undefined>[]
 
     constructor(
         count: number,
@@ -68,11 +77,21 @@ export class Claims {
         private hooks: ClaimHooks,
     ) {
         this.#claims = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
+        this.#known = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
     }
 
     /** The last recorded claim of source `i`, without a request. */
     last(i: number, kind: HeightKind): Claim | undefined {
         return this.#claims[i][kind]
+    }
+
+    /**
+     * The last height source `i` answered with, however old, without a request; `undefined` if it
+     * never answered. Kept when a later request fails. A source's head does not go back by more
+     * than a reorganisation, so this is a lower bound on what it can serve now.
+     */
+    known(i: number, kind: HeightKind): number | undefined {
+        return this.#known[i][kind]?.height
     }
 
     /** The `since` that reads claims cached for `headTtlMs` (`0` caches nothing). */
@@ -83,15 +102,12 @@ export class Claims {
 
     /**
      * Source `i`'s claimed height, requested unless one was recorded at or after `since`. A
-     * recorded failure is reused only by standby polls, so a failing standby is not asked again
-     * before `since` moves past it; the active source's claim is requested again after a failure.
-     * `undefined` when unknown (the request failed).
+     * recorded failure is reused the same way, so a failing source is not asked again before
+     * `since` moves past it. `undefined` when unknown (the request failed).
      */
     async get(i: number, kind: HeightKind, role: 'standby' | 'active', since: number): Promise<number | undefined> {
         let claim = this.#claims[i][kind]
-        if (claim != null && claim.at >= since && (claim.height != null || role === 'standby')) {
-            return claim.height
-        }
+        if (claim != null && claim.at >= since) return claim.height
         try {
             return (await this.request(i, kind, role)).number
         } catch {
@@ -122,10 +138,11 @@ export class Claims {
                 () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
             )
             this.#claims[i][kind] = {height: head.number, at}
+            this.#known[i][kind] = {height: head.number, at}
             if (role !== 'active') this.hooks.passed(i)
             return head
         } catch (e) {
-            if (role === 'standby') this.#claims[i][kind] = {height: undefined, at}
+            if (role !== 'delegated') this.#claims[i][kind] = {height: undefined, at: this.policy.clock()}
             if (role !== 'active') this.hooks.failed(i, e)
             throw e
         }

@@ -119,7 +119,7 @@ describe('Claims', () => {
     describe.each([
         // role, liveness signal, failure recorded, failure thrown by request()
         ['standby', true, true],
-        ['active', false, false],
+        ['active', false, true],
         ['delegated', true, false],
     ] as [ClaimRole, boolean, boolean][])('role %s', (role, liveness, recordsFailure) => {
         it(`${liveness ? 'reports' : 'does not report'} liveness`, async () => {
@@ -143,23 +143,45 @@ describe('Claims', () => {
         })
     })
 
-    it('reuses a recorded failure for standby polls only', async () => {
+    it.each(['standby', 'active'] as const)('reuses a recorded %s failure until since passes it', async (role) => {
         let t = setup()
         t.heads[0] = new Error('down')
-        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBeUndefined()
-        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBeUndefined() // not asked again
+        let since = t.now()
+        expect(await t.claims.get(0, 'latest', role, since)).toBeUndefined()
+        expect(await t.claims.get(0, 'latest', role, since)).toBeUndefined() // not asked again
         expect(t.requests).toHaveLength(1)
         t.heads[0] = 100
-        expect(await t.claims.get(0, 'latest', 'active', t.now())).toBe(100) // the active one is
+        t.advance(1)
+        expect(await t.claims.get(0, 'latest', role, t.now())).toBe(100)
         expect(t.requests).toHaveLength(2)
     })
 
-    it('reads an active failure as unknown without recording or reporting it', async () => {
+    it('stamps a failure with when it came, so a timeout is not stale the moment it is recorded', async () => {
+        let t = setup()
+        t.heads[0] = new Error('down')
+        let p = t.claims.request(0, 'latest', 'active').catch(() => {})
+        t.advance(700)
+        await p
+        expect(t.claims.last(0, 'latest')).toEqual({height: undefined, at: 1700})
+    })
+
+    it('reads an active failure as unknown without reporting it', async () => {
         let t = setup()
         t.heads[0] = new Error('down')
         expect(await t.claims.get(0, 'latest', 'active', t.now())).toBeUndefined()
-        expect(t.claims.last(0, 'latest')).toBeUndefined()
+        expect(t.claims.last(0, 'latest')?.height).toBeUndefined()
         expect(t.failed).toEqual([])
+    })
+
+    it('keeps the last answered height when a later request fails', async () => {
+        let t = setup()
+        expect(t.claims.known(0, 'latest')).toBeUndefined()
+        await t.claims.request(0, 'latest', 'active')
+        t.heads[0] = new Error('down')
+        t.advance(1)
+        await t.claims.request(0, 'latest', 'active').catch(() => {})
+        expect(t.claims.known(0, 'latest')).toBe(100)
+        expect(t.claims.last(0, 'latest')?.height).toBeUndefined()
     })
 
     it('bounds standby polls by headPollTimeoutMs and the others by activeHeadTimeoutMs', async () => {
