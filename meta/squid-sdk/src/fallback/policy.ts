@@ -231,15 +231,34 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     clock: () => Date.now(),
 }
 
-/** The options whose type admits `null`: there, `null` turns the guard off. */
-const NULLABLE: ReadonlySet<keyof FallbackPolicy> = new Set([
-    'allDownTimeoutMs',
-    'maxLagBlocks',
-    'maxStalenessMs',
-    'paceWindowMs',
-    'headPollTimeoutMs',
-    'activeHeadTimeoutMs',
-])
+/**
+ * Whether each option's type admits `null` (there, `null` turns the guard off). Checked by the
+ * compiler against `FallbackPolicy`: a new option has to be listed, and a wrong entry fails to
+ * compile.
+ */
+const NULLABLE: {[K in keyof FallbackPolicy]-?: null extends FallbackPolicy[K] ? true : false} = {
+    preferPrimary: false,
+    allDownTimeoutMs: true,
+    allDownPollMs: false,
+    cooldownMs: false,
+    livenessFailThreshold: false,
+    livenessRecoverThreshold: false,
+    maxLagBlocks: true,
+    finalizedLagGraceMs: false,
+    maxStalenessMs: true,
+    paceWindowMs: true,
+    slowdownGraceMs: false,
+    consumerHeadroom: false,
+    reclaimBackoffMs: false,
+    maxReclaimBackoffMs: false,
+    freshnessTickMs: false,
+    headTtlMs: false,
+    headPollTimeoutMs: true,
+    activeHeadTimeoutMs: true,
+    capabilityLookahead: false,
+    capabilityTipMargin: false,
+    clock: false,
+}
 
 /**
  * The policy with every option not given taken from {@link DEFAULT_POLICY}. An option left out or
@@ -251,7 +270,7 @@ export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
     // Each known option by property access, so options defined on a prototype (getters) count too.
     for (let key of Object.keys(DEFAULT_POLICY) as (keyof FallbackPolicy)[]) {
         let value: unknown = p?.[key]
-        if (value === undefined || (value === null && !NULLABLE.has(key))) continue
+        if (value === undefined || (value === null && !NULLABLE[key])) continue
         ;(resolved as Record<string, unknown>)[key] = value
     }
     if (!(resolved.consumerHeadroom > 1)) {

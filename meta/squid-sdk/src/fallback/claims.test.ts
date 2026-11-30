@@ -124,7 +124,7 @@ describe('Claims', () => {
         let since = t.now()
         t.heads[0] = 150
         t.heads[1] = 250
-        expect(await t.claims.best('latest', since, () => true)).toBe(250)
+        expect(await t.claims.get(1, 'latest', 'standby', since)).toBe(250)
         expect(await t.claims.get(0, 'latest', 'active', since)).toBe(150) // asked again, not the old 100
         expect(t.requests).toHaveLength(3)
         for (let i of [0, 1]) expect(t.claims.last(i, 'latest')!.at).toBeGreaterThanOrEqual(since)
@@ -136,15 +136,6 @@ describe('Claims', () => {
         t.advance(700)
         await p
         expect(t.claims.last(0, 'latest')!.at).toBe(1000)
-    })
-
-    it('takes the best known claim of the eligible sources only', async () => {
-        let t = setup()
-        expect(await t.claims.best('latest', t.now(), (i) => i === 0)).toBe(100)
-        t.heads[0] = new Error('down')
-        t.advance(1)
-        expect(await t.claims.best('latest', t.now(), (i) => i === 0)).toBeUndefined()
-        expect(t.requests.map((r) => r.i)).toEqual([0, 0])
     })
 
     describe.each([

@@ -13,6 +13,7 @@ import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
 import {Selector, Sweep} from './selector'
+import {eligibleOthers, keptAway} from './slots'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
@@ -124,7 +125,7 @@ export interface FallbackDataSourceOptions<B> {
  *   `paceWindowMs` of waiting on it, supplies blocks too slowly for the stream to keep up (given
  *   the chain's pace and the consumer's, see `pace.ts`) fails over too. Only served heights and
  *   the time spent waiting on the source and in the consumer decide this, see
- *   {@link starvedBySource}. A source
+ *   `FallbackStream.starvedBySource`. A source
  *   that showed its pace on the stream may be too slow for `slowdownGraceMs`. A source failed
  *   this way still claims the tip, so eager switch-up stays away from it for `reclaimBackoffMs`;
  *   and when every source has failed this way, the stream stays on the least slow one;
@@ -151,7 +152,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
     /** What a stream needs from this supervisor, see {@link StreamHost}. */
     #host: StreamHost<B>
 
-    /** The most recently started stream, for metrics (see {@link FallbackStream}). */
+    /**
+     * The most recently started stream (see {@link FallbackStream}): the one being read while
+     * `#streaming`. Metrics and head delegation read its kind, frontier and delivery state.
+     */
     #lastStream: FallbackStream<B> | undefined
     /** Per source: what it claims it can serve, see {@link Claims}. */
     private claims: Claims
@@ -197,8 +201,6 @@ export class FallbackDataSource<B> implements DataSource<B> {
             selectActive: (sweep) => this.selectActive(sweep),
             activate: (i) => this.activate(i),
             condemn: (i, cause, sweep) => this.condemn(i, cause, sweep),
-            eligibleOthers: (active) => this.eligibleOthers(active),
-            keptAway: () => this.keptAway(),
             maybeProbeCapability: (i, kind, frontier) => this.#maybeProbeCapability(i, kind, frontier),
         }
     }
@@ -286,10 +288,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
     private async *selectActive(sweep: Sweep): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
-            let active = this.selector.pick(sweep.skip(), this.keptAway())
+            let active = this.selector.pick(sweep.skip(), keptAway(this.slots, this.policy.clock()))
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
-                active = this.selector.pick(sweep.skip(), this.keptAway())
+                active = this.selector.pick(sweep.skip(), keptAway(this.slots, this.policy.clock()))
             }
             if (active == null) {
                 this.clearActive()
@@ -317,7 +319,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         try {
             // Fresh per-stream state: a reused instance starting a later (far-behind-head) backfill
             // must not inherit "reached the tip" from a previous run and false-fire on lag.
-            let stream = new FallbackStream(this.#host, req, finalized)
+            let stream = new FallbackStream(this.#host, req, finalized ? 'finalized' : 'latest')
             this.#lastStream = stream
             // Served heights are per stream: a new stream has not been served anything yet.
             for (let slot of this.slots) slot.served = undefined
@@ -442,8 +444,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
         let since = this.policy.clock()
         let floor = this.servedFloor(kind)
-        let keptAway = this.keptAway()
-        let others = this.eligibleOthers(i).sort((a, b) => Number(keptAway.has(a)) - Number(keptAway.has(b)) || a - b)
+        let away = keptAway(this.slots, this.policy.clock())
+        let others = eligibleOthers(this.slots, i).sort((a, b) => Number(away.has(a)) - Number(away.has(b)) || a - b)
         for (let j of others) {
             try {
                 let head = await this.claims.request(j, kind, 'delegated')
@@ -596,21 +598,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let mine = this.claims.last(active, kind)?.height
         if (mine == null) return 0
         let others: number | undefined
-        for (let i of this.eligibleOthers(active)) {
+        for (let i of eligibleOthers(this.slots, active)) {
             let h = this.claims.last(i, kind)?.height
             if (h != null && (others == null || h > others)) others = h
         }
         return others == null ? 0 : Math.max(0, others - mine)
     }
 
-    /** The sources other than `active` that are not `unhealthy`. */
-    private eligibleOthers(active: number): number[] {
-        let out: number[] = []
-        this.slots.forEach((slot, i) => {
-            if (i !== active && slot.health.state !== 'unhealthy') out.push(i)
-        })
-        return out
-    }
 
     /**
      * Fire a source's optional capability probe once it is proven reachable, feeding the result
@@ -660,15 +654,6 @@ export class FallbackDataSource<B> implements DataSource<B> {
             })
     }
 
-    /** The sources eager switch-up and selection currently stay away from, see {@link ReclaimBackoff}. */
-    private keptAway(): Set<number> {
-        let now = this.policy.clock()
-        let out = new Set<number>()
-        this.slots.forEach((slot, i) => {
-            if (slot.reclaim.keptAway(now)) out.add(i)
-        })
-        return out
-    }
 
     private setActive(i: number): void {
         // Count a switch against the last source we drove (not `activeIndex`, which is cleared to

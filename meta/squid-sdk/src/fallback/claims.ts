@@ -174,18 +174,6 @@ export class Claims {
     }
 
     /**
-     * The best height the sources for which `eligible(i)` holds claim, each read with `since`;
-     * `undefined` when none is known. Their requests run in parallel.
-     */
-    async best(kind: HeightKind, freshness: Freshness, eligible: (i: number) => boolean): Promise<number | undefined> {
-        let heights = await Promise.all(
-            this.#claims.map((_, i) => (eligible(i) ? this.get(i, kind, 'standby', freshness) : undefined)),
-        )
-        let known = heights.filter((h): h is number => h != null)
-        return known.length ? Math.max(...known) : undefined
-    }
-
-    /**
      * Ask source `i` for its claim as `active` in the background, unless its recorded claim (or
      * failure) is still cached or a request for it is already in flight. The result is recorded;
      * later reads find it there.
