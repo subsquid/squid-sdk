@@ -18,7 +18,7 @@ export interface WindowJudgement {
 /**
  * A span of waiting on the active source while the stream stays more than `maxLagBlocks` behind
  * the other sources' best claim. It adds up the time spent waiting on the source and the time the
- * consumer held the batches; once the waiting is past `maxStalenessMs` it is judged by
+ * consumer held the batches; once the waiting is past `paceWindowMs` it is judged by
  * {@link assessPace}, and the next window starts. Time the supervisor itself spends (head polls
  * between batches) counts for neither side. Pure and timer-free: the stream feeds it.
  */

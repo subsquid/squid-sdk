@@ -363,7 +363,7 @@ export class FallbackStream<B> {
      * Served heights and time only: while the stream stays more than `maxLagBlocks` behind the
      * other sources' best claim (the delivery lag of the last boundary), the time it waits on the
      * source and the time the consumer holds the batches are added up. Each time the waiting
-     * exceeds `maxStalenessMs`, the window is judged by `assessPace`: is the source fast
+     * exceeds `paceWindowMs`, the window is judged by `assessPace`: is the source fast
      * enough for the stream to keep up, given how fast the chain grows and how slow the consumer
      * is (up to `consumerHeadroom` times the chain)? Both references are claims polled at that
      * moment, not cached ones (see {@link exactDeliveryLag}); that costs one round of standby polls
@@ -386,7 +386,7 @@ export class FallbackStream<B> {
      * `maxLagBlocks`, losing the reference and switching sources all end the spell. Getting back is
      * confirmed against freshly polled claims too: against a cached claim a stream that keeps a
      * steady distance looks as if it caught up shortly before every new poll. Needs both
-     * `maxLagBlocks` and `maxStalenessMs`.
+     * `maxLagBlocks` and `paceWindowMs`.
      *
      * Returns the failure cause when the source is to be failed over; it is then kept away from as
      * {@link ReclaimBackoff} says.
@@ -397,7 +397,7 @@ export class FallbackStream<B> {
         consumerMs: number,
     ): Promise<SourceErrorInfo | undefined> {
         let maxLag = this.host.policy.maxLagBlocks
-        let maxWaitMs = this.host.policy.maxStalenessMs
+        let maxWaitMs = this.host.policy.paceWindowMs
         if (maxLag == null || maxWaitMs == null) {
             this.starvation = undefined
             return undefined

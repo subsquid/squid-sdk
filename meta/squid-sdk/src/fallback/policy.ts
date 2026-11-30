@@ -57,20 +57,27 @@ export interface FallbackPolicy {
     finalizedLagGraceMs?: number
     /**
      * Fail the active source over when its next-batch request stays outstanding this long (the
-     * source-pending clock — excludes time parked at `yield` awaiting the consumer).
+     * source-pending clock — excludes time parked at `yield` awaiting the consumer), while another
+     * source claims blocks the stream does not have yet. A source that keeps answering but does
+     * not keep up is judged separately, see `paceWindowMs`.
      *
-     * The same limit applies to a source that keeps answering but does not keep up, whatever
-     * height it claims: while the stream stays more than `maxLagBlocks` behind the other sources'
-     * best claim, the time it waits on the active source is added up, and past this limit the
-     * source's pace is judged. Source and consumer run one after the other, so the source has to
-     * supply enough for the stream as a whole to outpace the chain: with an instant consumer just
-     * over the chain's rate, with a consumer at twice the chain's rate twice that. A consumer
-     * slower than `consumerHeadroom` times the chain's rate is not compensated for: the source then
-     * only has to supply that multiple, and the consumer is reported as the bottleneck. A slow
-     * consumer on its own therefore never fails a source over, and a historical backfill that
-     * makes headway is left alone. A source found too slow is failed over, except one that showed
-     * its pace earlier on the stream and is slower for a while (`slowdownGraceMs`), and one with no
-     * better source to go to (`reclaimBackoffMs`). This part also needs `maxLagBlocks` to be set.
+     * `180_000` ms by default; `null` disables the staleness trigger.
+     */
+    maxStalenessMs?: number | null
+    /**
+     * How much waiting on the active source makes one judged window of its pace. While the stream
+     * stays more than `maxLagBlocks` behind the other sources' best claim, whatever height the
+     * active source claims, the time the stream waits on it is added up, and each time it passes
+     * this value the source's pace is judged. Source and consumer run one after the other, so the
+     * source has to supply enough for the stream as a whole to outpace the chain: with an instant
+     * consumer just over the chain's rate, with a consumer at twice the chain's rate twice that. A
+     * consumer slower than `consumerHeadroom` times the chain's rate is not compensated for: the
+     * source then only has to supply that multiple, and the consumer is reported as the
+     * bottleneck. A slow consumer on its own therefore never fails a source over, and a historical
+     * backfill that makes headway is left alone. A source found too slow is failed over, except
+     * one that showed its pace earlier on the stream and is slower for a while
+     * (`slowdownGraceMs`), and one with no better source to go to (`reclaimBackoffMs`). This also
+     * needs `maxLagBlocks` to be set.
      *
      * Every judgement is logged with the rates it was made on (blocks per second: the source's
      * while waited on, the chain's, the consumer's, and what the source needed) and exported as
@@ -82,31 +89,32 @@ export interface FallbackPolicy {
      * batch path when such a spell starts and when it is judged; these polls are bounded by
      * `headPollTimeoutMs` like any other, and count as liveness probes.
      *
-     * Known limit: the time is added up per stream, and so is a source's shown pace. A consumer that opens a new stream (the batch
-     * processor does after every chain reorganisation) starts the count over, so on a chain that
-     * reorganises more often than this limit a source that delivers too slowly can stay active.
+     * Known limit: the waiting is added up per stream, and so is a source's shown pace. A consumer
+     * that opens a new stream (the batch processor does after every chain reorganisation) starts
+     * the count over, so on a chain that reorganises more often than this a source that delivers
+     * too slowly can stay active.
      *
-     * `180_000` ms by default; `null` disables the staleness trigger.
+     * `180_000` ms by default; `null` turns the pace check off.
      */
-    maxStalenessMs?: number | null
+    paceWindowMs?: number | null
     /**
      * How long a source that delivers blocks may be too slow before it is failed over for not
-     * keeping up (the second part of `maxStalenessMs`), provided it was found fast enough earlier
+     * keeping up (see `paceWindowMs`), provided it was found fast enough earlier
      * on the stream: a stretch of heavy blocks can make it slower than the chain for a while with
      * nothing wrong with it, and the other sources are usually slower still. This holds with a
      * slow consumer too. A source that delivers nothing, or that has not shown its pace on this
      * stream (a stream that follows the tip, or starts behind on a source that cannot keep up),
-     * gets no such allowance and is failed over after `maxStalenessMs`.
+     * gets no such allowance and is failed over after one `paceWindowMs` of waiting.
      *
      * `900_000` ms (15 minutes) by default; `0` fails a source over as soon as one
-     * `maxStalenessMs` of waiting finds it too slow.
+     * `paceWindowMs` of waiting finds it too slow.
      */
     slowdownGraceMs?: number
     /**
      * How fast the consumer is expected to be, as a multiple of the chain's block rate: the
      * headroom it needs to catch up after falling behind. Source and consumer run one after the
      * other, so the slower the consumer, the faster the source has to be for the stream to keep up
-     * (see `maxStalenessMs`). A consumer slower than this is not compensated for: the source then
+     * (see `paceWindowMs`). A consumer slower than this is not compensated for: the source then
      * only has to supply this multiple of the chain's rate, and the consumer is reported as the
      * stream's bottleneck (verdict `consumer_too_slow`, logged as a warning). Without such a floor,
      * a consumer close to the chain's rate would demand a source of any speed, and one slower than
@@ -117,8 +125,8 @@ export interface FallbackPolicy {
      */
     consumerHeadroom?: number
     /**
-     * How long the fallback stays away from a source that was failed over for not delivering (the
-     * second part of `maxStalenessMs`). Such a source still claims the tip, and a claim is all
+     * How long the fallback stays away from a source that was failed over for not delivering (see
+     * `paceWindowMs`). Such a source still claims the tip, and a claim is all
      * eager switch-up can check, so without this it would be taken back as soon as its cooldown
      * ends and the stream would spend most of its time on it. The delay doubles each time the source fails
      * the same way again, up to `maxReclaimBackoffMs`, and starts over once the source, taken back,
@@ -195,6 +203,7 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     maxLagBlocks: 10,
     finalizedLagGraceMs: 60_000,
     maxStalenessMs: 180_000,
+    paceWindowMs: 180_000,
     slowdownGraceMs: 900_000,
     consumerHeadroom: 2,
     reclaimBackoffMs: 1_800_000,
@@ -213,6 +222,7 @@ const NULLABLE: ReadonlySet<keyof FallbackPolicy> = new Set([
     'allDownTimeoutMs',
     'maxLagBlocks',
     'maxStalenessMs',
+    'paceWindowMs',
     'headPollTimeoutMs',
     'activeHeadTimeoutMs',
 ])

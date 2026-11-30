@@ -121,7 +121,7 @@ export interface FallbackDataSourceOptions<B> {
  * - staleness: a stream that served nothing for `maxStalenessMs` while others claim blocks beyond
  *   the frontier fails over;
  * - starvation: a claim is unverified, so a source that claims the tip but, over
- *   `maxStalenessMs` of waiting on it, supplies blocks too slowly for the stream to keep up (given
+ *   `paceWindowMs` of waiting on it, supplies blocks too slowly for the stream to keep up (given
  *   the chain's pace and the consumer's, see `pace.ts`) fails over too. Only served heights and
  *   the time spent waiting on the source and in the consumer decide this, see
  *   {@link starvedBySource}. A source

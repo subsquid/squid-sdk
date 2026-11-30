@@ -623,8 +623,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         // Never within maxLagBlocks of the tip: chain and source both move 5 blocks/s, 20 apart from
         // the start, and the source reports its own head truthfully. Against a claim cached for 5 s
         // the lag reads 10 and less before every new poll; that must not arm the lag trigger, which
-        // would then fail this source over for claiming less than the other one. (The staleness
-        // limit is off here: on its own it would fail a source that keeps a steady distance.)
+        // would then fail this source over for claiming less than the other one. (The pace check is
+        // off here: on its own it would fail a source that keeps a steady distance.)
         let n = 99
         let t = setup(
             async function* (_req, env) {
@@ -634,7 +634,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
                     yield batch(Array.from({length: 5}, () => blk(++n)))
                 }
             },
-            {headTtlMs: 5000, maxStalenessMs: null},
+            {headTtlMs: 5000, paceWindowMs: null},
             {tip: 119, primaryHead: async () => ({number: n, hash: '0x'})},
         )
         expect(await drive(t, t.fb.getStream({from: 100, to: 2099}))).toBe(2099)
@@ -706,20 +706,40 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         expect(fb.health[0].cause?.reason).toBe('lag')
     })
 
-    it('is off when the staleness trigger is disabled', async () => {
-        let t = setup(
-            async function* (req, env) {
-                yield batch([blk(req.from)])
-                for (let i = 0; i < 100; i++) {
-                    env.wait(5000)
-                    env.advanceChain(5)
-                    yield batch([])
-                }
-            },
-            {maxStalenessMs: null},
-        )
+    // A primary that claims the tip and yields only empty batches, one per 5 s of waiting.
+    const emptyBatches = async function* (req: StreamRequest, env: Env) {
+        yield batch([blk(req.from)])
+        for (let i = 0; i < 300; i++) {
+            env.wait(5000)
+            env.advanceChain(5)
+            yield batch([])
+        }
+    }
+
+    it('judges the pace every paceWindowMs of waiting, whatever maxStalenessMs is', async () => {
+        let t = setup(emptyBatches, {maxStalenessMs: 600_000, paceWindowMs: 60_000})
+        await drive(t, t.fb.getStream({from: 100}))
+
+        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.health[0].cause?.detail).toContain('over 60000ms of waiting on it')
+        // The window opens once the stream is more than 10 blocks behind (t=15 s); 60 s later it is
+        // judged. With maxStalenessMs as the window it would take ten times as long.
+        expect(t.now()).toBeGreaterThanOrEqual(75_000)
+        expect(t.now()).toBeLessThanOrEqual(85_000)
+    })
+
+    it('is off with paceWindowMs: null', async () => {
+        let t = setup(emptyBatches, {paceWindowMs: null})
         await drive(t, t.fb.getStream({from: 100}))
         expect(t.fb.activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
+    })
+
+    it('stays on with the staleness trigger disabled', async () => {
+        let t = setup(emptyBatches, {maxStalenessMs: null})
+        await drive(t, t.fb.getStream({from: 100}))
+        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
     })
 })
