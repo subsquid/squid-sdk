@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: a source whose head requests fail is no longer marked unhealthy by head delegation while its stream delivers (it has delivered on the stream and no request to it has been outstanding for `maxStalenessMs`); the other sources answer the processor's head requests for it, without waiting on its failing head, until a background request gets an answer from it again; if none can, the processor gets the highest head any source has answered with, and waits as when every source is down if none ever has",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

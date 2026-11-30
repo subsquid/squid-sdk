@@ -171,7 +171,12 @@ export interface FallbackPolicy {
      * Time-box the *active* source's `getHead()` / `getFinalizedHead()`, which the processor awaits
      * before every batch. Without it, a source that accepts the connection but never responds stalls
      * the processor forever and never fails over. A timeout counts as a liveness failure, so the
-     * source is retried and failed over after `livenessFailThreshold` consecutive timeouts.
+     * source is retried and failed over after `livenessFailThreshold` consecutive timeouts. Not
+     * while its stream delivers (it has delivered on this stream and no request to it has been
+     * outstanding for `maxStalenessMs`): then its batches are its liveness signal, a failing head
+     * does not condemn it, and the other sources answer for it until a background request gets an
+     * answer from its head again. If none of them can, the processor gets the highest head any
+     * source has answered with; if none ever has, it waits as when every source is down.
      *
      * Deliberately separate from (and much larger than) `headPollTimeoutMs`: the active source's head
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a
@@ -259,8 +264,8 @@ export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
 }
 
 export class AllSourcesDownError extends Error {
-    constructor() {
-        super('all fallback data sources are unavailable')
+    constructor(message = 'all fallback data sources are unavailable') {
+        super(message)
         this.name = 'AllSourcesDownError'
     }
 }
