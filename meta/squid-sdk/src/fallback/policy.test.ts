@@ -15,7 +15,14 @@ describe('resolvePolicy', () => {
 
     // Every key: what `undefined` and `null` resolve to. Keys whose type admits `null` keep it (it
     // turns the guard off); for the others a `null` from an untyped caller means the default.
-    const NULLABLE = ['allDownTimeoutMs', 'maxLagBlocks', 'maxStalenessMs', 'headPollTimeoutMs', 'activeHeadTimeoutMs']
+    const NULLABLE = [
+        'allDownTimeoutMs',
+        'maxLagBlocks',
+        'maxStalenessMs',
+        'paceWindowMs',
+        'headPollTimeoutMs',
+        'activeHeadTimeoutMs',
+    ]
     const KEYS = Object.keys(DEFAULT_POLICY) as (keyof typeof DEFAULT_POLICY)[]
 
     it('has a default for every key', () => {
@@ -37,6 +44,7 @@ describe('resolvePolicy', () => {
                 'livenessRecoverThreshold',
                 'maxLagBlocks',
                 'maxStalenessMs',
+                'paceWindowMs',
                 'preferPrimary',
                 'reclaimBackoffMs',
                 'maxReclaimBackoffMs',

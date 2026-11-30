@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: the waiting on a source over which its pace is judged is the new `paceWindowMs` policy option (180 s by default, `null` turns the pace check off), no longer the second meaning of `maxStalenessMs`, which now only bounds a single outstanding request",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

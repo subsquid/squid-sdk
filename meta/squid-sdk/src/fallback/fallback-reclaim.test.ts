@@ -93,7 +93,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
 
     it('stops doubling the delay at maxReclaimBackoffMs', async () => {
         let r = await follow(
-            {reclaimBackoffMs: 60_000, maxReclaimBackoffMs: 120_000, maxStalenessMs: 20_000, cooldownMs: 1000},
+            {reclaimBackoffMs: 60_000, maxReclaimBackoffMs: 120_000, paceWindowMs: 20_000, cooldownMs: 1000},
             HOUR,
         )
 
@@ -108,7 +108,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
     })
 
     it('doubles the delay each time the source fails the same way again', async () => {
-        let r = await follow({reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000}, HOUR)
+        let r = await follow({reclaimBackoffMs: 60_000, paceWindowMs: 20_000, cooldownMs: 1000}, HOUR)
 
         let failedAt = r.switches.filter((s) => s.to === 1).map((s) => s.at)
         let reclaimedAt = r.switches.filter((s) => s.to === 0).map((s) => s.at)
@@ -139,7 +139,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         // Slow until t=100 s (fails once), fine until t=1000 s, slow again after. The second failure
         // comes after more than the 60 s delay of good service, so it is treated as a first one.
         let r = await follow(
-            {reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000},
+            {reclaimBackoffMs: 60_000, paceWindowMs: 20_000, cooldownMs: 1000},
             1_400_000,
             (now) => now >= 100_000 && now < 1_000_000,
         )
@@ -156,7 +156,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         // catches up again before 20 s of waiting on it are judged, until t=400 s, and stays slow
         // after. Nothing found it too slow in those minutes: when it fails, it is a first failure.
         let r = await follow(
-            {reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000},
+            {reclaimBackoffMs: 60_000, paceWindowMs: 20_000, cooldownMs: 1000},
             900_000,
             (now) => now >= 100_000 && now < 400_000 && (now - 100_000) % 28_000 >= 18_000,
         )
@@ -175,7 +175,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         // are longer than the 60 s delay: once the second source is back and the primary fails
         // again, that is a first failure with the base delay.
         let r = await follow(
-            {reclaimBackoffMs: 60_000, maxStalenessMs: 20_000, cooldownMs: 1000},
+            {reclaimBackoffMs: 60_000, paceWindowMs: 20_000, cooldownMs: 1000},
             900_000,
             () => false,
             (now) => now >= 50_000 && now < 410_000,
@@ -240,7 +240,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             let fb = fallback([s0, s1], {
                 clock: () => now,
                 reclaimBackoffMs: 60_000,
-                maxStalenessMs: 20_000,
+                paceWindowMs: 20_000,
                 cooldownMs: 1000,
                 headTtlMs,
             })
@@ -269,7 +269,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         })
 
     it('takes it back right after the cooldown with reclaimBackoffMs: 0', async () => {
-        let r = await follow({reclaimBackoffMs: 0, maxStalenessMs: 20_000, cooldownMs: 1000}, 600_000)
+        let r = await follow({reclaimBackoffMs: 0, paceWindowMs: 20_000, cooldownMs: 1000}, 600_000)
 
         let failedAt = r.switches.filter((s) => s.to === 1).map((s) => s.at)
         let reclaimedAt = r.switches.filter((s) => s.to === 0).map((s) => s.at)
@@ -306,7 +306,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             },
             {head: claim},
         )
-        let fb = fallback([s0, s1], {clock: () => now, maxStalenessMs: 20_000, cooldownMs: 1000})
+        let fb = fallback([s0, s1], {clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
 
         let last = 99
         for await (let b of fb.getStream({from: 100})) {
@@ -369,7 +369,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         )
         let fb = fallback([a, b, c], {
             clock: () => now,
-            maxStalenessMs: 20_000,
+            paceWindowMs: 20_000,
             cooldownMs: 1000,
             preferPrimary: 'onFailureOnly',
         })
@@ -406,7 +406,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             },
             {head: claim},
         )
-        let fb = fallback([s0, s1], {clock: () => now, maxStalenessMs: 20_000, cooldownMs: 1000})
+        let fb = fallback([s0, s1], {clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
 
         let got = numbers(await collect(fb.getStream({from: 100, to: 115})))
         expect(got[got.length - 1]).toBe(115)
