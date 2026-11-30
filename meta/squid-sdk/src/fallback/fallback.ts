@@ -12,7 +12,7 @@ import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
-import {Selector} from './selector'
+import {Selector, Sweep} from './selector'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
@@ -194,9 +194,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
             gauges: this.#gauges,
             logger: this.logger,
             getBlockRef: this.getBlockRef,
-            selectActive: (exhausted) => this.selectActive(exhausted),
+            selectActive: (sweep) => this.selectActive(sweep),
             activate: (i) => this.activate(i),
-            condemn: (i, cause, exhausted) => this.condemn(i, cause, exhausted),
+            condemn: (i, cause, sweep) => this.condemn(i, cause, sweep),
             eligibleOthers: (active) => this.eligibleOthers(active),
             keptAway: () => this.keptAway(),
             maybeProbeCapability: (i, kind, frontier) => this.#maybeProbeCapability(i, kind, frontier),
@@ -267,29 +267,29 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * or throwing `AllSourcesDownError` once the all-down timeout elapses. It never completes
      * normally, so callers loop over it until they return a result or it throws.
      *
-     * `exhausted` holds the sources the caller condemned during the current sweep (see
+     * `sweep.exhausted` holds the sources the caller condemned during the current sweep (see
      * {@link exhaust}); they are skipped until every other candidate has been tried. Without this, a
      * failure that takes at least `cooldownMs` to surface (a request timeout) lets the first condemned
      * source cool down while the next one is still failing, and the sweep restarts from index 0
      * forever: `[hung A, hung B, healthy C]` never reaches C. Once no unexhausted candidate is left,
      * the sweep starts over with every recovered source.
      *
-     * Eager switch-up also uses `exhausted` to steer the re-selection: it adds every source more
-     * preferred than its target (behind the frontier, or not yet proven), so the sweep lands on the
-     * target. The next delivered batch clears the set either way.
+     * Eager switch-up steers the pick to its target by passing over the sources more preferred than
+     * it (behind the frontier, or not yet proven) for the rest of the sweep (see {@link Sweep}).
+     * The next delivered batch ends the sweep.
      *
      * A source that was failed over for not delivering and is still kept away (`reclaimBackoffMs`)
      * is passed over while any other source is eligible. It still claims the tip, so it would
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    private async *selectActive(exhausted: Set<number>): AsyncGenerator<number> {
+    private async *selectActive(sweep: Sweep): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
-            let active = this.selector.pick(exhausted, this.keptAway())
-            if (active == null && exhausted.size > 0) {
-                exhausted.clear() // sweep complete: retry whatever has recovered since
-                active = this.selector.pick(exhausted, this.keptAway())
+            let active = this.selector.pick(sweep.skip(), this.keptAway())
+            if (active == null && sweep.skipping) {
+                sweep.end() // sweep complete: retry whatever has recovered since
+                active = this.selector.pick(sweep.skip(), this.keptAway())
             }
             if (active == null) {
                 this.clearActive()
@@ -338,9 +338,9 @@ export class FallbackDataSource<B> implements DataSource<B> {
     }
 
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */
-    private condemn(i: number, cause: SourceErrorInfo, exhausted: Set<number>): void {
+    private condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void {
         this.failSource(i, cause)
-        this.exhaust(i, exhausted)
+        this.exhaust(i, sweep)
     }
 
     /**
@@ -358,8 +358,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
     }
 
     private async delegateHead(kind: HeightKind): Promise<BlockRef> {
-        let exhausted = new Set<number>()
-        for await (let active of this.headCandidates(exhausted)) {
+        let sweep = new Sweep()
+        for await (let active of this.headCandidates(sweep)) {
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
@@ -370,7 +370,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 // The failure counted toward the liveness-fail threshold. Head and stream share one
                 // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
                 // retries it (transient-friendly) before failing over.
-                this.exhaust(active, exhausted)
+                this.exhaust(active, sweep)
             }
         }
         throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
@@ -384,22 +384,22 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * source becomes eligible again once its cooldown ends; asking it would report its stale head
      * while the stream is far below the real tip.
      */
-    private async *headCandidates(exhausted: Set<number>): AsyncGenerator<number> {
+    private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
         let streaming = this.activeIndex
         // Retry the streaming source through transient failures: only once they have marked it
         // `unhealthy` does the usual failover order (possibly the parked primary) take over.
         while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
             yield streaming
         }
-        yield* this.selectActive(exhausted)
+        yield* this.selectActive(sweep)
     }
 
     /**
      * Exclude `i` from the rest of the current failover sweep once a failure has actually condemned
      * it. A below-threshold liveness fail leaves it eligible, so it is retried as before.
      */
-    private exhaust(i: number, exhausted: Set<number>): void {
-        if (this.slots[i].health.state === 'unhealthy') exhausted.add(i)
+    private exhaust(i: number, sweep: Sweep): void {
+        if (this.slots[i].health.state === 'unhealthy') sweep.exhausted.add(i)
     }
 
     getBlocksCountInRange(range: FiniteRange): number {

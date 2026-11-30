@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 
 import {SourceHealth} from './health'
 import {resolvePolicy} from './policy'
-import {Selector} from './selector'
+import {Selector, Sweep} from './selector'
 
 // Sources in the given states; `unknown` is the state of a fresh source.
 function selector(states: ('healthy' | 'unhealthy' | 'unknown')[]) {
@@ -69,5 +69,42 @@ describe('Selector.switchUpTarget', () => {
             return false
         })
         expect(asked).toEqual([2])
+    })
+})
+
+describe('Sweep', () => {
+    it('skips the condemned and the passed-over sources', () => {
+        let sweep = new Sweep()
+        expect(sweep.skipping).toBe(false)
+        sweep.exhausted.add(3)
+        sweep.switchUpTo(2)
+        expect([...sweep.skip()].sort()).toEqual([0, 1, 3])
+        expect(sweep.skipping).toBe(true)
+    })
+
+    it('is skipping with passed-over sources only', () => {
+        let sweep = new Sweep()
+        sweep.switchUpTo(1)
+        expect(sweep.exhausted.size).toBe(0)
+        expect(sweep.skipping).toBe(true)
+    })
+
+    it('forgets everything when it ends', () => {
+        let sweep = new Sweep()
+        sweep.exhausted.add(3)
+        sweep.switchUpTo(2)
+        sweep.end()
+        expect(sweep.skip().size).toBe(0)
+        expect(sweep.skipping).toBe(false)
+    })
+})
+
+describe('Selector.eligible', () => {
+    it.each([
+        ['healthy', true],
+        ['unknown', true],
+        ['unhealthy', false],
+    ] as const)('%s: %s', (state, eligible) => {
+        expect(selector([state]).eligible(0)).toBe(eligible)
     })
 })

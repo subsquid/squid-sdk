@@ -15,7 +15,7 @@ import {type LagVerdict, judgeLag, nearTip, needsActiveClaim} from './lag'
 import {type PaceAssessment, type PaceVerdict, describePace} from './pace'
 import type {ResolvedPolicy} from './policy'
 import {afterTooSlow} from './reclaim'
-import type {Selector} from './selector'
+import {type Selector, Sweep} from './selector'
 import {StarvationWindow} from './starvation'
 
 /** Returned by the staleness-aware fetch when the active source must be failed over. */
@@ -45,11 +45,11 @@ export interface StreamHost<B> {
     readonly logger: Logger
     getBlockRef(block: B): BlockRef
     /** The sources to drive in turn, see `FallbackDataSource.selectActive`. */
-    selectActive(exhausted: Set<number>): AsyncGenerator<number>
+    selectActive(sweep: Sweep): AsyncGenerator<number>
     /** Source `i` becomes the active one. */
     activate(i: number): void
     /** Fail source `i` over for `cause` and end its part in the failover sweep. */
-    condemn(i: number, cause: SourceErrorInfo, exhausted: Set<number>): void
+    condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void
     /** The sources other than `active` that are not `unhealthy`. */
     eligibleOthers(active: number): number[]
     /** The sources switch-up and selection currently stay away from. */
@@ -100,8 +100,8 @@ export class FallbackStream<B> {
 
     async *run(): BlockStream<B> {
         let host = this.host
-        let exhausted = new Set<number>()
-        for await (let active of host.selectActive(exhausted)) {
+        let sweep = new Sweep()
+        for await (let active of host.selectActive(sweep)) {
             host.activate(active)
             this.lagExceededSince = undefined // a switch ends the lag episode
             this.starvation = undefined
@@ -125,7 +125,7 @@ export class FallbackStream<B> {
                         if (next === STALE) {
                             // Source stopped delivering while a fresher source is ahead.
                             let detail = 'no batch progress while a fresher source was ahead'
-                            host.condemn(active, freshnessFailure('stream', 'stale', detail), exhausted)
+                            host.condemn(active, freshnessFailure('stream', 'stale', detail), sweep)
                             break
                         }
                         if (next.done) return // bounded stream finished
@@ -138,7 +138,7 @@ export class FallbackStream<B> {
                         // forever yet never leave `unknown` for `healthy`.
                         slot.health.onBatch()
                         slot.health.onCapability(true)
-                        exhausted.clear() // a delivered batch ends the failover sweep
+                        sweep.end() // a delivered batch ends the failover sweep
                         let lastRef = batch.blocks.length
                             ? host.getBlockRef(batch.blocks[batch.blocks.length - 1])
                             : undefined
@@ -157,13 +157,11 @@ export class FallbackStream<B> {
 
                         let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs)
                         if (verdict?.kind === 'fail') {
-                            host.condemn(active, verdict.cause, exhausted)
+                            host.condemn(active, verdict.cause, sweep)
                             break
                         }
                         if (verdict?.kind === 'switch_up') {
-                            // Steer the re-selection past higher-preference sources that are
-                            // behind (or unproven); the next delivered batch clears the set.
-                            for (let i = 0; i < verdict.to; i++) exhausted.add(i)
+                            sweep.switchUpTo(verdict.to)
                             break
                         }
                     }
@@ -174,7 +172,7 @@ export class FallbackStream<B> {
                 }
             } catch (e) {
                 if (isForkException(e)) throw e // propagate; do NOT switch
-                host.condemn(active, classifyError('stream', e), exhausted)
+                host.condemn(active, classifyError('stream', e), sweep)
                 // re-select and resume from the served frontier on the next iteration
             }
         }
