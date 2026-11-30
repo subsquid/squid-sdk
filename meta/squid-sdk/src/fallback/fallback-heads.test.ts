@@ -278,6 +278,8 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         await it.next()
         expect((await w.fb.getHead()).number).toBe(5001) // given up: the second source answers
         ok = true
+        expect((await w.fb.getHead()).number).toBe(5001) // its failure is still cached: not asked
+        w.advance(5000) // headTtlMs
         expect((await w.fb.getHead()).number).toBe(5001) // still the second; the primary is asked in the background
         await wait(0)
         expect((await w.fb.getHead()).number).toBe(5000) // the background answer came: the primary again
@@ -295,5 +297,69 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         w.advance(200_000) // longer than maxStalenessMs without a batch
         expect((await w.fb.getHead()).number).toBe(5001)
         expect(w.fb.metrics().sources[0].health).toBe('unhealthy')
+    })
+
+    it('keeps it while a slow consumer holds each batch for longer than maxStalenessMs', async () => {
+        // 200 s per batch in the handler, a failing head: the time is the consumer's, not the source's.
+        let w = world({headMs: 1000, headOk: () => false})
+        let both = 0
+        let n = 0
+        for await (let _ of w.fb.getStream({from: 100})) {
+            w.advance(200_000)
+            await w.fb.getHead()
+            let m = w.fb.metrics().sources[0]
+            if (m.active && m.health === 'unhealthy') both++
+            if (++n >= 20) break
+        }
+
+        expect(both).toBe(0)
+        expect(w.fb.activeIndex).toBe(0)
+        expect(w.s1.calls).toHaveLength(0)
+    })
+
+    /** One or two sources; the primary streams blocks from 100, its head fails; `standby` is its head. */
+    function alone(standby?: () => Promise<BlockRef>) {
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n, `0x${n}`)])
+            },
+            {
+                head: async () => {
+                    throw new Error('head request timed out')
+                },
+            },
+        )
+        let sources = [s0]
+        if (standby) sources.push(new MockSource(async function* () {}, {head: standby}))
+        return fallback(sources, {allDownTimeoutMs: 0, livenessFailThreshold: 2})
+    }
+
+    it.each([
+        ['the only source', undefined],
+        [
+            'the standby is down too',
+            async (): Promise<BlockRef> => {
+                throw new Error('standby down')
+            },
+        ],
+    ] as const)('answers for it when no other source can (%s)', async (_, standby) => {
+        let fb = alone(standby)
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        for (let i = 0; i < 3; i++) await it.next() // blocks 100..102
+        // Its head fails and nothing else answers: the block its stream last served.
+        expect(await fb.getHead()).toEqual({number: 102, hash: '0x102'})
+        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.activeIndex).toBe(0)
+        await it.return?.()
+    })
+
+    it('passes over an answer below what the stream has served', async () => {
+        // The standby is parked at block 50, below the stream: its head would describe a chain
+        // behind the one the stream reads.
+        let fb = alone(async () => ({number: 50, hash: '0x50'}))
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        for (let i = 0; i < 3; i++) await it.next()
+        expect(await fb.getHead()).toEqual({number: 102, hash: '0x102'})
+        await it.return?.()
     })
 })

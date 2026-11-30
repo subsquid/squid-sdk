@@ -116,7 +116,9 @@ export class FallbackStream<B> {
                 try {
                     while (true) {
                         let asked = host.policy.clock()
+                        slot.awaitingSince = asked
                         let next = await this.nextWithStaleness(iterator, active)
+                        slot.awaitingSince = undefined
                         // Time the stream waited on the source for this batch; time at `yield`
                         // below is the consumer's and is not counted.
                         let waitedMs = host.policy.clock() - asked
@@ -142,7 +144,10 @@ export class FallbackStream<B> {
                             ? host.getBlockRef(batch.blocks[batch.blocks.length - 1])
                             : undefined
                         // Served as soon as it is delivered, whatever the consumer does with it.
-                        if (lastRef) slot.served = lastRef.number
+                        if (lastRef) {
+                            slot.served = lastRef.number
+                            slot.servedHash = lastRef.hash
+                        }
                         let handedOver = host.policy.clock()
                         yield batch
                         // Time the consumer held the batch, as opposed to `waitedMs` above.

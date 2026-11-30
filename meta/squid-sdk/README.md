@@ -102,7 +102,8 @@ of stalling the processor:
   active source's `getHead()`/`getFinalizedHead()`, which the processor awaits before every batch. It
   also covers `portal` and `custom` sources. A timeout counts as a liveness failure, so the source fails
   over after `livenessFailThreshold` consecutive timeouts, unless its stream is still delivering batches:
-  then the other sources answer the processor's head requests for it, and it keeps the stream. Keep it above
+  then the other sources answer the processor's head requests for it (or, if none can, its last head or
+  the block it last served), and it keeps the stream. Keep it above
   `requestTimeout × (retryAttempts + 1)` so the client's own error fires first. It is separate from
   `headPollTimeoutMs` (default `500`), which only bounds head polls of the standby sources.
 

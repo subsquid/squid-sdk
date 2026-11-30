@@ -10,7 +10,7 @@ import {SourceErrorInfo, capabilityFailure, classifyError} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
-import {AllSourcesDownError, DEFAULT_POLICY, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
+import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
 import {Selector, Sweep} from './selector'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
@@ -75,8 +75,12 @@ export interface SourceSlot<B> {
     probing: boolean
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
-    /** When it last delivered a batch, empty or not: its stream is answering. */
+    /** The hash of `served`. */
+    servedHash?: string
+    /** When it last delivered a batch on the current stream, empty or not. */
     deliveredAt?: number
+    /** Since when the stream has been waiting on it for a batch; unset while the consumer holds one. */
+    awaitingSince?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
 }
@@ -322,7 +326,12 @@ export class FallbackDataSource<B> implements DataSource<B> {
             let stream = new FallbackStream(this.#host, req, finalized)
             this.#lastStream = stream
             // Served heights are per stream: a new stream has not been served anything yet.
-            for (let slot of this.slots) slot.served = undefined
+            for (let slot of this.slots) {
+                slot.served = undefined
+                slot.servedHash = undefined
+                slot.deliveredAt = undefined
+                slot.awaitingSince = undefined
+            }
             yield* stream.run()
         } finally {
             this.#streaming = false
@@ -359,96 +368,113 @@ export class FallbackDataSource<B> implements DataSource<B> {
         return this.delegateHead('finalized')
     }
 
+    /**
+     * The *claimed* head the processor gets (`getHead()` / `getFinalizedHead()`). The source the
+     * stream is driving comes first: the processor derives its chain height (`isHead`, the
+     * chain-height metric) from this head, so it has to describe the chain the stream is actually
+     * reading. After a failover away from a source parked at its own head, that source becomes
+     * eligible again once its cooldown ends; asking it would report its stale head while the stream
+     * is far below the real tip.
+     *
+     * How the streaming source is asked depends on whether its stream is answering (see
+     * {@link delivering}): if it is, see {@link headOfDelivering}; if not (no batch yet, or a
+     * request to it has been outstanding for `maxStalenessMs`), it is retried through transient
+     * failures as `delegated`, a liveness signal, and only once they have marked it `unhealthy`
+     * does the usual failover order (possibly the parked primary) take over.
+     */
     private async delegateHead(kind: HeightKind): Promise<BlockRef> {
+        let streaming = this.activeIndex
+        if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
+
         let sweep = new Sweep()
-        for await (let {source, role} of this.headCandidates(kind, sweep)) {
+        for await (let source of this.headCandidates(sweep)) {
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
-                // bound would fail over a healthy-but-busy source. A `delegated` request is a liveness
-                // signal (see `ClaimRole`); an `active` one is not. Either answer is recorded as the
-                // source's claim.
-                let head = await this.claims.request(source, kind, role)
-                this.#headGivenUp.delete(`${source}:${kind}`)
-                return head
+                // bound would fail over a healthy-but-busy source. Success and failure are liveness
+                // signals (see `ClaimRole`), and the answer is recorded as the source's claim.
+                return await this.claims.request(source, kind, 'delegated')
             } catch {
-                // A `delegated` failure counted toward the liveness-fail threshold. Head and stream
-                // share one `SourceHealth`, so a below-threshold fail leaves the source eligible, and
-                // this retries it (transient-friendly) before failing over.
-                if (role === 'delegated') this.exhaust(source, sweep)
+                // The failure counted toward the liveness-fail threshold. Head and stream share one
+                // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
+                // retries it (transient-friendly) before failing over.
+                this.exhaust(source, sweep)
             }
         }
         throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
     }
 
     /**
-     * Whether source `i` is the one the stream is reading and its stream is answering: it delivered
-     * a batch, empty or not, within `maxStalenessMs` (the default when that is disabled).
+     * Whether source `i` is the one the stream is reading and its stream is answering: it has
+     * delivered a batch on this stream, and no request to it has been outstanding for
+     * `maxStalenessMs` (the staleness clock: time the consumer holds a batch is not the source's).
+     * With the staleness trigger disabled, having delivered is enough.
      */
     private delivering(i: number): boolean {
-        let at = this.slots[i].deliveredAt
-        let window = this.policy.maxStalenessMs ?? DEFAULT_POLICY.maxStalenessMs!
-        return this.activeIndex === i && at != null && this.policy.clock() - at < window
+        let slot = this.slots[i]
+        if (this.activeIndex !== i || slot.deliveredAt == null) return false
+        let window = this.policy.maxStalenessMs
+        return window == null || slot.awaitingSince == null || this.policy.clock() - slot.awaitingSince < window
     }
 
     /**
-     * Delivering sources whose head delegation gave up on (see {@link headCandidates}), by
-     * `source:kind`; cleared by the next answer. And the background requests that look for it.
+     * The head for the processor while the streaming source `i` delivers. Its batches are its
+     * liveness signal, so a failing head does not condemn it:
+     * - it is asked first, as `active` (no liveness signal), and retried through transient failures
+     *   up to `livenessFailThreshold` times. If its last head request failed, it is not asked at
+     *   all: a background request looks for an answer (see `Claims.refresh`), so the processor does
+     *   not wait up to `activeHeadTimeoutMs` at every call on a head known to fail;
+     * - then the other eligible sources, as `delegated`, preferring those not kept away. An answer
+     *   below what the stream has already served describes a chain behind the one it reads (a
+     *   source parked at its own head, say), and is passed over;
+     * - if none of them answers, its own last head, or the block its stream last served, whichever
+     *   is higher. The processor gets a head, and the source is not failed for it.
      */
-    #headGivenUp = new Set<string>()
-    #headRefresh = new Set<string>()
-
-    private refreshHeadInBackground(i: number, kind: HeightKind): void {
-        let key = `${i}:${kind}`
-        if (this.#headRefresh.has(key)) return
-        this.#headRefresh.add(key)
-        void this.claims
-            .request(i, kind, 'active')
-            .then(() => this.#headGivenUp.delete(key))
-            .catch(() => {})
-            .finally(() => this.#headRefresh.delete(key))
-    }
-
-    /**
-     * The order in which head delegation asks the sources, and in which role.
-     *
-     * The source the stream is driving comes first: the processor derives its chain height
-     * (`isHead`, the chain-height metric) from this head, so it has to describe the chain the stream
-     * is actually reading. After a failover away from a source parked at its own head, that source
-     * becomes eligible again once its cooldown ends; asking it would report its stale head while
-     * the stream is far below the real tip.
-     *
-     * - **Its stream is answering** (see {@link delivering}): its batches are its liveness signal,
-     *   so a failing head does not condemn it. It is retried through transient failures as
-     *   `active` (no liveness signal), up to `livenessFailThreshold` times; then the other sources
-     *   answer, in the usual failover order. Once that has happened, later calls do not ask it at
-     *   all until a background request gets an answer from it, so the processor does not wait up
-     *   to `activeHeadTimeoutMs` at every call on a head known to fail.
-     * - **Otherwise** (no batch yet, or its stream has gone quiet): it is retried through transient
-     *   failures as `delegated`, and only once they have marked it `unhealthy` does the usual
-     *   failover order (possibly the parked primary) take over.
-     */
-    private async *headCandidates(
-        kind: HeightKind,
-        sweep: Sweep,
-    ): AsyncGenerator<{source: number; role: 'active' | 'delegated'}> {
-        let streaming = this.activeIndex
-        if (streaming != null && this.delivering(streaming)) {
-            let key = `${streaming}:${kind}`
-            if (this.#headGivenUp.has(key)) {
-                this.refreshHeadInBackground(streaming, kind)
-            } else {
-                for (let k = 0; k < this.policy.livenessFailThreshold; k++) yield {source: streaming, role: 'active'}
-                this.#headGivenUp.add(key)
-            }
-            // Answering for it from here on is the other sources' job, not a reason to fail it.
-            sweep.passedOver.add(streaming)
+    private async headOfDelivering(i: number, kind: HeightKind): Promise<BlockRef> {
+        let last = this.claims.last(i, kind)
+        if (last != null && last.height == null) {
+            this.claims.refresh(i, kind)
         } else {
-            while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
-                yield {source: streaming, role: 'delegated'}
+            for (let k = 0; k < this.policy.livenessFailThreshold; k++) {
+                try {
+                    return await this.claims.request(i, kind, 'active')
+                } catch {
+                    // recorded; retried below the threshold, then the others answer
+                }
             }
         }
-        for await (let source of this.selectActive(sweep)) yield {source, role: 'delegated'}
+
+        let slot = this.slots[i]
+        let keptAway = this.keptAway()
+        let others = this.eligibleOthers(i).sort((a, b) => Number(keptAway.has(a)) - Number(keptAway.has(b)) || a - b)
+        for (let j of others) {
+            try {
+                let head = await this.claims.request(j, kind, 'delegated')
+                if (slot.served == null || head.number >= slot.served) return head
+            } catch {
+                // a liveness failure of that source; try the next one
+            }
+        }
+
+        let known = this.claims.knownHead(i, kind)
+        let served = slot.served != null && slot.servedHash != null ? {number: slot.served, hash: slot.servedHash} : undefined
+        let head = known != null && (served == null || known.number >= served.number) ? known : served
+        if (head == null) throw new AllSourcesDownError()
+        return head
+    }
+
+    /**
+     * The order in which head delegation asks the sources when the streaming source is not
+     * delivering: that source while it is not `unhealthy`, then the usual failover order.
+     */
+    private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
+        let streaming = this.activeIndex
+        // Retry the streaming source through transient failures: only once they have marked it
+        // `unhealthy` does the usual failover order (possibly the parked primary) take over.
+        while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
+            yield streaming
+        }
+        yield* this.selectActive(sweep)
     }
 
     /**
