@@ -17,12 +17,16 @@ export class Selector {
      */
     pickForFailover(skip?: ReadonlySet<number>): number | undefined {
         for (let i = 0; i < this.health.length; i++) {
-            if (skip?.has(i)) continue
-            let s = this.health[i].state
-            if (s === 'healthy' || s === 'unknown') return i
+            if (!skip?.has(i) && this.eligible(i)) return i
         }
 
         return undefined
+    }
+
+    /** Whether source `i` may be driven: `healthy`, or `unknown` (optimistically). */
+    eligible(i: number): boolean {
+        let s = this.health[i].state
+        return s === 'healthy' || s === 'unknown'
     }
 
     /**
@@ -53,5 +57,43 @@ export class Selector {
             if (canContinue(i)) return i
         }
         return undefined
+    }
+}
+
+/**
+ * One failover sweep: the sources to skip while picking the next one to drive. Eager switch-up
+ * steers the pick to its target by passing over every source more preferred than it.
+ */
+export class Sweep {
+    /** Sources condemned during this sweep: skipped until every other candidate has been tried. */
+    readonly exhausted = new Set<number>()
+    /**
+     * Sources eager switch-up passed over to reach its target: more preferred, but behind the
+     * frontier or not proven. They stay out of the sweep too, so a target that fails at once does
+     * not hand the stream to one of them.
+     */
+    readonly passedOver = new Set<number>()
+    /**
+     * Eager switch-up chose `target`: pass over every source more preferred than it, so the next
+     * pick in failover order lands on it.
+     */
+    switchUpTo(target: number): void {
+        for (let i = 0; i < target; i++) this.passedOver.add(i)
+    }
+
+    /** The sources to skip: those condemned or passed over in this sweep. */
+    skip(): Set<number> {
+        return new Set([...this.exhausted, ...this.passedOver])
+    }
+
+    /** Whether anything is skipped, so starting the sweep over could find more candidates. */
+    get skipping(): boolean {
+        return this.exhausted.size > 0 || this.passedOver.size > 0
+    }
+
+    /** A delivered batch, or every candidate tried: the sweep starts over. */
+    end(): void {
+        this.exhausted.clear()
+        this.passedOver.clear()
     }
 }
