@@ -8,7 +8,11 @@
  * the timeout actually fires — and so callers can attach a classified cause (see the capability
  * probe) rather than a bare `Error`.
  */
-export function withTimeout<T>(promise: Promise<T>, ms: number | null | undefined, makeError: () => unknown): Promise<T> {
+export function withTimeout<T>(
+    promise: Promise<T>,
+    ms: number | null | undefined,
+    makeError: () => unknown,
+): Promise<T> {
     if (ms == null) return promise
 
     promise.catch(() => {}) // an abandoned (timed-out) promise must not surface as unhandled
@@ -34,4 +38,14 @@ export function safeReturn(it: AsyncIterator<unknown>): void {
     } catch {
         /* ignore */
     }
+}
+
+/** A timer as a promise, with a way to cancel it (so an abandoned race leaves no timer behind). */
+export function delay(ms: number): {promise: Promise<void>; cancel: () => void} {
+    let timer: ReturnType<typeof setTimeout>
+    let promise = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
+    })
+
+    return {promise, cancel: () => clearTimeout(timer)}
 }
