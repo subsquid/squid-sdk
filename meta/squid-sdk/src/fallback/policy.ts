@@ -43,8 +43,12 @@ export interface FallbackPolicy {
      * than this below the served frontier is not reclaimed. `10` by default; `null` disables the
      * lag trigger and makes the switch-up tolerance 0.
      *
-     * Known limit: it needs a reference claim, so a standby whose head polls keep exceeding
-     * `headPollTimeoutMs` cannot supply one.
+     * Known limits: it is checked at the batches the active source yields, so when that source's
+     * head sits inside a gap between the configured query ranges (a source such as the Portal
+     * drains the gap without yielding, and the head is then more than this beyond the last yielded
+     * block), only the staleness trigger moves the stream, after `maxStalenessMs`; with that
+     * disabled, the stream waits. It also needs a reference claim, so a standby whose head polls
+     * keep exceeding `headPollTimeoutMs` cannot supply one.
      */
     maxLagBlocks?: number | null
     /**
