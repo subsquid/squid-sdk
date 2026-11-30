@@ -308,11 +308,11 @@ export class FallbackStream<B> {
             // against it (see `ClaimRole`): its stream is its liveness signal.
             activeClaim = await this.host.claims.get(active, this.kind, 'active', this.host.claims.cacheBound())
             // Claims expire independently: a freshly polled standby claim compared with an older
-            // cached active claim can show a deficit that is only the age difference. Before acting
-            // on a deficit, read the claim with this boundary's bound (one requested at it is
-            // reused). A cached claim is a lower one, and could also make a source that has more
-            // blocks for the stream look run dry.
-            if (activeClaim != null && others! - activeClaim > maxLag) {
+            // cached active claim can show a deficit that is only the age difference. Before
+            // failing the source over on a cached claim, read it with this boundary's bound (one
+            // requested at it is reused). Only then: a source with a backlog for the stream is
+            // left alone whatever its cached claim, so a backfill on it needs no fresh request.
+            if (judgeLag({...input, activeClaim}) === 'behind') {
                 activeClaim = await this.host.claims.get(active, this.kind, 'active', askedAt)
             }
         }

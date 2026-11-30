@@ -655,3 +655,43 @@ describe('FallbackDataSource — a primary whose head lags the chain', () => {
         expect(r.leftAt!.now).toBeGreaterThan(60_000)
     })
 })
+
+describe('FallbackDataSource — head requests to a lagging source with a backlog', () => {
+    it('asks the active source for its head once per headTtlMs while the stream works through it', async () => {
+        // s0 claims 50 blocks less than s1 (it lags), and the stream is 5000 blocks below s0's head:
+        // a batch of 100 blocks a second. Nothing is decided on s0's claim while it has that much to
+        // give, so the cached claim is enough: no fresh request at every batch.
+        let now = 0
+        let tip = () => 10_000 + Math.floor(now / 1000)
+        let s0Heads = 0
+        let s0 = new MockSource(
+            async function* (req) {
+                let n = req.from
+                while (true) {
+                    now += 1000
+                    yield batch(Array.from({length: 100}, () => blk(n++)))
+                }
+            },
+            {
+                head: async () => {
+                    s0Heads++
+                    return {number: tip() - 50, hash: '0x'}
+                },
+            },
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: tip(), hash: '0x'})})
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            headTtlMs: 5000,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+
+        let batches = 0
+        for await (let _ of fb.getStream({from: 4950})) {
+            if (++batches >= 30) break
+        }
+        expect(fb.activeIndex).toBe(0)
+        expect(s0Heads).toBeLessThanOrEqual(30 / 5 + 1)
+    })
+})
