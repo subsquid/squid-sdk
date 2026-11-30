@@ -182,6 +182,10 @@ export interface FallbackPolicy {
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a
      * healthy-but-busy source. Keep it above the source client's own worst case — for an RPC source,
      * `requestTimeout × (retryAttempts + 1)` — so the client's error normally fires first.
+     * This timeout does not cancel the request: one that never settles stays outstanding, and at
+     * most three per source and head kind are (`MAX_UNSETTLED`); beyond that, head requests to the
+     * source fail at once. Give a source's client a timeout of its own (`requestTimeout` above 0
+     * for an RPC source).
      *
      * The lag trigger bounds its own requests for the active source's claim by this too. It waits
      * for one only when the source's last answer leaves the stream no backlog (or the source never

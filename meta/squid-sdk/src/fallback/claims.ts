@@ -3,6 +3,15 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {withTimeout} from './async'
 import type {ResolvedPolicy} from './policy'
 
+/** A request to a source's head that has not settled, see `Claims.#inFlight`. */
+interface Unsettled {
+    promise: Promise<BlockRef>
+    /** When it was sent. */
+    at: number
+    /** Its {@link Claim.seq}. */
+    seq: number
+}
+
 /** Which of a source's claimed heights: its head, or its finalized head. */
 export type HeightKind = 'latest' | 'finalized'
 
@@ -68,13 +77,15 @@ const TIMEOUT_LABEL: Record<ClaimRole, string> = {
 }
 
 /**
- * How many of its own requests to one source's head `Claims.refresh` lets be outstanding: the
- * original and one replacement for it if it hangs. The head API has no cancellation, so a request
- * that never settles is only abandoned, not stopped; this bounds what refreshes can hold. Requests
- * that callers await (head delegation's retries, the lag check) do not use it up: they are bounded
- * by their callers, and a refresh is what recovers a source after they hang.
+ * How many requests to one source's head may be unsettled at once, whoever sent them. The head API
+ * has no cancellation, so a request that times out is only abandoned, not stopped; without a
+ * bound, a head that never settles would collect one more request every time a caller asks again
+ * (a standby poll every `headTtlMs`, say). At the bound a caller that waits for an answer fails at
+ * once, without sending anything, and `Claims.refresh` sends nothing. Three leaves room for a
+ * background refresh to find a recovered head after head delegation's retries (two by default)
+ * hung.
  */
-export const MAX_UNSETTLED_REFRESH = 2
+export const MAX_UNSETTLED = 3
 
 /**
  * Every source's claimed heights, and the one way to request them.
@@ -95,14 +106,12 @@ export class Claims {
     /** The last head each source answered with, kept when a later request fails. */
     #known: Record<HeightKind, BlockRef | undefined>[]
     /**
-     * Requests to a source's head that have not settled, by `source:kind`: how many, and when the
-     * newest started. A background refresh does not add another while one is in flight. A request
-     * that timed out still counts until it settles, since the timeout does not cancel it; but one
-     * outstanding for longer than `activeHeadTimeoutMs` is taken for abandoned, so a head that hung
-     * once does not block refreshes for good (see {@link refresh}). At most
-     * {@link MAX_UNSETTLED_REFRESH} are outstanding, so hung requests cannot pile up.
+     * Requests to a source's head that have not settled, by `source:kind`, oldest first. A request
+     * that timed out still counts until it settles, since the timeout does not cancel it. A caller
+     * joins the newest one if it is younger than the caller's own timeout, instead of sending
+     * another; at most {@link MAX_UNSETTLED} are unsettled.
      */
-    #inFlight = new Map<string, {count: number; newest: number; refreshes: number}>()
+    #inFlight = new Map<string, Unsettled[]>()
     /** Started requests, for {@link Claim.seq}. */
     #seq = 0
     /** The highest head each source has ever answered with. */
@@ -167,7 +176,8 @@ export class Claims {
     async get(i: number, kind: HeightKind, role: 'standby' | 'active', freshness: Freshness): Promise<number | undefined> {
         if (this.fresh(i, kind, freshness)) return this.#claims[i][kind]!.height
         try {
-            return (await this.request(i, kind, role)).number
+            // A read coeval with an earlier one may join only a request sent since that one.
+            return (await this.#ask(i, kind, role, freshness === 'cached' ? undefined : freshness)).number
         } catch {
             return undefined // reported through the hooks where it is a liveness signal
         }
@@ -180,17 +190,48 @@ export class Claims {
      */
     refresh(i: number, kind: HeightKind): void {
         if (this.fresh(i, kind, 'cached')) return
-        let pending = this.#inFlight.get(`${i}:${kind}`)
-        if (pending != null) {
-            // A replacement for an abandoned request: the newest one has to be older than
-            // `activeHeadTimeoutMs`. With no timeout configured, nothing is abandoned.
-            let timeoutMs = this.policy.activeHeadTimeoutMs
-            if (timeoutMs == null || this.policy.clock() - pending.newest < timeoutMs) return
-            // Bounded: once the original and a replacement both hang, nothing more is sent until
-            // one of them settles.
-            if (pending.refreshes >= MAX_UNSETTLED_REFRESH) return
+        let unsettled = this.#inFlight.get(`${i}:${kind}`) ?? []
+        // Someone is asking already, and has not given up on it: the answer will be recorded.
+        if (this.#joinable(unsettled, this.policy.activeHeadTimeoutMs) != null) return
+        if (unsettled.length >= MAX_UNSETTLED) return
+        void this.request(i, kind, 'active').catch(() => {})
+    }
+
+    /**
+     * The newest unsettled request younger than `timeoutMs` (with no timeout, any), and sent at or
+     * after `since` if given, to join.
+     */
+    #joinable(unsettled: Unsettled[], timeoutMs: number | null, since?: number): Unsettled | undefined {
+        let newest = unsettled[unsettled.length - 1]
+        if (newest == null) return undefined
+        if (timeoutMs != null && this.policy.clock() - newest.at >= timeoutMs) return undefined
+        if (since != null && newest.at < since) return undefined
+        return newest
+    }
+
+    /** Send a request to source `i`'s head, or join one in flight; `undefined` at the bound. */
+    #start(i: number, kind: HeightKind, timeoutMs: number | null, since?: number): Unsettled | undefined {
+        let key = `${i}:${kind}`
+        let unsettled = this.#inFlight.get(key) ?? []
+        let joined = this.#joinable(unsettled, timeoutMs, since)
+        if (joined != null) return joined
+        if (unsettled.length >= MAX_UNSETTLED) return undefined
+        let promise: Promise<BlockRef>
+        try {
+            promise = this.hooks.request(i, kind)
+        } catch (e) {
+            promise = Promise.reject(e) // a source that throws instead of rejecting
         }
-        void this.#request(i, kind, 'active', true).catch(() => {})
+        let started: Unsettled = {promise, at: this.policy.clock(), seq: ++this.#seq}
+        this.#inFlight.set(key, [...unsettled, started])
+        // Held until the request itself settles, not until a caller's timeout fires.
+        let settled = () => {
+            let rest = (this.#inFlight.get(key) ?? []).filter((u) => u !== started)
+            if (rest.length > 0) this.#inFlight.set(key, rest)
+            else this.#inFlight.delete(key)
+        }
+        promise.then(settled, settled)
+        return started
     }
 
     /**
@@ -200,33 +241,18 @@ export class Claims {
      * never replaces a newer one (a rollback the newer one saw, say).
      */
     async request(i: number, kind: HeightKind, role: ClaimRole): Promise<BlockRef> {
-        return this.#request(i, kind, role, false)
+        return this.#ask(i, kind, role, undefined)
     }
 
-    async #request(i: number, kind: HeightKind, role: ClaimRole, byRefresh: boolean): Promise<BlockRef> {
-        let key = `${i}:${kind}`
-        let seq = ++this.#seq
-        let at = this.policy.clock()
+    async #ask(i: number, kind: HeightKind, role: ClaimRole, since: number | undefined): Promise<BlockRef> {
         let timeoutMs = role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
-        let pending: Promise<BlockRef>
-        try {
-            pending = this.hooks.request(i, kind)
-        } catch (e) {
-            pending = Promise.reject(e) // a source that throws instead of rejecting
-        }
-        // Held until the request itself settles, not until it times out.
-        let entry = this.#inFlight.get(key)
-        let refreshes = (entry?.refreshes ?? 0) + (byRefresh ? 1 : 0)
-        this.#inFlight.set(key, {count: (entry?.count ?? 0) + 1, newest: at, refreshes})
-        let settled = () => {
-            let e = this.#inFlight.get(key)!
-            if (e.count > 1) {
-                this.#inFlight.set(key, {count: e.count - 1, newest: e.newest, refreshes: e.refreshes - (byRefresh ? 1 : 0)})
-            } else {
-                this.#inFlight.delete(key)
-            }
-        }
-        pending.then(settled, settled)
+        let req = this.#start(i, kind, timeoutMs, since)
+        // At the bound: fail as if the request had, without sending another.
+        let pending =
+            req?.promise ??
+            Promise.reject(new Error(`${TIMEOUT_LABEL[role]} not sent: ${MAX_UNSETTLED} earlier requests are still outstanding`))
+        let seq = req?.seq ?? ++this.#seq
+        let at = req?.at ?? this.policy.clock()
         let newest = () => seq > (this.#claims[i][kind]?.seq ?? 0)
         try {
             let head = await withTimeout(
