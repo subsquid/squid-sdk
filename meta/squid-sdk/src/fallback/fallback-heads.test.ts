@@ -499,4 +499,40 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect((await lone.getFinalizedHead()).number).toBe(120)
         void it2.return?.()
     })
+
+    it('finds out that a head which hung through its retries has recovered (real time)', async () => {
+        // The primary's head hangs (never settles) through delegation's two retries; the standby
+        // answers meanwhile. Once the endpoint recovers, a background refresh must still be able to
+        // reach it, so delegation goes back to the streaming source.
+        let recovered = false
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) {
+                    await wait(1)
+                    yield batch([blk(n, `0x${n}`)])
+                }
+            },
+            {head: () => (recovered ? Promise.resolve({number: 5000, hash: '0x5000'}) : new Promise<BlockRef>(() => {}))},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 4000, hash: '0x4000'})})
+        let fb = fallback([s0, s1], {
+            activeHeadTimeoutMs: 30,
+            headTtlMs: 10,
+            livenessFailThreshold: 2,
+            preferPrimary: 'onFailureOnly',
+        })
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        expect((await fb.getHead()).number).toBe(4000) // two hung retries, then the standby
+        recovered = true
+        let heads: number[] = []
+        for (let k = 0; k < 10; k++) {
+            await wait(40)
+            await it.next()
+            heads.push((await fb.getHead()).number)
+        }
+        expect(heads).toContain(5000)
+        expect(fb.health[0].state).not.toBe('unhealthy')
+        void it.return?.()
+    })
 })
