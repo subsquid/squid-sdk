@@ -135,6 +135,7 @@ export class FallbackStream<B> {
                         // runs for the active source, so without this a cold-start primary would serve
                         // forever yet never leave `unknown` for `healthy`.
                         slot.health.onBatch()
+                        slot.deliveredAt = host.policy.clock()
                         slot.health.onCapability(true)
                         sweep.end() // a delivered batch ends the failover sweep
                         let lastRef = batch.blocks.length

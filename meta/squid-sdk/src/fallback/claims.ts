@@ -44,7 +44,9 @@ export type Freshness = 'cached' | number
  *
  * The active source's head request queues behind its own batch requests, hence its longer bound;
  * its stream is its liveness signal, so its claim requests are not. A delegated head request is
- * the processor asking: it reports liveness like a standby poll, and its caller fails over.
+ * the processor asking: it reports liveness like a standby poll, and its caller fails over. Head
+ * delegation asks a source whose stream is delivering as `active` instead, see
+ * `FallbackDataSource.headCandidates`.
  */
 export type ClaimRole = 'standby' | 'active' | 'delegated'
 

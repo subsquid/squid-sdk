@@ -10,7 +10,7 @@ import {SourceErrorInfo, capabilityFailure, classifyError} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
-import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
+import {AllSourcesDownError, DEFAULT_POLICY, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
 import {Selector, Sweep} from './selector'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
@@ -75,6 +75,8 @@ export interface SourceSlot<B> {
     probing: boolean
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
+    /** When it last delivered a batch, empty or not: its stream is answering. */
+    deliveredAt?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
 }
@@ -359,39 +361,94 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     private async delegateHead(kind: HeightKind): Promise<BlockRef> {
         let sweep = new Sweep()
-        for await (let active of this.headCandidates(sweep)) {
+        for await (let {source, role} of this.headCandidates(kind, sweep)) {
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
-                // bound would fail over a healthy-but-busy source. Success and failure are liveness
-                // signals (see `ClaimRole`), and the answer is recorded as the source's claim.
-                return await this.claims.request(active, kind, 'delegated')
+                // bound would fail over a healthy-but-busy source. A `delegated` request is a liveness
+                // signal (see `ClaimRole`); an `active` one is not. Either answer is recorded as the
+                // source's claim.
+                let head = await this.claims.request(source, kind, role)
+                this.#headGivenUp.delete(`${source}:${kind}`)
+                return head
             } catch {
-                // The failure counted toward the liveness-fail threshold. Head and stream share one
-                // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
-                // retries it (transient-friendly) before failing over.
-                this.exhaust(active, sweep)
+                // A `delegated` failure counted toward the liveness-fail threshold. Head and stream
+                // share one `SourceHealth`, so a below-threshold fail leaves the source eligible, and
+                // this retries it (transient-friendly) before failing over.
+                if (role === 'delegated') this.exhaust(source, sweep)
             }
         }
         throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
     }
 
     /**
-     * The order in which head delegation asks the sources: the source the stream is driving first,
-     * while it is not `unhealthy`, then the usual failover order. The processor derives its chain
-     * height (`isHead`, the chain-height metric) from this head, so it has to describe the chain the
-     * stream is actually reading. After a failover away from a source parked at its own head, that
-     * source becomes eligible again once its cooldown ends; asking it would report its stale head
-     * while the stream is far below the real tip.
+     * Whether source `i` is the one the stream is reading and its stream is answering: it delivered
+     * a batch, empty or not, within `maxStalenessMs` (the default when that is disabled).
      */
-    private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
+    private delivering(i: number): boolean {
+        let at = this.slots[i].deliveredAt
+        let window = this.policy.maxStalenessMs ?? DEFAULT_POLICY.maxStalenessMs!
+        return this.activeIndex === i && at != null && this.policy.clock() - at < window
+    }
+
+    /**
+     * Delivering sources whose head delegation gave up on (see {@link headCandidates}), by
+     * `source:kind`; cleared by the next answer. And the background requests that look for it.
+     */
+    #headGivenUp = new Set<string>()
+    #headRefresh = new Set<string>()
+
+    private refreshHeadInBackground(i: number, kind: HeightKind): void {
+        let key = `${i}:${kind}`
+        if (this.#headRefresh.has(key)) return
+        this.#headRefresh.add(key)
+        void this.claims
+            .request(i, kind, 'active')
+            .then(() => this.#headGivenUp.delete(key))
+            .catch(() => {})
+            .finally(() => this.#headRefresh.delete(key))
+    }
+
+    /**
+     * The order in which head delegation asks the sources, and in which role.
+     *
+     * The source the stream is driving comes first: the processor derives its chain height
+     * (`isHead`, the chain-height metric) from this head, so it has to describe the chain the stream
+     * is actually reading. After a failover away from a source parked at its own head, that source
+     * becomes eligible again once its cooldown ends; asking it would report its stale head while
+     * the stream is far below the real tip.
+     *
+     * - **Its stream is answering** (see {@link delivering}): its batches are its liveness signal,
+     *   so a failing head does not condemn it. It is retried through transient failures as
+     *   `active` (no liveness signal), up to `livenessFailThreshold` times; then the other sources
+     *   answer, in the usual failover order. Once that has happened, later calls do not ask it at
+     *   all until a background request gets an answer from it, so the processor does not wait up
+     *   to `activeHeadTimeoutMs` at every call on a head known to fail.
+     * - **Otherwise** (no batch yet, or its stream has gone quiet): it is retried through transient
+     *   failures as `delegated`, and only once they have marked it `unhealthy` does the usual
+     *   failover order (possibly the parked primary) take over.
+     */
+    private async *headCandidates(
+        kind: HeightKind,
+        sweep: Sweep,
+    ): AsyncGenerator<{source: number; role: 'active' | 'delegated'}> {
         let streaming = this.activeIndex
-        // Retry the streaming source through transient failures: only once they have marked it
-        // `unhealthy` does the usual failover order (possibly the parked primary) take over.
-        while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
-            yield streaming
+        if (streaming != null && this.delivering(streaming)) {
+            let key = `${streaming}:${kind}`
+            if (this.#headGivenUp.has(key)) {
+                this.refreshHeadInBackground(streaming, kind)
+            } else {
+                for (let k = 0; k < this.policy.livenessFailThreshold; k++) yield {source: streaming, role: 'active'}
+                this.#headGivenUp.add(key)
+            }
+            // Answering for it from here on is the other sources' job, not a reason to fail it.
+            sweep.passedOver.add(streaming)
+        } else {
+            while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
+                yield {source: streaming, role: 'delegated'}
+            }
         }
-        yield* this.selectActive(sweep)
+        for await (let source of this.selectActive(sweep)) yield {source, role: 'delegated'}
     }
 
     /**

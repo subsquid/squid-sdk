@@ -171,7 +171,10 @@ export interface FallbackPolicy {
      * Time-box the *active* source's `getHead()` / `getFinalizedHead()`, which the processor awaits
      * before every batch. Without it, a source that accepts the connection but never responds stalls
      * the processor forever and never fails over. A timeout counts as a liveness failure, so the
-     * source is retried and failed over after `livenessFailThreshold` consecutive timeouts.
+     * source is retried and failed over after `livenessFailThreshold` consecutive timeouts. Not
+     * while its stream delivers (a batch, empty or not, within `maxStalenessMs`): then its batches
+     * are its liveness signal, a failing head does not condemn it, and the other sources answer for
+     * it until a background request gets an answer from its head again.
      *
      * Deliberately separate from (and much larger than) `headPollTimeoutMs`: the active source's head
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a

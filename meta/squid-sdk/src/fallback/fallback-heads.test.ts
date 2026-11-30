@@ -2,7 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
-import {batch, type StreamFn, MockSource, fallback, hang} from './test-util'
+import {batch, blk, type StreamFn, MockSource, fallback, hang, wait} from './test-util'
 
 describe('FallbackDataSource — getHead delegation', () => {
     it('delegates to the active source and fails over on error', async () => {
@@ -175,5 +175,125 @@ describe('FallbackDataSource — getHead delegation', () => {
         })
 
         await expect(fb.getHead()).rejects.toThrowError(/all fallback data sources/)
+    })
+})
+
+describe("FallbackDataSource — head delegation while the stream's source delivers", () => {
+    /**
+     * The primary streams one block per batch, `supplyMs` of the clock each; its head takes `headMs`
+     * of the clock and then answers or fails (`headOk`). The second source answers its head at once.
+     */
+    function world(o: {headMs: number; headOk: () => boolean; supplyMs?: number; quietAfter?: number}) {
+        let now = 0
+        let s0Heads = 0
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) {
+                    if (o.quietAfter != null && n > o.quietAfter) await hang()
+                    now += o.supplyMs ?? 100
+                    yield batch([blk(n)])
+                }
+            },
+            {
+                head: async (): Promise<BlockRef> => {
+                    s0Heads++
+                    now += o.headMs
+                    if (!o.headOk()) throw new Error('head request timed out')
+                    return {number: 5000, hash: '0x0'}
+                },
+            },
+        )
+        let s1 = new MockSource(
+            async function* (req) {
+                yield batch([blk(req.from)])
+            },
+            {head: async () => ({number: 5001, hash: '0x1'})},
+        )
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            maxStalenessMs: 180_000,
+            livenessFailThreshold: 2,
+            cooldownMs: 600_000,
+            preferPrimary: 'onFailureOnly',
+            clock: () => now,
+        })
+        let advance = (ms: number) => {
+            now += ms
+        }
+        return {fb, s1, now: () => now, advance, s0Heads: () => s0Heads}
+    }
+
+    it('keeps a source whose head fails healthy and active while its stream delivers', async () => {
+        // The batch processor asks the fallback for its head between batches.
+        let w = world({headMs: 60_000, headOk: () => false})
+        let heads: number[] = []
+        let n = 0
+        for await (let _ of w.fb.getStream({from: 100})) {
+            heads.push((await w.fb.getHead()).number)
+            let m = w.fb.metrics().sources[0]
+            expect(m.active).toBe(true)
+            expect(m.health).not.toBe('unhealthy')
+            if (++n >= 40) break
+        }
+
+        expect(w.s1.calls).toHaveLength(0) // the stream never left the primary
+        expect(heads.every((h) => h === 5001)).toBe(true) // the second source answered for it
+    })
+
+    it('does not make the processor wait on a head it has given up on (real time)', async () => {
+        // The primary's head fails after 200 ms; its stream delivers at once.
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n)])
+            },
+            {
+                head: async () => {
+                    await wait(200)
+                    throw new Error('head request timed out')
+                },
+            },
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 5001, hash: '0x1'})})
+        let fb = fallback([s0, s1], {livenessFailThreshold: 2, preferPrimary: 'onFailureOnly'})
+        let waits: number[] = []
+        let n = 0
+        for await (let _ of fb.getStream({from: 100})) {
+            let t = Date.now()
+            expect((await fb.getHead()).number).toBe(5001)
+            waits.push(Date.now() - t)
+            if (++n >= 10) break
+        }
+
+        // The first call retries the head through livenessFailThreshold (2) failures; the later ones
+        // answer from the second source and ask the primary in the background only.
+        expect(waits[0]).toBeGreaterThanOrEqual(390)
+        expect(Math.max(...waits.slice(1))).toBeLessThan(50)
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
+    })
+
+    it("asks the source again once a background request gets an answer from its head", async () => {
+        let ok = false
+        let w = world({headMs: 0, headOk: () => ok})
+        let it = w.fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        expect((await w.fb.getHead()).number).toBe(5001) // given up: the second source answers
+        ok = true
+        expect((await w.fb.getHead()).number).toBe(5001) // still the second; the primary is asked in the background
+        await wait(0)
+        expect((await w.fb.getHead()).number).toBe(5000) // the background answer came: the primary again
+        await it.return?.()
+    })
+
+    it('still condemns the source by its head once its stream has gone quiet', async () => {
+        // The stream delivers 3 batches and then hangs; after maxStalenessMs without a batch the
+        // source is no longer delivering, and its failing head counts against it as before.
+        let w = world({headMs: 0, headOk: () => false, quietAfter: 102})
+        let it = w.fb.getStream({from: 100})[Symbol.asyncIterator]()
+        for (let i = 0; i < 3; i++) await it.next()
+        void it.next() // pending on the quiet source
+        await wait(0)
+        w.advance(200_000) // longer than maxStalenessMs without a batch
+        expect((await w.fb.getHead()).number).toBe(5001)
+        expect(w.fb.metrics().sources[0].health).toBe('unhealthy')
     })
 })
