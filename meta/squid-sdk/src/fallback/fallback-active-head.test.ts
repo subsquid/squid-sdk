@@ -300,4 +300,13 @@ describe("FallbackDataSource — the active source's head request on the batch p
         expect(fb.health[0].cause?.reason).toBe('lag')
         expect(batches).toBeLessThan(20)
     })
+
+    it('does not hold empty batches for a slow head that has never answered (real time)', async () => {
+        // Every other batch is empty and the head fails after 300 ms: an unknown claim decides
+        // nothing, so after the first failure the boundary does not wait for the next one.
+        let w = realtime({headMs: 300, headOk: false, headTtlMs: 100, emptyEvery: 2})
+        let ms = await time(w, 600)
+        expect(ms).toBeLessThan(2500) // was 5.6 s
+        expect(w.fb.activeIndex).toBe(0)
+    })
 })

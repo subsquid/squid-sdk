@@ -324,10 +324,11 @@ export class FallbackStream<B> {
             if (known != null && known - frontier > maxLag) {
                 activeClaim = known
                 if (emptyBatch) this.host.claims.refresh(active, this.kind)
-            } else if (!emptyBatch && known == null && last != null && last.height == null) {
+            } else if (known == null && last != null && last.height == null) {
                 // It has never answered and its last request failed: an unknown claim decides
-                // nothing, so the boundary does not wait for another failure. Ask in the background
-                // once the recorded failure has expired; a later boundary reads the answer.
+                // nothing, after an empty batch too, so the boundary does not wait for another
+                // failure. Ask in the background once the recorded failure has expired; a later
+                // boundary reads the answer.
                 this.host.claims.refresh(active, this.kind)
             } else {
                 // The stream has read the source to within `maxLagBlocks` of its last answer (or it
