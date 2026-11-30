@@ -179,9 +179,9 @@ export interface FallbackPolicy {
      * `requestTimeout × (retryAttempts + 1)` — so the client's error normally fires first.
      *
      * The lag trigger bounds its own requests for the active source's claim by this too. It waits
-     * for one only when the source's last answer leaves the stream no backlog (or after an empty
-     * batch), so a backfill is not held up by a slow head; a failed answer is reused until
-     * `headTtlMs` passes it.
+     * for one only when the source's last answer leaves the stream no backlog (or the source never
+     * answered), so a backfill is not held up by a slow head, empty batches included; a claim is
+     * cached for `headTtlMs` from when it was answered, and a failed answer is reused the same way.
      * `60_000` ms by default; `null` disables the guard.
      */
     activeHeadTimeoutMs?: number | null

@@ -313,23 +313,26 @@ export class FallbackStream<B> {
         if (needsActiveClaim(input)) {
             // Served vs claimed of the same source, against its last answer however old. A head
             // does not go back by more than a reorganisation, so a backlog by that answer is a
-            // backlog now and the verdict is `ok`. That is the whole of a backfill, which must not
-            // wait for the source's head at every boundary: the request queues behind the source's
-            // own batch requests and can take up to `activeHeadTimeoutMs`. Not after an empty
-            // batch: a source with nothing to give is the case where its current claim matters (a
-            // Portal dataset parked at its head, or one rolled back below what it answered before).
+            // backlog now and the verdict is `ok`, with no comparison that would need a fresh claim.
+            // That is the whole of a backfill, which must not wait for the source's head at every
+            // boundary: the request queues behind the source's own batch requests and can take up to
+            // `activeHeadTimeoutMs`. An empty batch is no different, except that it may mean the
+            // source went back below its last answer (a dataset rolled back): then ask in the
+            // background, and a later boundary judges by the new answer.
             let known = this.host.claims.known(active, this.kind)
             let last = this.host.claims.last(active, this.kind)
-            if (!emptyBatch && known != null && known - frontier > maxLag) {
+            if (known != null && known - frontier > maxLag) {
                 activeClaim = known
+                if (emptyBatch) this.host.claims.refresh(active, this.kind)
             } else if (!emptyBatch && known == null && last != null && last.height == null) {
                 // It has never answered and its last request failed: an unknown claim decides
                 // nothing, so the boundary does not wait for another failure. Ask in the background
                 // once the recorded failure has expired; a later boundary reads the answer.
                 this.host.claims.refresh(active, this.kind)
             } else {
-                // The stream has read the source to within `maxLagBlocks` of its last answer, or the
-                // source had nothing to give: its current claim decides, and the boundary waits.
+                // The stream has read the source to within `maxLagBlocks` of its last answer (or it
+                // never answered): its current claim decides whether it is parked at its own head,
+                // and the boundary waits for it.
                 let headAsked = this.host.policy.clock()
                 // The active source's own claim, cached like the others'. A failed request is not
                 // held against its health (see `ClaimRole`): its stream is its liveness signal.

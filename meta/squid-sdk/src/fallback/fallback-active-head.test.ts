@@ -168,12 +168,13 @@ describe("FallbackDataSource — the active source's head request on the batch p
     })
 
     it("counts the boundary's wait for the source's head as time waited on the source", async () => {
-        // The source claims the tip but returns only empty batches, each after 1 s; its head takes
-        // 20 s. The boundary after an empty batch waits for that head (once per headTtlMs, as it is
-        // cached from its answer). Those waits are the source's, so the pace window (60 s) fills
-        // with them and the source is failed over long before 60 empty batches.
+        // The stream is at block 899. The source claims 905 and returns only empty batches, each
+        // after 1 s; its head takes 20 s. The other source claims 912: the stream is more than
+        // maxLagBlocks behind it, the source's claim is within maxLagBlocks of the stream (no
+        // backlog), so its current claim decides and the boundary waits for it once per headTtlMs.
+        // Those waits are the source's: the pace window (60 s) fills with them, and the source is
+        // failed over long before 60 empty batches.
         let now = 0
-        let tip = () => 1000 + Math.floor(now / 1000)
         let s0 = new MockSource(
             async function* () {
                 while (true) {
@@ -184,7 +185,7 @@ describe("FallbackDataSource — the active source's head request on the batch p
             {
                 head: async () => {
                     now += 20_000
-                    return {number: tip(), hash: '0x'}
+                    return {number: 905, hash: '0x'}
                 },
             },
         )
@@ -192,7 +193,7 @@ describe("FallbackDataSource — the active source's head request on the batch p
             async function* (req) {
                 for (let n = req.from; ; n++) yield batch([blk(n)])
             },
-            {head: async () => ({number: tip(), hash: '0x'})},
+            {head: async () => ({number: 912, hash: '0x'})},
         )
         let fb = fallback([s0, s1], {
             maxLagBlocks: 10,
@@ -245,13 +246,14 @@ describe("FallbackDataSource — the active source's head request on the batch p
         return Date.now() - t0
     }
 
-    it('caches a slow head answered after an empty batch from when it came (real time)', async () => {
+    it('does not wait for a slow head after empty batches while its last answer shows a backlog (real time)', async () => {
         // Every other batch is empty, so the boundary waits for the head; it answers in 300 ms,
         // longer than headTtlMs. Stamped with its request start, it would be stale on arrival and
         // asked again at the next empty batch: 30 requests, about 9 s.
         let w = realtime({headMs: 300, headOk: true, headTtlMs: 100, emptyEvery: 2})
-        let ms = await time(w)
-        expect(w.headCalls()).toBeLessThanOrEqual(5)
+        let ms = await time(w, 600)
+        // The empty batches do not wait for it while its last answer shows a backlog: about as
+        // fast as without empty batches (one 300 ms wait), not held 300 ms out of every 400.
         expect(ms).toBeLessThan(2500)
     })
 
@@ -260,5 +262,42 @@ describe("FallbackDataSource — the active source's head request on the batch p
         let w = realtime({headMs: 0, headOk: false, headTtlMs: 60_000})
         await time(w)
         expect(w.headCalls()).toBeLessThanOrEqual(2)
+    })
+
+    it('notices a source rolled back below its last answer, from the background request', async () => {
+        // The source first answers 5000, then is rolled back to 105 and returns only empty batches.
+        // The empty batches use the old answer (a backlog) but ask in the background; once the new
+        // answer is in, the stream has run it dry and the source is failed over.
+        let now = 0
+        let head = 5000
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; n <= 105; n++) {
+                    now += 100
+                    yield batch([blk(n)])
+                }
+                head = 105 // rolled back
+                while (true) {
+                    now += 1000
+                    yield batch([])
+                }
+            },
+            {head: async () => ({number: head, hash: '0x'})},
+        )
+        let s1 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n)])
+            },
+            {head: async () => ({number: 5000, hash: '0x'})},
+        )
+        let fb = fallback([s0, s1], {maxLagBlocks: 10, clock: () => now, preferPrimary: 'onFailureOnly'})
+        let batches = 0
+        for await (let _ of fb.getStream({from: 100})) {
+            if (fb.activeIndex === 1 || ++batches > 100) break
+        }
+
+        expect(fb.activeIndex).toBe(1)
+        expect(fb.health[0].cause?.reason).toBe('lag')
+        expect(batches).toBeLessThan(20)
     })
 })
