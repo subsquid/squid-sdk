@@ -311,4 +311,24 @@ describe('Claims', () => {
         t.claims.refresh(0, 'latest')
         expect(calls).toBe(3)
     })
+
+    it('keeps room for a refresh after awaited requests hang', async () => {
+        // Two awaited requests (head delegation's retries) hang; they must not use up the refresh's
+        // budget, or nothing could ever find out that the endpoint has recovered.
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
+        let recovered = false
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return recovered ? Promise.resolve({number: 100, hash: '0x'}) : new Promise<BlockRef>(() => {})
+        }
+        void t.claims.request(0, 'latest', 'active').catch(() => {})
+        void t.claims.request(0, 'latest', 'active').catch(() => {})
+        t.advance(1000)
+        recovered = true
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(3)
+        await wait(0)
+        expect(t.claims.known(0, 'latest')).toBe(100)
+    })
 })

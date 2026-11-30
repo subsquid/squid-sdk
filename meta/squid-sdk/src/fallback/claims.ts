@@ -66,9 +66,11 @@ const TIMEOUT_LABEL: Record<ClaimRole, string> = {
 }
 
 /**
- * How many requests to one source's head `Claims.refresh` lets be outstanding: the original and
- * one replacement for it if it hangs. The head API has no cancellation, so a request that never
- * settles is only abandoned, not stopped; this bounds what such requests can hold.
+ * How many of its own requests to one source's head `Claims.refresh` lets be outstanding: the
+ * original and one replacement for it if it hangs. The head API has no cancellation, so a request
+ * that never settles is only abandoned, not stopped; this bounds what refreshes can hold. Requests
+ * that callers await (head delegation's retries, the lag check) do not use it up: they are bounded
+ * by their callers, and a refresh is what recovers a source after they hang.
  */
 export const MAX_UNSETTLED_REFRESH = 2
 
@@ -98,7 +100,7 @@ export class Claims {
      * once does not block refreshes for good (see {@link refresh}). At most
      * {@link MAX_UNSETTLED_REFRESH} are outstanding, so hung requests cannot pile up.
      */
-    #inFlight = new Map<string, {count: number; newest: number}>()
+    #inFlight = new Map<string, {count: number; newest: number; refreshes: number}>()
     /** Started requests, for {@link Claim.seq}. */
     #seq = 0
     /** The `seq` of the request behind each source's `#known` head. */
@@ -184,9 +186,9 @@ export class Claims {
             if (timeoutMs == null || this.policy.clock() - pending.newest < timeoutMs) return
             // Bounded: once the original and a replacement both hang, nothing more is sent until
             // one of them settles.
-            if (pending.count >= MAX_UNSETTLED_REFRESH) return
+            if (pending.refreshes >= MAX_UNSETTLED_REFRESH) return
         }
-        void this.request(i, kind, 'active').catch(() => {})
+        void this.#request(i, kind, 'active', true).catch(() => {})
     }
 
     /**
@@ -196,6 +198,10 @@ export class Claims {
      * never replaces a newer one (a rollback the newer one saw, say).
      */
     async request(i: number, kind: HeightKind, role: ClaimRole): Promise<BlockRef> {
+        return this.#request(i, kind, role, false)
+    }
+
+    async #request(i: number, kind: HeightKind, role: ClaimRole, byRefresh: boolean): Promise<BlockRef> {
         let key = `${i}:${kind}`
         let seq = ++this.#seq
         let at = this.policy.clock()
@@ -208,11 +214,15 @@ export class Claims {
         }
         // Held until the request itself settles, not until it times out.
         let entry = this.#inFlight.get(key)
-        this.#inFlight.set(key, {count: (entry?.count ?? 0) + 1, newest: at})
+        let refreshes = (entry?.refreshes ?? 0) + (byRefresh ? 1 : 0)
+        this.#inFlight.set(key, {count: (entry?.count ?? 0) + 1, newest: at, refreshes})
         let settled = () => {
             let e = this.#inFlight.get(key)!
-            if (e.count > 1) this.#inFlight.set(key, {count: e.count - 1, newest: e.newest})
-            else this.#inFlight.delete(key)
+            if (e.count > 1) {
+                this.#inFlight.set(key, {count: e.count - 1, newest: e.newest, refreshes: e.refreshes - (byRefresh ? 1 : 0)})
+            } else {
+                this.#inFlight.delete(key)
+            }
         }
         pending.then(settled, settled)
         let newest = () => seq > (this.#claims[i][kind]?.seq ?? 0)
