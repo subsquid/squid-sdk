@@ -427,7 +427,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
         } else {
             for (let k = 0; k < this.policy.livenessFailThreshold; k++) {
                 try {
-                    return await this.claims.request(i, kind, 'active')
+                    let head = await this.claims.request(i, kind, 'active')
+                    // Its own answer, too, has to cover what its stream has delivered: a stale or
+                    // rolled-back head below the batch the processor holds would make that batch
+                    // look like the tip. Then the others answer, as for a failure.
+                    let floor = this.servedFloor(kind)
+                    if (floor == null || head.number >= floor.number) return head
+                    break
                 } catch {
                     // recorded; retried below the threshold, then the others answer
                 }

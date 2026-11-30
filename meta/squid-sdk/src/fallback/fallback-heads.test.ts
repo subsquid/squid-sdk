@@ -535,4 +535,22 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect(fb.health[0].state).not.toBe('unhealthy')
         void it.return?.()
     })
+
+    it("does not take the streaming source's own head when it is below what it delivered", async () => {
+        // The source has delivered 100..199 (the processor holds it); its head answers 150, stale
+        // or rolled back. That would make the held batch look like the tip.
+        let s0 = new MockSource(
+            async function* (req) {
+                yield batch(Array.from({length: 100}, (_, k) => blk(req.from + k, `0x${req.from + k}`)))
+                await hang()
+            },
+            {head: async () => ({number: 150, hash: '0x150'})},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 5000, hash: '0x5000'})})
+        let fb = fallback([s0, s1], {preferPrimary: 'onFailureOnly'})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        expect((await fb.getHead()).number).toBe(5000) // the other source answers
+        void it.return?.()
+    })
 })
