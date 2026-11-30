@@ -2,6 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {type ClaimRole, Claims, type HeightKind} from './claims'
+import {wait} from './test-util'
 
 // Two sources. `heads[i]` is what source `i` answers, a number or an error; `delayMs[i]` delays the
 // answer in real time (for the timeouts). The clock is the test's.
@@ -52,7 +53,7 @@ describe('Claims', () => {
     it('reuses a claim recorded at or after `since`, and requests an older one again', async () => {
         let t = setup()
         expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
-        expect(t.claims.last(0, 'latest')).toEqual({height: 100, at: 1000})
+        expect(t.claims.last(0, 'latest')).toEqual({height: 100, at: 1000, answeredAt: 1000})
 
         t.heads[0] = 101
         t.advance(10)
@@ -69,20 +70,50 @@ describe('Claims', () => {
         expect(t.requests.map((r) => r.kind)).toEqual(['latest', 'finalized'])
     })
 
-    it('caches for headTtlMs with cacheBound(), and not at all with headTtlMs: 0', async () => {
+    it("caches for headTtlMs with 'cached', and not at all with headTtlMs: 0", async () => {
         let t = setup({headTtlMs: 5000})
-        await t.claims.get(0, 'latest', 'standby', t.claims.cacheBound())
+        await t.claims.get(0, 'latest', 'standby', 'cached')
         t.advance(4999)
-        await t.claims.get(0, 'latest', 'standby', t.claims.cacheBound())
+        await t.claims.get(0, 'latest', 'standby', 'cached')
         expect(t.requests).toHaveLength(1)
         t.advance(1)
-        await t.claims.get(0, 'latest', 'standby', t.claims.cacheBound())
+        await t.claims.get(0, 'latest', 'standby', 'cached')
         expect(t.requests).toHaveLength(2)
 
         let u = setup({headTtlMs: 0})
-        await u.claims.get(0, 'latest', 'standby', u.claims.cacheBound())
-        await u.claims.get(0, 'latest', 'standby', u.claims.cacheBound())
+        await u.claims.get(0, 'latest', 'standby', 'cached')
+        await u.claims.get(0, 'latest', 'standby', 'cached')
         expect(u.requests).toHaveLength(2)
+    })
+
+    it('caches a slow answer from when it came, not from when it was asked', async () => {
+        // A head slower than headTtlMs would be stale the moment it is recorded otherwise.
+        let t = setup({headTtlMs: 5000})
+        let p = t.claims.request(0, 'latest', 'active')
+        t.advance(20_000)
+        await p
+        expect(t.claims.last(0, 'latest')).toEqual({height: 100, at: 1000, answeredAt: 21_000})
+        t.advance(4000)
+        expect(await t.claims.get(0, 'latest', 'active', 'cached')).toBe(100)
+        expect(t.requests).toHaveLength(1) // reused, not asked again
+    })
+
+    it('refreshes in the background only when nothing cached or in flight', async () => {
+        let t = setup({headTtlMs: 5000})
+        t.heads[0] = new Error('down')
+        t.claims.refresh(0, 'latest')
+        t.claims.refresh(0, 'latest') // in flight: not a second request
+        await wait(0)
+        expect(t.requests).toHaveLength(1)
+        t.claims.refresh(0, 'latest') // the failure is cached
+        expect(t.requests).toHaveLength(1)
+        t.advance(5000)
+        t.heads[0] = 100
+        t.claims.refresh(0, 'latest')
+        await wait(0)
+        expect(t.requests).toHaveLength(2)
+        expect(t.claims.known(0, 'latest')).toBe(100)
+        expect(t.failed).toEqual([]) // asked as `active`: not a liveness signal
     })
 
     it('returns claims coeval with an earlier read when read with the same `since`', async () => {
@@ -138,7 +169,7 @@ describe('Claims', () => {
             t.heads[0] = new Error('down')
             await t.claims.request(0, 'latest', role).catch(() => {})
             expect(t.claims.last(0, 'latest')).toEqual(
-                recordsFailure ? {height: undefined, at: 1001} : {height: 100, at: 1000},
+                recordsFailure ? {height: undefined, at: 1001, answeredAt: 1001} : {height: 100, at: 1000, answeredAt: 1000},
             )
         })
     })
@@ -162,7 +193,7 @@ describe('Claims', () => {
         let p = t.claims.request(0, 'latest', 'active').catch(() => {})
         t.advance(700)
         await p
-        expect(t.claims.last(0, 'latest')).toEqual({height: undefined, at: 1700})
+        expect(t.claims.last(0, 'latest')).toEqual({height: undefined, at: 1700, answeredAt: 1700})
     })
 
     it('reads an active failure as unknown without reporting it', async () => {

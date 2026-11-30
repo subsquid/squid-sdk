@@ -8,7 +8,7 @@ import {
 } from '@subsquid/util-internal-data-source'
 
 import {delay, safeReturn} from './async'
-import type {Claims, HeightKind} from './claims'
+import type {Claims, Freshness, HeightKind} from './claims'
 import {type SourceErrorInfo, classifyError, freshnessFailure} from './diagnostics'
 import type {PaceReport, SourceSlot} from './fallback'
 import {type LagVerdict, judgeLag, needsActiveClaim} from './lag'
@@ -214,11 +214,11 @@ export class FallbackStream<B> {
      * The best height the *other* eligible sources claim — an independent reference that avoids
      * the circular-lag trap (a source that stalls head and data together reads lag ≈ 0 against its
      * own claim). Excludes `unhealthy` sources so a flagged-bad one can't define the tip. Read with
-     * `since` (see {@link Claims}): cached for `headTtlMs` by default to bound the probe rate. The
+     * `freshness` (see {@link Claims}): cached for `headTtlMs` by default to bound the probe rate. The
      * polls are standby polls, see {@link pollStandbys}.
      */
-    private async othersBestClaim(active: number, since = this.host.claims.cacheBound()): Promise<number | undefined> {
-        let heights = await this.pollStandbys(this.host.eligibleOthers(active), since)
+    private async othersBestClaim(active: number, freshness: Freshness = 'cached'): Promise<number | undefined> {
+        let heights = await this.pollStandbys(this.host.eligibleOthers(active), freshness)
         let known = heights.filter((h): h is number => h != null)
         return known.length ? Math.max(...known) : undefined
     }
@@ -239,15 +239,15 @@ export class FallbackStream<B> {
     }
 
     /**
-     * Standby claims for the current stream kind, read with `since` and time-boxed by
+     * Standby claims for the current stream kind, read with `freshness` and time-boxed by
      * `headPollTimeoutMs`. A poll doubles as the liveness probe: a success counts toward the passes
      * that promote a standby to `healthy` (without which it could never be switched up to); a
      * failure counts as a liveness failure. A standby with a known claim (it is reachable) is also
      * given its capability probe, if it still needs one. `null` timeout defers to the underlying
      * client's own request timeout.
      */
-    private async pollStandbys(which: number[], since: number): Promise<(number | undefined)[]> {
-        let heights = await Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', since)))
+    private async pollStandbys(which: number[], freshness: Freshness): Promise<(number | undefined)[]> {
+        let heights = await Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', freshness)))
         which.forEach((i, k) => {
             if (heights[k] != null) this.host.maybeProbeCapability(i, this.kind, this.frontier)
         })
@@ -262,7 +262,7 @@ export class FallbackStream<B> {
      */
     private async probeHigherPreference(active: number): Promise<void> {
         let higher = this.host.eligibleOthers(active).filter((i) => i < active)
-        if (higher.length > 0) await this.pollStandbys(higher, this.host.claims.cacheBound())
+        if (higher.length > 0) await this.pollStandbys(higher, 'cached')
     }
 
     /**
@@ -281,23 +281,6 @@ export class FallbackStream<B> {
         return this.host.selector.switchUpTarget(active, this.host.keptAway(), (i) => {
             let claimed = this.host.claims.last(i, this.kind)?.height
             return claimed == null || claimed + tolerance >= this.frontier
-        })
-    }
-
-    /** The active source's claim being refreshed in the background, see {@link laggingTooFar}. */
-    private activeRefresh: {source: number} | undefined
-
-    /**
-     * Request the active source's claim without waiting for it; at most one such request per source
-     * at a time. The result is recorded in the claims (a failure too), and a later boundary reads it
-     * from there.
-     */
-    private refreshActiveClaim(active: number): void {
-        if (this.activeRefresh?.source === active) return
-        let refresh = {source: active}
-        this.activeRefresh = refresh
-        void this.host.claims.get(active, this.kind, 'active', this.host.policy.clock()).finally(() => {
-            if (this.activeRefresh === refresh) this.activeRefresh = undefined
         })
     }
 
@@ -341,16 +324,16 @@ export class FallbackStream<B> {
                 activeClaim = known
             } else if (!emptyBatch && known == null && last != null && last.height == null) {
                 // It has never answered and its last request failed: an unknown claim decides
-                // nothing, so the boundary does not wait for another failure. Ask in the background;
-                // a later boundary reads the answer, or the recorded failure until it expires.
-                this.refreshActiveClaim(active)
+                // nothing, so the boundary does not wait for another failure. Ask in the background
+                // once the recorded failure has expired; a later boundary reads the answer.
+                this.host.claims.refresh(active, this.kind)
             } else {
                 // The stream has read the source to within `maxLagBlocks` of its last answer, or the
                 // source had nothing to give: its current claim decides, and the boundary waits.
                 let headAsked = this.host.policy.clock()
                 // The active source's own claim, cached like the others'. A failed request is not
                 // held against its health (see `ClaimRole`): its stream is its liveness signal.
-                activeClaim = await this.host.claims.get(active, this.kind, 'active', this.host.claims.cacheBound())
+                activeClaim = await this.host.claims.get(active, this.kind, 'active', 'cached')
                 // Claims expire independently: a freshly polled standby claim compared with an
                 // older cached active claim can show a deficit that is only the age difference.
                 // Before failing the source over on a cached claim, read it with this boundary's

@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@subsquid/squid-sdk",
-      "comment": "fallback: a backfill no longer waits for the active source's head at every batch boundary. The lag trigger reads the source's last answer as a lower bound and asks again only when that leaves the stream no backlog or after an empty batch; a failed answer is reused for `headTtlMs`, a source that has never answered is asked in the background, and a boundary's wait for the head counts as time waited on the source in the pace check",
+      "comment": "fallback: a backfill no longer waits for the active source's head at every batch boundary. The lag trigger reads the source's last answer as a lower bound and asks again only when that leaves the stream no backlog or after an empty batch; claims are cached from when they were answered, so a slow head is not stale on arrival; a failed answer is reused for `headTtlMs`; a source that has never answered is asked in the background, at most one request at a time; and a boundary's wait for the head counts as time waited on the source in the pace check",
       "type": "patch"
     }
   ],

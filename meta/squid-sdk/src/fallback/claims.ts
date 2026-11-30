@@ -7,17 +7,25 @@ import type {ResolvedPolicy} from './policy'
 export type HeightKind = 'latest' | 'finalized'
 
 /**
- * What a source said it can serve (`getHead()` / `getFinalizedHead()`), and when it was asked.
- * `height` is `undefined` when the request failed. For an answer, `at` is when the request
- * *started*, so a claim recorded at or after an instant was answered after it. For a failure, `at`
- * is when the failure came: a failure says nothing about the chain at any instant, so there is
- * nothing to compare, and stamping it with the start would make a request that timed out look
- * older than the cache bound the moment it is recorded.
+ * What a source said it can serve (`getHead()` / `getFinalizedHead()`), and when. `height` is
+ * `undefined` when the request failed. Two stamps, for two questions:
+ * - `at`, when the request *started*: a claim recorded at or after an instant was answered after
+ *   it, which is what comparing claims of the same moment needs (see {@link Claims});
+ * - `answeredAt`, when the answer or the failure came: what the cache goes by. Stamped with the
+ *   start, a head slower than `headTtlMs` would be stale the moment it is recorded.
+ * A failure says nothing about the chain at any instant, so both stamps are its arrival.
  */
 export interface Claim {
     height: number | undefined
     at: number
+    answeredAt: number
 }
+
+/**
+ * How fresh a read has to be: `'cached'` for a claim answered within `headTtlMs`, or an instant,
+ * `since`, for a claim requested at or after it (coeval with another read that used it).
+ */
+export type Freshness = 'cached' | number
 
 /**
  * Who asks, which decides the timeout and what a result means for the source's health:
@@ -58,18 +66,23 @@ const TIMEOUT_LABEL: Record<ClaimRole, string> = {
 /**
  * Every source's claimed heights, and the one way to request them.
  *
- * Reads take a freshness bound, `since`: a recorded claim requested at or after it is used, and
- * anything older is requested again. Two claims read with the same `since` were both answered
- * after that instant, so comparing them compares the chain at the same moment, give or take the
- * requests' own duration. Claims of different ages would differ by what the chain made in between.
- * - cached: `since = cacheBound()`, claims younger than `headTtlMs`;
- * - fresh: `since = now`, a request now;
- * - coeval with an earlier read: the `since` that read used.
+ * Reads take a {@link Freshness}, and anything recorded that is not fresh enough is requested
+ * again:
+ * - `'cached'`: a claim answered within `headTtlMs`;
+ * - `since = now`: a request now;
+ * - coeval with an earlier read: the `since` that read used. Two claims read with the same `since`
+ *   were both answered after that instant, so comparing them compares the chain at the same moment,
+ *   give or take the requests' own duration. Claims of different ages would differ by what the chain
+ *   made in between.
+ * A recorded failure is reused the same way, so a failing source is not asked again before it
+ * expires.
  */
 export class Claims {
     #claims: Record<HeightKind, Claim | undefined>[]
-    /** The last *answered* claim of each source, kept when a later request fails. */
-    #known: Record<HeightKind, Claim | undefined>[]
+    /** The last head each source answered with, kept when a later request fails. */
+    #known: Record<HeightKind, BlockRef | undefined>[]
+    /** Requests in flight, by `source:kind`: a background refresh never adds a second one. */
+    #inFlight = new Map<string, number>()
 
     constructor(
         count: number,
@@ -91,23 +104,31 @@ export class Claims {
      * than a reorganisation, so this is a lower bound on what it can serve now.
      */
     known(i: number, kind: HeightKind): number | undefined {
-        return this.#known[i][kind]?.height
+        return this.#known[i][kind]?.number
     }
 
-    /** The `since` that reads claims cached for `headTtlMs` (`0` caches nothing). */
-    cacheBound(): number {
-        // `now - at < headTtlMs` for the millisecond clock; `+ 1` turns it into `at >= bound`.
-        return this.policy.clock() - this.policy.headTtlMs + 1
+    /** The head behind {@link known}, with its hash. */
+    knownHead(i: number, kind: HeightKind): BlockRef | undefined {
+        return this.#known[i][kind]
+    }
+
+    /** Whether source `i`'s recorded claim (or failure) is as fresh as `freshness` asks. */
+    fresh(i: number, kind: HeightKind, freshness: Freshness): boolean {
+        let claim = this.#claims[i][kind]
+        if (claim == null) return false
+        if (freshness === 'cached') {
+            // `now - answeredAt < headTtlMs` for the millisecond clock (`0` caches nothing).
+            return claim.answeredAt > this.policy.clock() - this.policy.headTtlMs
+        }
+        return claim.at >= freshness
     }
 
     /**
-     * Source `i`'s claimed height, requested unless one was recorded at or after `since`. A
-     * recorded failure is reused the same way, so a failing source is not asked again before
-     * `since` moves past it. `undefined` when unknown (the request failed).
+     * Source `i`'s claimed height, requested unless the recorded one (or a recorded failure) is as
+     * fresh as `freshness` asks. `undefined` when unknown (the request failed).
      */
-    async get(i: number, kind: HeightKind, role: 'standby' | 'active', since: number): Promise<number | undefined> {
-        let claim = this.#claims[i][kind]
-        if (claim != null && claim.at >= since) return claim.height
+    async get(i: number, kind: HeightKind, role: 'standby' | 'active', freshness: Freshness): Promise<number | undefined> {
+        if (this.fresh(i, kind, freshness)) return this.#claims[i][kind]!.height
         try {
             return (await this.request(i, kind, role)).number
         } catch {
@@ -119,16 +140,28 @@ export class Claims {
      * The best height the sources for which `eligible(i)` holds claim, each read with `since`;
      * `undefined` when none is known. Their requests run in parallel.
      */
-    async best(kind: HeightKind, since: number, eligible: (i: number) => boolean): Promise<number | undefined> {
+    async best(kind: HeightKind, freshness: Freshness, eligible: (i: number) => boolean): Promise<number | undefined> {
         let heights = await Promise.all(
-            this.#claims.map((_, i) => (eligible(i) ? this.get(i, kind, 'standby', since) : undefined)),
+            this.#claims.map((_, i) => (eligible(i) ? this.get(i, kind, 'standby', freshness) : undefined)),
         )
         let known = heights.filter((h): h is number => h != null)
         return known.length ? Math.max(...known) : undefined
     }
 
+    /**
+     * Ask source `i` for its claim as `active` in the background, unless its recorded claim (or
+     * failure) is still cached or a request for it is already in flight. The result is recorded;
+     * later reads find it there.
+     */
+    refresh(i: number, kind: HeightKind): void {
+        if (this.fresh(i, kind, 'cached') || this.#inFlight.has(`${i}:${kind}`)) return
+        void this.request(i, kind, 'active').catch(() => {})
+    }
+
     /** Request source `i`'s claim now and record it. Throws when the request fails. */
     async request(i: number, kind: HeightKind, role: ClaimRole): Promise<BlockRef> {
+        let key = `${i}:${kind}`
+        this.#inFlight.set(key, (this.#inFlight.get(key) ?? 0) + 1)
         let at = this.policy.clock()
         let timeoutMs = role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
         try {
@@ -137,14 +170,21 @@ export class Claims {
                 timeoutMs,
                 () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
             )
-            this.#claims[i][kind] = {height: head.number, at}
-            this.#known[i][kind] = {height: head.number, at}
+            this.#claims[i][kind] = {height: head.number, at, answeredAt: this.policy.clock()}
+            this.#known[i][kind] = head
             if (role !== 'active') this.hooks.passed(i)
             return head
         } catch (e) {
-            if (role !== 'delegated') this.#claims[i][kind] = {height: undefined, at: this.policy.clock()}
+            if (role !== 'delegated') {
+                let now = this.policy.clock()
+                this.#claims[i][kind] = {height: undefined, at: now, answeredAt: now}
+            }
             if (role !== 'active') this.hooks.failed(i, e)
             throw e
+        } finally {
+            let n = this.#inFlight.get(key)! - 1
+            if (n > 0) this.#inFlight.set(key, n)
+            else this.#inFlight.delete(key)
         }
     }
 }

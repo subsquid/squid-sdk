@@ -168,14 +168,18 @@ describe("FallbackDataSource — the active source's head request on the batch p
     })
 
     it("counts the boundary's wait for the source's head as time waited on the source", async () => {
-        // The source claims the tip but returns only empty batches, at once; its head takes 20 s.
-        // Every boundary after an empty batch waits for that head, so all the time goes to the
-        // source, and the pace check has to see it: each empty batch restarts the staleness clock.
+        // The source claims the tip but returns only empty batches, each after 1 s; its head takes
+        // 20 s. The boundary after an empty batch waits for that head (once per headTtlMs, as it is
+        // cached from its answer). Those waits are the source's, so the pace window (60 s) fills
+        // with them and the source is failed over long before 60 empty batches.
         let now = 0
         let tip = () => 1000 + Math.floor(now / 1000)
         let s0 = new MockSource(
             async function* () {
-                while (true) yield batch([])
+                while (true) {
+                    now += 1000
+                    yield batch([])
+                }
             },
             {
                 head: async () => {
@@ -198,12 +202,63 @@ describe("FallbackDataSource — the active source's head request on the batch p
             preferPrimary: 'onFailureOnly',
             clock: () => now,
         })
-        let n = 0
+        let batches = 0
         for await (let _ of fb.getStream({from: 900})) {
-            if (fb.activeIndex === 1 || ++n > 200) break
+            if (fb.activeIndex === 1 || ++batches > 200) break
         }
 
         expect(fb.activeIndex).toBe(1)
         expect(fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(batches).toBeLessThan(30) // waits on the head counted; 60 batches without them
+    })
+
+    /** Real time: a source whose batches take 2 ms, every `emptyEvery`-th one empty. */
+    function realtime(o: {headMs: number; headOk: boolean; emptyEvery?: number; headTtlMs: number}) {
+        let headCalls = 0
+        let s0 = new MockSource(
+            async function* (req) {
+                let k = 0
+                for (let n = req.from; ; ) {
+                    await wait(2)
+                    if (o.emptyEvery && ++k % o.emptyEvery === 0) yield batch([])
+                    else yield batch([blk(n++)])
+                }
+            },
+            {
+                head: async () => {
+                    headCalls++
+                    await wait(o.headMs)
+                    if (!o.headOk) throw new Error('head request timed out')
+                    return {number: 100_000, hash: '0x'}
+                },
+            },
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 100_000, hash: '0x'})})
+        let fb = fallback([s0, s1], {maxLagBlocks: 10, headTtlMs: o.headTtlMs, preferPrimary: 'onFailureOnly'})
+        return {fb, headCalls: () => headCalls}
+    }
+
+    async function time(w: ReturnType<typeof realtime>, batches = 60) {
+        let t0 = Date.now()
+        let n = 0
+        for await (let _ of w.fb.getStream({from: 1})) if (++n >= batches) break
+        return Date.now() - t0
+    }
+
+    it('caches a slow head answered after an empty batch from when it came (real time)', async () => {
+        // Every other batch is empty, so the boundary waits for the head; it answers in 300 ms,
+        // longer than headTtlMs. Stamped with its request start, it would be stale on arrival and
+        // asked again at the next empty batch: 30 requests, about 9 s.
+        let w = realtime({headMs: 300, headOk: true, headTtlMs: 100, emptyEvery: 2})
+        let ms = await time(w)
+        expect(w.headCalls()).toBeLessThanOrEqual(5)
+        expect(ms).toBeLessThan(2500)
+    })
+
+    it('does not ask a head that fails at once at batch rate (real time)', async () => {
+        // The background request reuses the recorded failure until headTtlMs passes it.
+        let w = realtime({headMs: 0, headOk: false, headTtlMs: 60_000})
+        await time(w)
+        expect(w.headCalls()).toBeLessThanOrEqual(2)
     })
 })
