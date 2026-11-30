@@ -1,5 +1,5 @@
 import type {BlockRef} from '@subsquid/util-internal-data-source'
-import {describe, expect, it} from 'vitest'
+import {describe, expect, it, vi} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
 import {AllSourcesDownError} from './policy'
@@ -379,5 +379,57 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         for (let i = 0; i < 3; i++) await it.next()
         expect((await fb.getHead()).number).toBeGreaterThanOrEqual(101)
         await it.return?.()
+    })
+
+    it('says so when it starts waiting because no source has ever answered (default allDownTimeoutMs)', async () => {
+        // The batch processor awaits getHead() between batches, so the stream is not read while it
+        // waits: that must not be silent.
+        let answer = false
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n, `0x${n}`)])
+            },
+            {
+                head: async () => {
+                    if (answer) return {number: 5000, hash: '0x5000'}
+                    throw new Error('head request timed out')
+                },
+            },
+        )
+        let fb = fallback([s0], {allDownPollMs: 10, headTtlMs: 20, livenessFailThreshold: 2})
+        let warn = vi.fn()
+        ;(fb as any).logger.warn = warn
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        for (let i = 0; i < 3; i++) await it.next()
+
+        let settled = false
+        let head = fb.getHead().finally(() => (settled = true))
+        await wait(50)
+        expect(settled).toBe(false) // still waiting
+        expect(warn).toHaveBeenCalledTimes(1) // once, when the wait started
+        expect(String(warn.mock.calls[0][1])).toMatch(/no source has answered a head request yet/)
+        expect(fb.health[0].state).not.toBe('unhealthy')
+
+        answer = true
+        expect((await head).number).toBe(5000) // the background request found an answer
+        await it.return?.()
+    })
+
+    it('names the real reason when that wait times out', async () => {
+        let fb = alone({standby: standbyDown})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        await expect(fb.getHead()).rejects.toThrow(/has answered a latest head request, although the stream is delivering/)
+        await it.return?.()
+    })
+
+    it('does not treat the source of a stream that has ended as delivering', async () => {
+        // After the stream ends nothing is read from it: a failing head counts against it again.
+        let fb = alone({})
+        let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await it.next()
+        await it.return?.()
+        await expect(fb.getHead()).rejects.toThrow(AllSourcesDownError)
+        expect(fb.health[0].state).toBe('unhealthy')
     })
 })

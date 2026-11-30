@@ -401,7 +401,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private delivering(i: number): boolean {
         let stream = this.#lastStream
-        if (this.activeIndex !== i || stream == null || !stream.delivered) return false
+        // A stream that has ended reads nothing: its source is not delivering any more.
+        if (!this.#streaming || this.activeIndex !== i || stream == null || !stream.delivered) return false
         let window = this.policy.maxStalenessMs
         return window == null || stream.awaitingSince == null || this.policy.clock() - stream.awaitingSince < window
     }
@@ -456,9 +457,11 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * there. If the stream has already read past it, the stream's frontier: the chain is at least
      * that high. When no source has ever answered, there is nothing honest to return: wait for an
      * answer as when every source is down (`allDownPollMs`, up to `allDownTimeoutMs`), without
-     * condemning the delivering source.
+     * condemning the delivering source. The wait is logged when it starts: the batch processor
+     * awaits this call between batches, so the stream is not read meanwhile.
      */
     private async highestKnownHead(kind: HeightKind, since: number): Promise<BlockRef> {
+        let warned = false
         while (true) {
             let best: BlockRef | undefined
             for (let j = 0; j < this.slots.length; j++) {
@@ -472,7 +475,21 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 }
                 return best
             }
-            if (!(await this.waitAllDown(since))) throw new AllSourcesDownError()
+            if (!warned) {
+                warned = true
+                let name = this.activeIndex != null ? this.slots[this.activeIndex].ranked.name : undefined
+                this.logger.warn(
+                    {source: name, kind},
+                    `fallback: no source has answered a head request yet; waiting for one before the ` +
+                        `processor gets a ${kind} head (the stream on "${name}" is delivering)`,
+                )
+            }
+            if (!(await this.waitAllDown(since))) {
+                throw new AllSourcesDownError(
+                    `no fallback data source has answered a ${kind} head request, ` +
+                        `although the stream is delivering`,
+                )
+            }
             for (let j = 0; j < this.slots.length; j++) this.claims.refresh(j, kind)
         }
     }

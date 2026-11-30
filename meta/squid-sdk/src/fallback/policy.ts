@@ -264,8 +264,8 @@ export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
 }
 
 export class AllSourcesDownError extends Error {
-    constructor() {
-        super('all fallback data sources are unavailable')
+    constructor(message = 'all fallback data sources are unavailable') {
+        super(message)
         this.name = 'AllSourcesDownError'
     }
 }
