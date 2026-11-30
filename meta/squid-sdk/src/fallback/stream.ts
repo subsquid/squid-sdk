@@ -11,7 +11,7 @@ import {delay, safeReturn} from './async'
 import type {Claims, HeightKind} from './claims'
 import {type SourceErrorInfo, classifyError, freshnessFailure} from './diagnostics'
 import type {PaceReport, SourceSlot} from './fallback'
-import {type LagVerdict, judgeLag, nearTip, needsActiveClaim} from './lag'
+import {type LagVerdict, judgeLag, needsActiveClaim} from './lag'
 import {type PaceAssessment, type PaceVerdict, describePace} from './pace'
 import type {ResolvedPolicy} from './policy'
 import {afterTooSlow} from './reclaim'
@@ -62,7 +62,7 @@ export interface StreamHost<B> {
  * One stream of a `FallbackDataSource`: drives the active source, judges each batch boundary
  * (lag, starvation, switch-up), and fails over to the next source from its own served frontier.
  * A new one for every `getStream()` / `getFinalizedStream()`, so a reused fallback never carries
- * one stream's position or arming into the next.
+ * one stream's position or lag episode into the next.
  */
 export class FallbackStream<B> {
     /** Which claimed heights this stream is measured against: finalized ones on a finalized stream. */
@@ -74,8 +74,6 @@ export class FallbackStream<B> {
     frontier: number
     /** The hash of the frontier block, the resume point's parent. */
     frontierHash: string | undefined
-    /** The lag trigger is armed once the frontier first gets within `maxLagBlocks` of the tip. */
-    lagArmed = false
     /** On a finalized stream: when the source lag was first seen above `maxLagBlocks`. */
     lagExceededSince?: number
     /**
@@ -188,7 +186,7 @@ export class FallbackStream<B> {
         waitedMs: number,
         consumerMs: number,
     ): Promise<{kind: 'fail'; cause: SourceErrorInfo} | {kind: 'switch_up'; to: number} | undefined> {
-        if (await this.laggingTooFar(active, batch.blocks.length === 0)) {
+        if (await this.laggingTooFar(active)) {
             let detail = `fell behind the chain head by more than ${this.host.policy.maxLagBlocks} blocks`
             return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
         }
@@ -284,11 +282,11 @@ export class FallbackStream<B> {
     }
 
     /**
-     * Boundary-evaluated lag trigger: fetches what `judgeLag` needs (see `lag.ts`), arms the
-     * trigger, sets the lag gauges and the stream's delivery lag, and applies the finalized grace
-     * period. The active source's claim is requested only when the verdict needs it.
+     * Boundary-evaluated lag trigger: fetches what `judgeLag` needs (see `lag.ts`), sets the lag
+     * gauges and the stream's delivery lag, and applies the finalized grace period. The active
+     * source's claim is requested only when the verdict needs it.
      */
-    private async laggingTooFar(active: number, emptyBatch: boolean): Promise<boolean> {
+    private async laggingTooFar(active: number): Promise<boolean> {
         this.deliveryLag = undefined
         if (this.host.policy.maxLagBlocks == null) return false
         let maxLag = this.host.policy.maxLagBlocks
@@ -296,14 +294,6 @@ export class FallbackStream<B> {
 
         let askedAt = this.host.policy.clock()
         let others = await this.othersBestClaim(active)
-        if (others != null && !this.lagArmed && nearTip(others, frontier, maxLag)) {
-            // About to arm. A cached claim is an older, lower one, and would make a stream that never
-            // got this close look as if it had, so arm only against claims requested at this
-            // boundary. With several standbys their caches rarely expire together: read them all
-            // with this boundary's bound (those already requested at it are reused).
-            others = await this.othersBestClaim(active, askedAt)
-            if (others != null && nearTip(others, frontier, maxLag)) this.lagArmed = true // latched
-        }
         // Claimed vs served: a lower bound on the chain height — the frontier was served, so the
         // chain is at least that high whatever the other sources claim.
         this.host.gauges.chainHead = others != null ? Math.max(others, frontier) : frontier
@@ -311,7 +301,7 @@ export class FallbackStream<B> {
         this.deliveryLag = others == null ? undefined : others - frontier
         this.host.gauges.lag = this.deliveryLag == null ? 0 : Math.max(0, this.deliveryLag)
 
-        let input = {others, frontier, armed: this.lagArmed, emptyBatch, maxLag}
+        let input = {others, frontier, maxLag}
         let activeClaim: number | undefined
         if (needsActiveClaim(input)) {
             // The active source's own claim, cached like the others'. A failed request is not held
@@ -320,9 +310,8 @@ export class FallbackStream<B> {
             // Claims expire independently: a freshly polled standby claim compared with an older
             // cached active claim can show a deficit that is only the age difference. Before acting
             // on a deficit, read the claim with this boundary's bound (one requested at it is
-            // reused). That also covers the idle check, where a claim from a few seconds ago can
-            // predate the blocks just delivered: a cached claim at or below the frontier always
-            // shows a deficit here.
+            // reused). A cached claim is a lower one, and could also make a source that has more
+            // blocks for the stream look run dry.
             if (activeClaim != null && others! - activeClaim > maxLag) {
                 activeClaim = await this.host.claims.get(active, this.kind, 'active', askedAt)
             }

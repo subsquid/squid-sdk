@@ -619,12 +619,10 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         expect(t.now()).toBeLessThan(200_000)
     })
 
-    it('does not arm the lag trigger when only a cached claim makes the stream look near the tip', async () => {
-        // Never within maxLagBlocks of the tip: chain and source both move 5 blocks/s, 20 apart from
-        // the start, and the source reports its own head truthfully. Against a claim cached for 5 s
-        // the lag reads 10 and less before every new poll; that must not arm the lag trigger, which
-        // would then fail this source over for claiming less than the other one. (The pace check is
-        // off here: on its own it would fail a source that keeps a steady distance.)
+    it('fails over a source that keeps a steady distance behind the tip once the stream has read it', async () => {
+        // Chain and source both move 5 blocks/s, 20 apart from the start, and the source reports
+        // its own head truthfully: it lags the chain by more than maxLagBlocks, and the stream has
+        // read everything it claims. (The pace check is off here, so this is the lag trigger.)
         let n = 99
         let t = setup(
             async function* (_req, env) {
@@ -637,10 +635,11 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             {headTtlMs: 5000, paceWindowMs: null},
             {tip: 119, primaryHead: async () => ({number: n, hash: '0x'})},
         )
-        expect(await drive(t, t.fb.getStream({from: 100, to: 2099}))).toBe(2099)
+        await drive(t, t.fb.getStream({from: 100, to: 2099}))
 
-        expect(t.fb.activeIndex).toBe(0)
-        expect(t.s1.calls).toHaveLength(0)
+        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.health[0].cause?.reason).toBe('lag')
+        expect(t.now()).toBeLessThan(10_000)
     })
 
     it('arms at the tip with three sources whose claims are never polled at the same time', async () => {

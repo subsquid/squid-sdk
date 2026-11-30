@@ -26,25 +26,25 @@ export interface FallbackPolicy {
      * finalized stream). Claims are compared with claims: a stream that is behind only because its
      * consumer is slower than a healthy source never fails over.
      *
-     * The check runs only when the stream's *served* frontier (the last block it delivered) is
-     * itself more than this many blocks below the others' best claim, so no extra request is made
-     * at the tip. It arms once the frontier first gets within this distance of the tip, so a long
-     * historical backfill never fires it. Before that, a source that is idle at its own claim (an
-     * empty batch, and a claim no higher than the frontier), such as a Portal dataset without
-     * real-time data, is checked too. When the active source's claim is unknown (its head request
-     * failed), no lag failover happens at that boundary; the staleness trigger still applies.
+     * It applies only when the stream's *served* frontier (the last block it delivered) is itself
+     * more than this many blocks below the others' best claim, so no extra request is made at the
+     * tip, and only once the stream has read the active source to within this many blocks of its
+     * own claim. A source that still has more than that to give keeps the stream: a historical
+     * backfill reads it, a slow consumer works through it. A Portal dataset without real-time data,
+     * or one that lags the chain head, is left as soon as the stream reaches its head. While the
+     * stream is behind, the active source's claim is requested once per `headTtlMs`. When it is
+     * unknown (its head request failed), no lag failover happens at that boundary; the staleness
+     * trigger still applies.
      *
      * A claim is unverified, so this alone would keep a source that claims the tip but does not
-     * deliver it. That case is covered by `maxStalenessMs`.
+     * deliver it. That case is covered by `paceWindowMs`.
      *
      * The same distance is the tolerance for eager switch-up: a candidate whose claim is more
      * than this below the served frontier is not reclaimed. `10` by default; `null` disables the
-     * lag trigger, including the idle-head failover, and makes the switch-up tolerance 0.
+     * lag trigger and makes the switch-up tolerance 0.
      *
-     * Known limits: the idle check needs an empty batch, so when the active source's head sits
-     * inside a gap between the configured query ranges (no batch is yielded while the gap drains),
-     * only the staleness trigger moves the stream, after `maxStalenessMs`. It also needs a reference
-     * claim, so a standby whose head polls keep exceeding `headPollTimeoutMs` cannot supply one.
+     * Known limit: it needs a reference claim, so a standby whose head polls keep exceeding
+     * `headPollTimeoutMs` cannot supply one.
      */
     maxLagBlocks?: number | null
     /**
