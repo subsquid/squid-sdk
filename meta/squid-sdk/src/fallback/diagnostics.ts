@@ -120,6 +120,42 @@ export function classifyError(check: FailedCheck, err: unknown): SourceErrorInfo
     return {check, reason, code, endpoint, detail: redactText(detail)}
 }
 
+/** HTTP statuses that say the endpoint is overloaded or briefly unreachable, not that the request is wrong. */
+const TRANSIENT_HTTP_STATUS = new Set([408, 429, 502, 503, 504, 520, 521, 522, 523, 524, 529])
+
+/** Node socket errors that mean the connection, not the request, failed. */
+const TRANSIENT_SOCKET_CODES = new Set([
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ERR_STREAM_PREMATURE_CLOSE',
+])
+
+/**
+ * Whether `err` says the endpoint was struggling (rate limited, overloaded, a gateway failing, a
+ * dropped or timed-out connection) rather than unable to serve the request. Such an error is worth
+ * retrying, and it is evidence about the source's liveness, not its capability. Recognised by
+ * name and shape, like {@link classifyError}, so this module stays free of client dependencies;
+ * the list follows the RPC client's own retryable errors.
+ */
+export function isTransientError(err: unknown): boolean {
+    let e = err as any
+    if (e == null) return false
+    if (e.name === 'HttpError' && typeof e.response?.status === 'number') {
+        return TRANSIENT_HTTP_STATUS.has(e.response.status)
+    }
+    if (e.name === 'HttpTimeoutError' || e.name === 'RpcConnectionError') return true
+    // node-fetch: a request that failed below HTTP ("request to … failed, reason: socket hang up").
+    if (e.name === 'FetchError' && e.type === 'system') return true
+    if (typeof e.code === 'string' && TRANSIENT_SOCKET_CODES.has(e.code)) return true
+    // JSON-RPC errors some providers use for the same conditions.
+    if (e.name === 'RpcError' && typeof e.message === 'string') {
+        return /rate limit|execution timeout|request.*timed out/i.test(e.message)
+    }
+    return false
+}
+
 /** Build a {@link SourceErrorInfo} for an internal freshness trip that has no thrown error. */
 export function freshnessFailure(
     check: FailedCheck,

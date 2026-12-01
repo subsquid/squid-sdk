@@ -85,6 +85,20 @@ Each source is a tagged config object. `portal` takes the same options as `DataS
 (`{url, network, …}`). `name` is optional — sources default to `${type}-${index}` in metrics/logs. The
 shared query is applied to **every** source, so they all fetch identical data.
 
+**One stream at a time, ended explicitly.** A `FallbackDataSource` reads one stream at a time: the
+active source, the metrics and the heads it reports all describe that stream. Before reading another
+stream from the same instance, end the previous one with `return()` on its iterator, or `break` out of
+its `for await` loop (which calls `return()`). The batch processor does this for you. Reading a new
+stream while the previous one has not been ended throws, and an iterator dropped without `return()` is
+never ended. `return()` ends the stream at once, even while a `next()` is waiting on a stalled source.
+To read two streams at the same time, build one fallback source per stream.
+
+```ts
+const it = source.getStream({from: 10_000_000})[Symbol.asyncIterator]()
+await it.next()
+await it.return!() // required before the next getStream() / getFinalizedStream() on `source`
+```
+
 An `rpc` source uses its `network` preset (or explicit `rpc`/`method` overrides) to enable block
 validation and pick the right trace/state-diff method. Without either — an unknown/omitted `network`
 and no overrides — validation is off and dataset parity with the Portal is **not guaranteed**; the
@@ -106,6 +120,23 @@ of stalling the processor:
   any source has answered with), and it keeps the stream. Keep it above
   `requestTimeout × (retryAttempts + 1)` so the client's own error fires first. It is separate from
   `headPollTimeoutMs` (default `500`), which only bounds head polls of the standby sources.
+
+**Switching back up.** With `preferPrimary: 'eager'` (the default) the stream moves back to a
+more-preferred source once it has recovered, at a batch boundary. A candidate must be `healthy` and its
+last answered head must be within `maxLagBlocks` of the last delivered block, and it must stay so for
+`switchUpProbationMs` (default `180_000`; `0` switches at once). A source that only just caught up,
+such as a dataset that advances in steps or an endpoint that recovers and fails again, is watched
+first, so one that falls back soon after costs no switch. A new stream (the processor opens one after
+every chain reorganisation) also stays on the source the last stream drove while the more-preferred one
+is on probation. Failover is never delayed.
+
+**Capability probe.** A standby with a capability probe (`setCapabilityProbe`, on by default) is
+`healthy` only once a one-block query at the stream's position succeeds on it. A probe that is rate
+limited, meets an overloaded endpoint or loses its connection is retried after 1 s and 5 s (the probe's
+`retrySchedule`). If it still fails that way, it counts as a liveness failure: the source stays
+eligible until `livenessFailThreshold` such failures in a row, and is probed again after `cooldownMs`.
+Only a probe that gets an answer saying the source cannot serve the query (a JSON-RPC error, a missing
+method) marks it `unhealthy` at once.
 
 Semantic debug call-frame validation is controlled by `rpc.callFrameValidation`: `off` skips the
 heuristic, `observe` logs violations while accepting the block, and `reject` retries/rejects a
