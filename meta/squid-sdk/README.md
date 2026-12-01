@@ -188,7 +188,8 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
 - `sqd_fallback_lag_blocks` — delivery lag: the best height another source claims, minus the last
   block the stream served (so it includes a slow consumer).
 - `sqd_fallback_source_lag_blocks` — source lag: the best height another source claims, minus the
-  height the active source claims. The lag failover acts on this one.
+  height the active source claims or, if higher, the last block it delivered. It is for observation
+  only: the lag failover compares the claims themselves (see `maxLagBlocks`).
 - `sqd_fallback_source_served_height{source}` — the highest block each source delivered on the
   current stream (verified by the data), and `sqd_fallback_source_claimed_height{source}` — the
   height each source last claimed it can serve, for the current stream kind (its latest head on an

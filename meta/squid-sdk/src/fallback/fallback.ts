@@ -25,7 +25,10 @@ export interface FallbackMetrics {
     switchCount: number
     /** Delivery lag: the best height another source claims, minus the stream's served frontier. */
     lag: number
-    /** Source lag: the best height another source claims, minus the height the active source claims. */
+    /**
+     * Source lag: the best height another source claims, minus the height the active source claims
+     * or, if higher, the last block it delivered on this stream.
+     */
     sourceLag: number
     staleness: number
     chainStalled: boolean
@@ -547,13 +550,20 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * Source lag from the known claims, for metrics: the best claim among the other eligible
      * sources minus the active source's claim (claimed vs claimed). Derived from the cached claims
      * only, never requests one; `0` when either side is unknown.
+     *
+     * The active claim is bounded below by what the source served on this stream: at the tip the
+     * fallback does not refresh the active source's claim, so the cached one falls behind the
+     * blocks the source goes on to deliver, and a source that delivered a block can serve at least
+     * that block. Without the bound, a healthy source at the tip reads as many blocks behind.
      */
     get sourceLag(): number {
         let active = this.activeIndex
         if (active == null) return 0
         let kind = this.#lastStream?.kind ?? 'latest'
-        let mine = this.claims.last(active, kind)?.height
-        if (mine == null) return 0
+        let claimed = this.claims.last(active, kind)?.height
+        if (claimed == null) return 0
+        let served = this.slots[active].served
+        let mine = served != null && served > claimed ? served : claimed
         let others: number | undefined
         for (let i of eligibleOthers(this.slots, active)) {
             let h = this.claims.last(i, kind)?.height
