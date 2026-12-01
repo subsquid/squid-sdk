@@ -203,7 +203,19 @@ describe('replica FallbackArchive', () => {
         let {read, settle} = await setup({upstream: replicaFs(SESSIONS), raw, gateway})
         await read(30, 80)
         await settle()
-        await expect(read(41, 80)).rejects.toThrow('s1/d1/40.lz4 already exists')
+        await expect(read(41, 80)).rejects.toThrow('s1/d1/40.lz4 already exists in the raw bucket with different content')
+    })
+
+    it('accepts its own earlier file when a rescue is retried', async () => {
+        let gateway = await fakeGateway()
+        let raw = new MemFs()
+        // what an earlier, interrupted attempt stored: the first unit of 41..70
+        raw.files.set('s1/d1/40.lz4', replicaFile(41, 52))
+        let {read, settle, rawFs, counter} = await setup({upstream: replicaFs(SESSIONS), raw, gateway, unitSize: 12, mode: 'persist'})
+        await expect(read(30, 80)).rejects.toThrow('71 == 41')
+        await settle()
+        expect([...rawFs.files.keys()]).toEqual(['s1/d1/40.lz4', 's1/d1/52.lz4', 's1/d1/64.lz4'])
+        expect(await counter('sqd_hl_fallback_jobs_total')).toEqual({'gap/started': 1, 'gap/succeeded': 1})
     })
 
     it('rescues past the last file after the delay, in whole files, until upstream moves', async () => {

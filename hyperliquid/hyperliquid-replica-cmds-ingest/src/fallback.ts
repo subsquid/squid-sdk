@@ -210,10 +210,16 @@ export class ReplicaRescue {
     private async store(unit: Unit, before: RawChunk) {
         let {store, raw, log} = this.options
         let path = `${before.top}/${before.subfolder}/${unit.first - 1}.lz4`
-        if (await store.exists(path)) {
-            throw new RecoveryValidationError(`${path} already exists in the raw bucket`)
-        }
         let content = await unit.finish()
+        if (await store.exists(path)) {
+            // a retry of a rescue that stored this file before builds the same bytes
+            let existing = Buffer.from(await store.read(path))
+            if (existing.equals(content)) {
+                log.info({path}, 'fallback: rescued file already stored')
+                return
+            }
+            throw new RecoveryValidationError(`${path} already exists in the raw bucket with different content`)
+        }
         log.info({path, first: unit.first, last: unit.first + unit.count - 1}, 'fallback: storing rescued blocks')
         await store.put(path, content)
         raw.invalidate()
