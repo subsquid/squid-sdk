@@ -1,4 +1,7 @@
 import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
+import {readFileSync} from 'node:fs'
+import {dirname, join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {describe, expect, it} from 'vitest'
 
 import {safeReturn} from './async'
@@ -254,6 +257,28 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         await again.return!()
     })
 
+    it("ends an ended stream's all-down wait at once, not after allDownPollMs", async () => {
+        let s0 = new MockSource(async function* (): AsyncGenerator<BlockBatch<TestBlock>> {
+            throw new Error('s0 down')
+        })
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null, cooldownMs: 600_000, allDownPollMs: 60_000})
+        let waits: Promise<boolean>[] = []
+        let original = (fb as any).waitAllDown.bind(fb)
+        ;(fb as any).waitAllDown = (...args: unknown[]) => {
+            let w = original(...args)
+            waits.push(w)
+            return w
+        }
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        let pending = it.next()
+        await wait(20)
+        expect(waits).toHaveLength(1) // waiting out a 60 s all-down poll
+        await it.return!()
+        await pending
+        let ended = await Promise.race([waits[0].then(() => 'ended'), wait(500).then(() => 'still waiting')])
+        expect(ended).toBe('ended')
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup
@@ -292,5 +317,22 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         }
         expect(seen.length).toBeGreaterThanOrEqual(6)
         expect(leaf.calls.length).toBeGreaterThanOrEqual(2) // the inner fallback reached its source again
+    })
+})
+
+describe('FallbackStream — every wait goes through alive()', () => {
+    // A released stream must not run past any of its waits (see `FallbackStream.alive`). That holds
+    // only if every `await` in stream.ts is `await this.alive(...)`: this keeps it so.
+    it('has no other await in stream.ts', () => {
+        let source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'stream.ts'), 'utf8')
+        let code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '') // comments out
+        let others = [...code.matchAll(/\bawait\b(?!\s+this\.alive\()/g)].map((m) => {
+            let line = code.slice(0, m.index).split('\n').length
+            return code.split('\n')[line - 1].trim()
+        })
+        expect(others).toEqual([
+            'let r = await this.#releaseSignal.race(promise)', // alive() itself
+            'for await (let active of host.selectActive(sweep, this)) {', // stops once released, see selectActive
+        ])
     })
 })

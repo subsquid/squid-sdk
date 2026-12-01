@@ -75,7 +75,14 @@ export class EndSignal<T> {
 
     /** `promise`, or the signal's value if it ends first. */
     race<R>(promise: Promise<R>): Promise<R | T> {
-        if (this.#ended != null) return Promise.resolve(this.#ended.value)
+        if (this.#ended != null) {
+            // Nobody waits on `promise` any more: its failure must not surface as unhandled.
+            promise.then(
+                () => {},
+                () => {},
+            )
+            return Promise.resolve(this.#ended.value)
+        }
         return new Promise<R | T>((resolve, reject) => {
             let listener = (value: T) => resolve(value)
             this.#listeners.add(listener)

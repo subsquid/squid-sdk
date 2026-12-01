@@ -73,3 +73,21 @@ describe('EndSignal', () => {
         expect(signal.waiting).toBe(0)
     })
 })
+
+describe('EndSignal, once ended', () => {
+    it('leaves no rejection of a later read unhandled', async () => {
+        let unhandled: unknown[] = []
+        let onUnhandled = (e: unknown) => unhandled.push(e)
+        process.on('unhandledRejection', onUnhandled)
+        try {
+            let signal = new EndSignal<'ended'>()
+            signal.end('ended')
+            let late = new Promise<number>((_, reject) => setTimeout(() => reject(new Error('late')), 5))
+            expect(await signal.race(late)).toBe('ended')
+            await new Promise((r) => setTimeout(r, 20))
+            expect(unhandled).toEqual([])
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+        }
+    })
+})
