@@ -445,7 +445,7 @@ export class RpcClient {
         }, err => {
             if (this.closed) return req.reject(err)
             if (this.isConnectionError(err)) {
-                if (req.retryAttempts > 0 && (this.retryTimeouts || !this.isTimeoutError(err))) {
+                if (req.retryAttempts > 0 && !this.isUnretriedTimeout(err)) {
                     req.retryAttempts -= 1
                     this.countRetriedError(err)
                     this.enqueue(req)
@@ -601,6 +601,15 @@ export class RpcClient {
     isTimeoutError(err: Error): boolean {
         if (err instanceof RpcConnectionError && /timed out/i.test(err.message)) return true
         return baseRetryKind(err) == 'timeout'
+    }
+
+    /**
+     * Whether `err` is a timeout this client does not retry (`retryTimeouts: false`). A layer that
+     * retries on top of the client (by splitting a failed batch, say) should leave it alone too, or
+     * it would spend the request timeout again on each attempt.
+     */
+    isUnretriedTimeout(err: Error): boolean {
+        return !this.retryTimeouts && this.isTimeoutError(err)
     }
 
     /**
