@@ -101,7 +101,8 @@ of stalling the processor:
   connection does not cost a failover. A timeout is not retried: it already cost `requestTimeout`
   (408, 504 and 524 count as timeouts too). Keep `retryAttempts` small: a large value turns a failing
   endpoint into a long wait inside the client. Standalone RPC sources accept the same options but
-  default to no timeout and no retries.
+  default to no timeout and no retries. `SolanaFallbackDataSourceBuilder` gives its `rpc` sources the
+  same request timeout and retry defaults.
 - **Active head:** the policy's `activeHeadTimeoutMs` (default `60_000`; `null` disables) bounds the
   active source's `getHead()`/`getFinalizedHead()`, which the processor awaits before every batch. It
   also covers `portal` and `custom` sources. A timeout counts as a liveness failure, so the source fails

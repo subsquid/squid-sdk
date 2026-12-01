@@ -16,6 +16,13 @@ export interface SolanaRpcOptions {
     capacity?: number
     /** Requests per second cap. */
     rateLimit?: number
+    /**
+     * Per-request timeout (ms) for the JSON-RPC client. A request that exceeds it errors instead of
+     * waiting forever, which also frees the client's `capacity` slot it occupies. `0` disables the
+     * timeout. Defaults to no timeout for a standalone source, and to `30_000` for an `rpc` source
+     * built by the fallback builder (where a hung request must surface as an error to fail over).
+     */
+    requestTimeout?: number
     /** Blocks per ingestion stride. */
     strideSize?: number
     /** Concurrent strides. */
@@ -28,8 +35,8 @@ export interface SolanaRpcOptions {
      */
     retryAttempts?: number
     /**
-     * Whether a request that timed out (reported by the node or a gateway in front of it) is retried
-     * too. Defaults to `true` for a standalone source and to `false` for an `rpc` source built by the
+     * Whether a request that timed out (on the client, or reported by the node or a gateway in front
+     * of it) is retried too. Defaults to `true` for a standalone source and to `false` for an `rpc` source built by the
      * fallback builder, so a slow endpoint is failed over rather than waited on again.
      */
     retryTimeouts?: boolean
@@ -51,6 +58,7 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
         url: config.url,
         capacity: config.capacity,
         rateLimit: config.rateLimit,
+        requestTimeout: config.requestTimeout,
         retryAttempts: retryAttemptsFor(RpcClient, config.retryAttempts, config.retryTimeouts),
         retryTimeouts: config.retryTimeouts,
         // Solana RPC responses routinely carry u64 values (lamports, slots) that overflow
