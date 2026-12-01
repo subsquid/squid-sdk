@@ -49,6 +49,14 @@ export interface RpcClientOptions {
      */
     retrySchedule?: number[]
     /**
+     * Whether a request that timed out is retried like the other connection errors (`true`, the
+     * default). With `false` it is rejected at once, whatever `retryAttempts` says: a timeout has
+     * already cost the whole request timeout, and each retry could cost as much again. That suits a
+     * caller with somewhere else to go, such as a fallback that fails over to the next source.
+     * See {@link RpcClient.isTimeoutError} for what counts as one.
+     */
+    retryTimeouts?: boolean
+    /**
      * Maximum number of requests in a single batch call
      */
     maxBatchCallSize?: number
@@ -137,6 +145,7 @@ export class RpcClient {
     private requestTimeout: number
     private retrySchedule: number[]
     private retryAttempts: number
+    private retryTimeouts: boolean
     private capacity: number
     private maxCapacity: number
     private log?: Logger
@@ -162,6 +171,7 @@ export class RpcClient {
         this.capacity = this.maxCapacity = options.capacity || 10
         this.requestTimeout = options.requestTimeout ?? 0
         this.retryAttempts = options.retryAttempts ?? 0
+        this.retryTimeouts = options.retryTimeouts ?? true
         this.retrySchedule = options.retrySchedule ?? [10, 100, 500, 2000, 10000, 20000]
 
         this.log = options.log === null
@@ -435,7 +445,7 @@ export class RpcClient {
         }, err => {
             if (this.closed) return req.reject(err)
             if (this.isConnectionError(err)) {
-                if (req.retryAttempts > 0) {
+                if (req.retryAttempts > 0 && (this.retryTimeouts || !this.isTimeoutError(err))) {
                     req.retryAttempts -= 1
                     this.countRetriedError(err)
                     this.enqueue(req)
@@ -582,6 +592,16 @@ export class RpcClient {
     /**
      * Coarse class of an error {@link isConnectionError} accepted, for metrics.
      */
+    /**
+     * Whether a connection-class error is a timeout: the request timed out on the client (HTTP or
+     * WebSocket), or the node or a gateway in front of it reported one (HTTP 408, 504, 524, or a
+     * JSON-RPC "execution timeout" / "request timed out"). Not retried with `retryTimeouts: false`.
+     */
+    isTimeoutError(err: Error): boolean {
+        if (err instanceof RpcConnectionError && /timed out/i.test(err.message)) return true
+        return this.getRetryKind(err) == 'timeout'
+    }
+
     getRetryKind(err: Error): string {
         if (err instanceof HttpError) {
             switch(err.response.status) {

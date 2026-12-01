@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/rpc-client",
+      "comment": "add a `retryTimeouts` option (default `true`): with `false`, a request that timed out (on the client, or reported by the node or a gateway: HTTP 408, 504, 524, a JSON-RPC execution or request timeout) is rejected at once instead of retried; new `isTimeoutError()` says what counts as one",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/rpc-client"
+}

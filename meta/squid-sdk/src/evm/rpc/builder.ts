@@ -5,6 +5,7 @@ import {RangeRequestList} from '@subsquid/util-internal-range'
 import assert from 'assert'
 
 import {redactUrl} from '../../redact'
+import {retryAttemptsFor} from '../../rpc-retries'
 import {EvmQueryBuilder} from '../query-builder'
 import {EvmNetwork, getNetworkPreset, NetworkOverrides, resolveNetworkSettings} from './networks'
 import {EvmRpcStreamDataSource, RpcMethodOptions} from './source/data-source'
@@ -35,12 +36,20 @@ export interface EvmRpcOptions {
      */
     requestTimeout?: number
     /**
-     * How many times the client retries a request that failed with a connection-class error
-     * (including a timeout) before rejecting it. Defaults to `0`. In a fallback, keep it small:
-     * failing over to the next source *is* the retry, and a large value turns a hung endpoint back
-     * into a silent stall inside the client.
+     * How many times the client retries a request that failed with a connection-class error (a
+     * dropped connection, a rate limit, a failing gateway, a timeout) before rejecting it. Defaults
+     * to `0` for a standalone source, and to `2` for an `rpc` source built by the fallback builder,
+     * which does not retry timeouts (see {@link retryTimeouts}). In a fallback, keep it small: a
+     * large value turns a failing endpoint into a long wait inside the client before failover.
      */
     retryAttempts?: number
+    /**
+     * Whether a request that timed out (on the client, or reported by the node or a gateway) is
+     * retried too. Defaults to `true` for a standalone source and to `false` for an `rpc` source
+     * built by the fallback builder: each attempt that times out costs the whole `requestTimeout`,
+     * so retrying it would delay the failover by as much again.
+     */
+    retryTimeouts?: boolean
     strideSize?: number
     strideConcurrency?: number
 }
@@ -64,7 +73,8 @@ export function evmRpcStream<F extends FieldSelection>(config: EvmRpcStreamConfi
         capacity: config.capacity,
         rateLimit: config.rateLimit,
         requestTimeout: config.requestTimeout,
-        retryAttempts: config.retryAttempts,
+        retryAttempts: retryAttemptsFor(EvmRpcClient, config.retryAttempts, config.retryTimeouts),
+        retryTimeouts: config.retryTimeouts,
     })
     const rpc = new Rpc({client, ...settings.rpc})
 
