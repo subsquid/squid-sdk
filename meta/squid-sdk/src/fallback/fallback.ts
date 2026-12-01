@@ -217,7 +217,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             gauges: this.#gauges,
             logger: this.logger,
             getBlockRef: this.getBlockRef,
-            selectActive: (sweep) => this.selectActive(sweep),
+            selectActive: (sweep, released) => this.selectActive(sweep, released),
             activate: (i) => this.activate(i),
             condemn: (i, cause, sweep) => this.condemn(i, cause, sweep),
             maybeProbeCapability: (i, kind, frontier) => this.#maybeProbeCapability(i, kind, frontier),
@@ -346,15 +346,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    private async *selectActive(sweep: Sweep): AsyncGenerator<number> {
+    private async *selectActive(sweep: Sweep, released?: () => boolean): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
+            // A stream that has ended stops here: clearing the active source, or waiting out the
+            // all-down poll, is the next stream's business now.
+            if (released?.()) return
             let active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
                 active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             }
             if (active == null) {
+                if (released?.()) return
                 this.clearActive()
                 if (await this.waitAllDown(allDownSince ?? (allDownSince = this.policy.clock()))) continue
                 throw new AllSourcesDownError()
@@ -397,66 +401,73 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     #open(req: StreamRequest, kind: HeightKind): BlockStream<B> {
         let self = this
-        return {
+        let stream: FallbackStream<B> | undefined
+        let inner: AsyncIterator<BlockBatch<B>> | undefined
+        let ended = false
+        // Resolves when the stream ends, so a next() still waiting on a stalled source returns at
+        // once when its consumer calls return().
+        let onEnd!: () => void
+        let endedSignal = new Promise<IteratorResult<BlockBatch<B>>>((resolve) => {
+            onEnd = () => resolve({done: true, value: undefined})
+        })
+        let end = () => {
+            ended = true
+            if (stream != null && self.#current === stream) self.#current = undefined
+            stream?.release()
+            onEnd()
+            // Not awaited: it queues behind a pending next() on a stalled source.
+            if (inner != null) safeReturn(inner)
+        }
+        // Shaped like the async generator it replaces: its own iterator, with `next`, `return` and
+        // `throw`, so code that drives it by hand keeps working.
+        let iterator: AsyncIterableIterator<BlockBatch<B>> = {
             [Symbol.asyncIterator]() {
-                let stream: FallbackStream<B> | undefined
-                let inner: AsyncIterator<BlockBatch<B>> | undefined
-                let ended = false
-                // Resolves when the stream ends, so a next() still waiting on a stalled source
-                // returns at once when its consumer calls return().
-                let onEnd!: () => void
-                let endedSignal = new Promise<IteratorResult<BlockBatch<B>>>((resolve) => {
-                    onEnd = () => resolve({done: true, value: undefined})
-                })
-                let end = () => {
-                    ended = true
-                    if (stream != null && self.#current === stream) self.#current = undefined
-                    stream?.release()
-                    onEnd()
+                return iterator
+            },
+            async next(): Promise<IteratorResult<BlockBatch<B>>> {
+                if (ended) return {done: true, value: undefined}
+                if (inner == null) {
+                    if (self.#current != null) {
+                        ended = true
+                        throw new Error(
+                            'FallbackDataSource reads one stream at a time, and the previous stream ' +
+                                'has not been ended: break out of its for-await loop, or call return() ' +
+                                'on its iterator, before reading another (see FallbackDataSource.getStream)',
+                        )
+                    }
+                    // Fresh per-stream state: a reused instance starting a later (far-behind-head)
+                    // backfill must not inherit "reached the tip" from a previous run and
+                    // false-fire on lag.
+                    stream = new FallbackStream(self.#host, req, kind)
+                    self.#current = stream
+                    self.#lastStream = stream
+                    // Served heights are per stream: a new stream has not been served anything yet.
+                    for (let slot of self.slots) slot.served = undefined
+                    inner = stream.run()[Symbol.asyncIterator]()
                 }
-                return {
-                    async next(): Promise<IteratorResult<BlockBatch<B>>> {
-                        if (ended) return {done: true, value: undefined}
-                        if (inner == null) {
-                            if (self.#current != null) {
-                                ended = true
-                                throw new Error(
-                                    'FallbackDataSource reads one stream at a time, and the previous stream ' +
-                                        'has not been ended: break out of its for-await loop, or call return() ' +
-                                        'on its iterator, before reading another (see FallbackDataSource.getStream)',
-                                )
-                            }
-                            // Fresh per-stream state: a reused instance starting a later
-                            // (far-behind-head) backfill must not inherit "reached the tip" from a
-                            // previous run and false-fire on lag.
-                            stream = new FallbackStream(self.#host, req, kind)
-                            self.#current = stream
-                            self.#lastStream = stream
-                            // Served heights are per stream: a new stream has not been served anything yet.
-                            for (let slot of self.slots) slot.served = undefined
-                            inner = stream.run()[Symbol.asyncIterator]()
-                        }
-                        let it = inner
-                        try {
-                            let pending = it.next()
-                            pending.catch(() => {}) // ended meanwhile: its outcome belongs to nobody
-                            let r = await Promise.race([pending, endedSignal])
-                            if (r.done) end()
-                            return r.done ? {done: true, value: undefined} : r
-                        } catch (e) {
-                            end()
-                            throw e
-                        }
-                    },
-                    async return(): Promise<IteratorResult<BlockBatch<B>>> {
-                        end()
-                        // Not awaited: it queues behind a pending next() on a stalled source.
-                        if (inner != null) safeReturn(inner)
-                        return {done: true, value: undefined}
-                    },
+                let it = inner
+                try {
+                    let pending = it.next()
+                    pending.catch(() => {}) // ended meanwhile: its outcome belongs to nobody
+                    let r = await Promise.race([pending, endedSignal])
+                    if (r.done) end()
+                    return r.done ? {done: true, value: undefined} : r
+                } catch (e) {
+                    end()
+                    throw e
                 }
             },
+            async return(): Promise<IteratorResult<BlockBatch<B>>> {
+                end()
+                return {done: true, value: undefined}
+            },
+            // As on a generator that does not catch it: the stream ends, and the error comes back.
+            async throw(e?: unknown): Promise<IteratorResult<BlockBatch<B>>> {
+                end()
+                throw e
+            },
         }
+        return iterator
     }
 
     /**

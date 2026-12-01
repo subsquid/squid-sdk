@@ -158,6 +158,58 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(probes).toBe(0)
     })
 
+    it('is its own iterator, with next(), return() and throw(), like the generator it replaced', async () => {
+        let s0 = new MockSource(async function* (req) {
+            for (let n = req.from; ; n++) yield batch([blk(n)])
+        })
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null})
+        let stream = fb.getStream({from: 1}) as AsyncIterableIterator<BlockBatch<TestBlock>>
+        expect(stream[Symbol.asyncIterator]()).toBe(stream)
+        expect((await stream.next()).value!.blocks[0].header.number).toBe(1)
+        await expect(stream.throw!(new Error('consumer failed'))).rejects.toThrow('consumer failed')
+        expect(await stream.next()).toEqual({done: true, value: undefined})
+        // throw() ended it: the next stream can be read.
+        let next = fb.getStream({from: 9})[Symbol.asyncIterator]()
+        expect((await next.next()).value!.blocks[0].header.number).toBe(9)
+        await next.return!()
+    })
+
+    it("does not clear the next stream's active source from an ended stream's all-down wait", async () => {
+        // Stream A waits with every source down and is ended. Stream B then reads s0; while B's
+        // consumer holds a batch, both sources go down again. A's wait must not wake up and clear
+        // the active source under B.
+        let now = 0
+        let s0 = new MockSource(async function* (req, call): AsyncGenerator<BlockBatch<TestBlock>> {
+            if (call === 0) throw new Error('s0 down')
+            for (let n = req.from; ; n++) yield batch([blk(n)])
+        })
+        let s1 = new MockSource(async function* (): AsyncGenerator<BlockBatch<TestBlock>> {
+            throw new Error('s1 down')
+        })
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+            cooldownMs: 10_000,
+            allDownPollMs: 200,
+            clock: () => now,
+        })
+        let a = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        let aPending = a.next() // both sources fail: A waits out the all-down poll
+        await wait(20)
+        await a.return!()
+        await aPending
+
+        now = 10_000 // both recover
+        let b = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        expect((await b.next()).value!.blocks[0].header.number).toBe(1)
+        expect(fb.activeIndex).toBe(0)
+        fb.health[0].onStreamError()
+        fb.health[1].onStreamError()
+        await wait(400) // past A's poll
+        expect(fb.activeIndex).toBe(0) // still B's
+        await b.return!()
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup

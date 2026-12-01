@@ -55,8 +55,11 @@ export interface StreamHost<B> {
     readonly gauges: StreamGauges
     readonly logger: Logger
     getBlockRef(block: B): BlockRef
-    /** The sources to drive in turn, see `FallbackDataSource.selectActive`. */
-    selectActive(sweep: Sweep): AsyncGenerator<number>
+    /**
+     * The sources to drive in turn, see `FallbackDataSource.selectActive`; it stops once
+     * `released` says the stream has ended.
+     */
+    selectActive(sweep: Sweep, released?: () => boolean): AsyncGenerator<number>
     /** Source `i` becomes the active one. */
     activate(i: number): void
     /** Fail source `i` over for `cause` and end its part in the failover sweep. */
@@ -138,7 +141,7 @@ export class FallbackStream<B> {
     async *run(): BlockStream<B> {
         let host = this.host
         let sweep = new Sweep()
-        for await (let active of host.selectActive(sweep)) {
+        for await (let active of host.selectActive(sweep, () => this.released)) {
             if (this.released) return
             host.activate(active)
             this.delivered = false // nothing from this source yet
