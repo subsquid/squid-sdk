@@ -52,6 +52,13 @@ export interface StreamGauges {
     pace: PaceReport | undefined
 }
 
+/** What source selection needs of the stream it selects for, see `StreamHost.selectActive`. */
+export interface SelectingStream {
+    readonly released: boolean
+    /** `promise`, or earlier, once the stream is released. */
+    untilReleased(promise: Promise<unknown>): Promise<unknown>
+}
+
 /** What a stream needs from the supervisor that owns it. */
 export interface StreamHost<B> {
     readonly policy: ResolvedPolicy
@@ -62,10 +69,10 @@ export interface StreamHost<B> {
     readonly logger: Logger
     getBlockRef(block: B): BlockRef
     /**
-     * The sources to drive in turn, see `FallbackDataSource.selectActive`; it stops once
-     * `released` says the stream has ended.
+     * The sources to drive in turn, see `FallbackDataSource.selectActive`; it stops once `stream`
+     * has been released, also in the middle of an all-down wait.
      */
-    selectActive(sweep: Sweep, released?: () => boolean): AsyncGenerator<number>
+    selectActive(sweep: Sweep, stream?: SelectingStream): AsyncGenerator<number>
     /** Source `i` becomes the active one. */
     activate(i: number): void
     /** Fail source `i` over for `cause` and end its part in the failover sweep. */
@@ -80,7 +87,7 @@ export interface StreamHost<B> {
  * A new one for every `getStream()` / `getFinalizedStream()`, so a reused fallback never carries
  * one stream's position or lag episode into the next.
  */
-export class FallbackStream<B> {
+export class FallbackStream<B> implements SelectingStream {
     /** Which claimed heights this stream is measured against: finalized ones on a finalized stream. */
     readonly kind: HeightKind
     /**
@@ -153,8 +160,13 @@ export class FallbackStream<B> {
      */
     private async alive<T>(promise: Promise<T>): Promise<T> {
         let r = await this.#releaseSignal.race(promise)
-        if (r === RELEASED) throw RELEASED
+        // Released also when `promise` won the race but the release came before this resumed.
+        if (r === RELEASED || this.released) throw RELEASED
         return r as T
+    }
+
+    untilReleased(promise: Promise<unknown>): Promise<unknown> {
+        return this.#releaseSignal.race(promise)
     }
 
     /** The stream of the source being driven, while it is. */
@@ -171,7 +183,7 @@ export class FallbackStream<B> {
     async *run(): BlockStream<B> {
         let host = this.host
         let sweep = new Sweep()
-        for await (let active of host.selectActive(sweep, () => this.released)) {
+        for await (let active of host.selectActive(sweep, this)) {
             if (this.released) return
             host.activate(active)
             this.delivered = false // nothing from this source yet

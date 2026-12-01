@@ -257,6 +257,28 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         await again.return!()
     })
 
+    it("ends an ended stream's all-down wait at once, not after allDownPollMs", async () => {
+        let s0 = new MockSource(async function* (): AsyncGenerator<BlockBatch<TestBlock>> {
+            throw new Error('s0 down')
+        })
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null, cooldownMs: 600_000, allDownPollMs: 60_000})
+        let waits: Promise<boolean>[] = []
+        let original = (fb as any).waitAllDown.bind(fb)
+        ;(fb as any).waitAllDown = (...args: unknown[]) => {
+            let w = original(...args)
+            waits.push(w)
+            return w
+        }
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        let pending = it.next()
+        await wait(20)
+        expect(waits).toHaveLength(1) // waiting out a 60 s all-down poll
+        await it.return!()
+        await pending
+        let ended = await Promise.race([waits[0].then(() => 'ended'), wait(500).then(() => 'still waiting')])
+        expect(ended).toBe('ended')
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup
@@ -310,7 +332,7 @@ describe('FallbackStream — every wait goes through alive()', () => {
         })
         expect(others).toEqual([
             'let r = await this.#releaseSignal.race(promise)', // alive() itself
-            'for await (let active of host.selectActive(sweep, () => this.released)) {', // checks at the loop top
+            'for await (let active of host.selectActive(sweep, this)) {', // stops once released, see selectActive
         ])
     })
 })

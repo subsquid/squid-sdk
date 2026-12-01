@@ -17,7 +17,7 @@ import {HeadDelegation} from './heads'
 import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
 import {eligibleOthers, exhaust} from './slots'
-import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
+import {FallbackStream, type SelectingStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
 export interface FallbackMetrics {
@@ -211,7 +211,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             gauges: this.#gauges,
             logger: this.logger,
             getBlockRef: this.getBlockRef,
-            selectActive: (sweep, released) => this.selectActive(sweep, released),
+            selectActive: (sweep, stream) => this.selectActive(sweep, stream),
             activate: (i) => this.activate(i),
             condemn: (i, cause, sweep) => this.condemn(i, cause, sweep),
             maybeProbeCapability: (i, kind, frontier) => this.#maybeProbeCapability(i, kind, frontier),
@@ -340,21 +340,20 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    private async *selectActive(sweep: Sweep, released?: () => boolean): AsyncGenerator<number> {
+    private async *selectActive(sweep: Sweep, stream?: SelectingStream): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: clearing the active source, or waiting out the
             // all-down poll, is the next stream's business now.
-            if (released?.()) return
+            if (stream?.released) return
             let active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
                 active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             }
             if (active == null) {
-                if (released?.()) return
                 this.clearActive()
-                if (await this.waitAllDown(allDownSince ?? (allDownSince = this.policy.clock()))) continue
+                if (await this.waitAllDown(allDownSince ?? (allDownSince = this.policy.clock()), stream)) continue
                 throw new AllSourcesDownError()
             }
             allDownSince = undefined
@@ -526,12 +525,20 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
-    /** Returns true if it waited (should retry), false if the all-down timeout elapsed. */
-    private async waitAllDown(since: number): Promise<boolean> {
+    /**
+     * Returns true if it waited (should retry), false if the all-down timeout elapsed. The wait
+     * ends early when `stream` is released.
+     */
+    private async waitAllDown(since: number, stream?: SelectingStream): Promise<boolean> {
         if (this.policy.allDownTimeoutMs != null && this.policy.clock() - since >= this.policy.allDownTimeoutMs) {
             return false
         }
-        await sleep(this.policy.allDownPollMs)
+        let pause = delay(this.policy.allDownPollMs)
+        try {
+            await (stream ? stream.untilReleased(pause.promise) : pause.promise)
+        } finally {
+            pause.cancel()
+        }
 
         return true
     }
@@ -652,8 +659,4 @@ export class FallbackDataSource<B> implements DataSource<B> {
         g.chainHead = undefined
         g.pace = undefined
     }
-}
-
-function sleep(ms: number): Promise<void> {
-    return delay(ms).promise
 }
