@@ -191,7 +191,8 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
   height the active source claims. The lag failover acts on this one.
 - `sqd_fallback_source_served_height{source}` — the highest block each source delivered on the
   current stream (verified by the data), and `sqd_fallback_source_claimed_height{source}` — the
-  height each source last claimed it can serve (unverified).
+  height each source last claimed it can serve, for the current stream kind (its latest head on an
+  unfinalized stream, its finalized head on a finalized one; unverified).
 - `sqd_fallback_staleness_ms`, `sqd_fallback_chain_stalled`, `sqd_fallback_switches` — fallback-wide
   gauges.
 - `sqd_fallback_pace_verdict{verdict,shortfall}` and `sqd_fallback_pace_blocks_per_second{rate}` —
