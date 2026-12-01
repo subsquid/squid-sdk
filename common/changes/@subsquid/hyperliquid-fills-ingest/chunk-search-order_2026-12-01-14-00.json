@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-fills-ingest",
+      "comment": "cold-start chunk search sorts the first and last date folders by hour, so a listing with `10.lz4` before `7.lz4` no longer hides the hour that holds the resume block",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-fills-ingest"
+}

@@ -171,7 +171,7 @@ importers:
         version: file:projects/hyperliquid-fills-data-service.tgz(esbuild@0.28.2)(tsx@4.23.15)
       '@rush-temp/hyperliquid-fills-ingest':
         specifier: file:./projects/hyperliquid-fills-ingest.tgz
-        version: file:projects/hyperliquid-fills-ingest.tgz
+        version: file:projects/hyperliquid-fills-ingest.tgz(esbuild@0.28.2)(tsx@4.23.15)
       '@rush-temp/hyperliquid-fills-normalization':
         specifier: file:./projects/hyperliquid-fills-normalization.tgz
         version: file:projects/hyperliquid-fills-normalization.tgz
@@ -1305,11 +1305,11 @@ packages:
     resolution: {integrity: sha512-45+YtqxLYKDWQouLKCrpIZhke+nXxhsw+qAHVzHDVwttyBlHNBVs2K25rDXrZzhpTp9w1FlAlvweV1H++fdZoA==}
 
   '@rush-temp/astar-erc20@file:projects/astar-erc20.tgz':
-    resolution: {integrity: sha512-2y6HmaAI0gekaCHw0WmTfQqPjWGyJsEHQ+zvNJmOcdjQxp8C/lzOKWCfOXBWkf+KrgwarvE1esxDcFiNDjbOcQ==, tarball: file:projects/astar-erc20.tgz}
+    resolution: {integrity: sha512-hSVlQCkxr26mSn77rkshaMlXgEyPikrJZRnhMpAJ3j008PBR9RInjodO/qh9EgS2QPpbHHzHnM5SvzS4qe9njw==, tarball: file:projects/astar-erc20.tgz}
     version: 0.0.0
 
   '@rush-temp/balances@file:projects/balances.tgz':
-    resolution: {integrity: sha512-ZdBKTsP7hENtNtp5z0br7qcYPqYE/7k1D0W1jnMFinrVs5vzUugVcDFzqRNyLfdUvd9fYp5bY9GC5qqdUr5Slg==, tarball: file:projects/balances.tgz}
+    resolution: {integrity: sha512-2mHSBwCIXIQa9cY45qa1DBi1blCcujzBO9wR1FZBdHi98buBnreEnlw85v7VxtWELfVxNKyNUCFOCD9v5nfSRg==, tarball: file:projects/balances.tgz}
     version: 0.0.0
 
   '@rush-temp/batch-processor@file:projects/batch-processor.tgz':
@@ -1357,7 +1357,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/erc20-transfers@file:projects/erc20-transfers.tgz':
-    resolution: {integrity: sha512-WZFeieV6GgOITw8IkqaJpoA/WBeYsJGIB73ok/4YLXQpm85UleEqqnfqxOjUVXSuHNfq9dAQZ6ufKMTAEPSuKg==, tarball: file:projects/erc20-transfers.tgz}
+    resolution: {integrity: sha512-8cAFmK/a1DVlnJFhnVEZIbTQIXQ8JL9CjfXcuveiBCdKrQTfXB3A5BkY2/KpVvTSCqo87Jplb8gYHxwTPB1gRA==, tarball: file:projects/erc20-transfers.tgz}
     version: 0.0.0
 
   '@rush-temp/evm-abi@file:projects/evm-abi.tgz':
@@ -1389,7 +1389,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/evm-objects@file:projects/evm-objects.tgz':
-    resolution: {integrity: sha512-Lv3RK5/tzngUsCfs15SIBSAI32LfnaCLhcPeJ6WwbdBhZEdIvwZb8OLoxeNdhGXTPVkrxGkC3hW6eKEFXGTA7A==, tarball: file:projects/evm-objects.tgz}
+    resolution: {integrity: sha512-fzWF3mGrW2Fgtu3qHj+ZlvR5GuI6qn4tZp/jLNGxc9XTsq27h00xACvuJY+OG+4okAgxD5R4ziERjMm3fnMDxA==, tarball: file:projects/evm-objects.tgz}
     version: 0.0.0
 
   '@rush-temp/evm-processor@file:projects/evm-processor.tgz':
@@ -1401,7 +1401,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/evm-stream@file:projects/evm-stream.tgz':
-    resolution: {integrity: sha512-w9zqNzIczKTQIL2a1+3v4KvyVXHAOAomS/ZTK6YaZo9XpBW0INa5qPQ9e5iZODNyUmaS0micuGQRwt1KSFLnkw==, tarball: file:projects/evm-stream.tgz}
+    resolution: {integrity: sha512-Di7MfO4bf+prwsBOR1PJdUkWq7CH9ZQbVj0U8siGSh70x6VrvgXj8sLRQ53TpV4yH/JBiCf3Yyl9J1o9jh6Zyw==, tarball: file:projects/evm-stream.tgz}
     version: 0.0.0
 
   '@rush-temp/evm-typegen@file:projects/evm-typegen.tgz':
@@ -1457,7 +1457,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/hyperliquid-fills-ingest@file:projects/hyperliquid-fills-ingest.tgz':
-    resolution: {integrity: sha512-/yy0NZBj4EHbvdyB+rdDxtRq3F4Gs70S31iiN+9uAZibIkh4UR2FwyI8TgUokpgLcHgR8Q2mM2zkO2+NvYIUcw==, tarball: file:projects/hyperliquid-fills-ingest.tgz}
+    resolution: {integrity: sha512-w9hpoIZLwYg+RjsHRLlGPrD6JcU6gquPiE73MuKXNUwls62iNn3fVAa0NXNpal9Xk0FNLxvVnGmWb0qrOkouBw==, tarball: file:projects/hyperliquid-fills-ingest.tgz}
     version: 0.0.0
 
   '@rush-temp/hyperliquid-fills-normalization@file:projects/hyperliquid-fills-normalization.tgz':
@@ -1509,11 +1509,11 @@ packages:
     version: 0.0.0
 
   '@rush-temp/polkavm-erc20@file:projects/polkavm-erc20.tgz':
-    resolution: {integrity: sha512-EP34BwLqbuSlNvYJDvs3pXKABUfPvKmYpQHy6gbNs0iwx0c95U/NJ6FCy9BXWaoyakXuuUxtr9WdPgccR9M/ig==, tarball: file:projects/polkavm-erc20.tgz}
+    resolution: {integrity: sha512-Ts55NdmYiFFSKseCGNQnQtAoed2Ld44LThKaAGUlxMzcJ+t1reX9G3Zbf8umfpCq3/9uyJqRXstIFntopawEDA==, tarball: file:projects/polkavm-erc20.tgz}
     version: 0.0.0
 
   '@rush-temp/portal-client@file:projects/portal-client.tgz':
-    resolution: {integrity: sha512-CGUBURvYV9cIWINPPKn/qsNBa5DFH2Ablt7BJ6Bff3r6RsSnJN7kgwbTbo+D0bwlwGyRVJvpLAuj0D9f5fKDQg==, tarball: file:projects/portal-client.tgz}
+    resolution: {integrity: sha512-4ww3WEhVKyupYbUmBVsUwT+GUEfoU9vVrDTf84UxSyPgQXWR3O2OKVyGGH1c78UXXGI6AuTiRv0PUAmbZxcZMg==, tarball: file:projects/portal-client.tgz}
     version: 0.0.0
 
   '@rush-temp/raw-archive-recompress@file:projects/raw-archive-recompress.tgz':
@@ -1533,11 +1533,11 @@ packages:
     version: 0.0.0
 
   '@rush-temp/shibuya-erc20@file:projects/shibuya-erc20.tgz':
-    resolution: {integrity: sha512-ioj+vKwwBUcsHxFH/9XJ14+dS1gmRJoU/CU0lKxWnhIc0e6n2rpaWMWm65ivGT8AntQqTkmg6j6GiURzNyzYmg==, tarball: file:projects/shibuya-erc20.tgz}
+    resolution: {integrity: sha512-jTDq/JovhdTEC+e+19PTjBWut9jdQ90LXU1wvFwChWQFJirFyiw47/3b+c9NCFq/OLmT0JrLuH44yXbKkBvm5A==, tarball: file:projects/shibuya-erc20.tgz}
     version: 0.0.0
 
   '@rush-temp/shibuya-psp22@file:projects/shibuya-psp22.tgz':
-    resolution: {integrity: sha512-B69jBOIreX78pho73ONpGyEM6tocWeyc97wKwpDCo7WcWGhTbF1bxihK3PAKPoTZKLHPUGbKWlSAiegCCZ2N5Q==, tarball: file:projects/shibuya-psp22.tgz}
+    resolution: {integrity: sha512-ylGDoRE2OkBPc4dlePrb4AOqHE8WhyaEVsEjdqCegaU4mEtOpZWVHavJunlLPY/3xPlAB+YepRmD6YCHzNmNEg==, tarball: file:projects/shibuya-psp22.tgz}
     version: 0.0.0
 
   '@rush-temp/solana-data-service@file:projects/solana-data-service.tgz':
@@ -1549,7 +1549,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/solana-example@file:projects/solana-example.tgz':
-    resolution: {integrity: sha512-gz/IB6so1rNQcbaMJnUHkXeC5kSmMq6jEgR+2Px3KsNWRPYzwDyMMJMsOr/gK67yhePzVSoKhqEWIO2relMMMQ==, tarball: file:projects/solana-example.tgz}
+    resolution: {integrity: sha512-/2wm58JUEhrHDCCRlKIs6qtFfpC6F2BD9eeoigTT50xANro1rbVmXpapXiDTJp+tC/kQVrwTyq1oQX/dZmenuA==, tarball: file:projects/solana-example.tgz}
     version: 0.0.0
 
   '@rush-temp/solana-ingest@file:projects/solana-ingest.tgz':
@@ -1561,7 +1561,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/solana-objects@file:projects/solana-objects.tgz':
-    resolution: {integrity: sha512-9dl8yWQlsEzx1b3kV6O3tUok29OV1Hoy+GVbiHrykLd/ZxU+Z2lGA/n73EHOzjaBwIXfAfSXKeZ/n7WHWd/6JQ==, tarball: file:projects/solana-objects.tgz}
+    resolution: {integrity: sha512-+4+zfDNF+SiHe6bVVFH3o0jhELEmh3QybKAZcKpQLdxuvELF/OH2YrZX2002HAV4Kbiv8efQgI2PrifGafPg0g==, tarball: file:projects/solana-objects.tgz}
     version: 0.0.0
 
   '@rush-temp/solana-rpc-data@file:projects/solana-rpc-data.tgz':
@@ -1577,7 +1577,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/solana-stream@file:projects/solana-stream.tgz':
-    resolution: {integrity: sha512-oX7XZE5vvZtClytfl2Sgeoywz4UZz2KW1sWjOaBk0ZIxUnH1XQQB11SIdXac2elpZz8MSM5ljZUk/0zHvuVdMg==, tarball: file:projects/solana-stream.tgz}
+    resolution: {integrity: sha512-iYfAb/eweWuzwU1UJcZVEAjxRixvmU48E2JAUjC5pjRvKio562lNpn5oZgd+dnwvfUetfKCZa4oijlMlrsbMRw==, tarball: file:projects/solana-stream.tgz}
     version: 0.0.0
 
   '@rush-temp/solana-typegen@file:projects/solana-typegen.tgz':
@@ -1585,7 +1585,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/squid-sdk@file:projects/squid-sdk.tgz':
-    resolution: {integrity: sha512-ScbIc+Y+IuI/uDTGgf8wZ7McPGO6eNzcXB+hO8ndb9idtJ6LuFJporPdsVfqIRbUEu6uyb6Mduqq8D40+7goUw==, tarball: file:projects/squid-sdk.tgz}
+    resolution: {integrity: sha512-JnL7lJO8Xazx356NS3/4TagcRymPbTJioNv+IptxUCqaEuXBIgKUqXbW0yQ2UBRohx0Mfb3LZ2mzou0Q9XW2oQ==, tarball: file:projects/squid-sdk.tgz}
     version: 0.0.0
 
   '@rush-temp/ss58-codec@file:projects/ss58-codec.tgz':
@@ -1641,7 +1641,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/substrate-processor@file:projects/substrate-processor.tgz':
-    resolution: {integrity: sha512-oqHaQa73IA8i7jFEzCmyhihEZKQPhMgRib48RiNc5m0isy//u042ZldkNIefE+UqjZden21prRM34PfA8R6Z5w==, tarball: file:projects/substrate-processor.tgz}
+    resolution: {integrity: sha512-zwHdPRtCJZxfC7netiRPvlIxBxjZFtCyunLGpYFMH0NxCFBDnPvlBVFqvGmKaSrCcZWDy7bkuNkjlJDRkaX7fw==, tarball: file:projects/substrate-processor.tgz}
     version: 0.0.0
 
   '@rush-temp/substrate-runtime@file:projects/substrate-runtime.tgz':
@@ -1673,11 +1673,11 @@ packages:
     version: 0.0.0
 
   '@rush-temp/tron-processor@file:projects/tron-processor.tgz':
-    resolution: {integrity: sha512-X3e26pkDCobtVqZOFH+qmMfhkjKw8slpy4D24HS+W+19zEpMQNBXAzGv3e2VYHMOqWGVWLqgIXo/99vDwBalfg==, tarball: file:projects/tron-processor.tgz}
+    resolution: {integrity: sha512-WlqK3IH8tVrBylHg72p33WGhCjHXsY/osbJWG7ffiCy0BE4Axu+AXXReizz5A/daeyYs/XzINMxJiZWSIpOqNg==, tarball: file:projects/tron-processor.tgz}
     version: 0.0.0
 
   '@rush-temp/tron-usdt@file:projects/tron-usdt.tgz':
-    resolution: {integrity: sha512-Ad+eWY6vZ89e3hQ7BWwOm5ye72QyjVbCUCNDQMkW9Io/FVnGyjzjyHbDA98YHeZEjoirpxb2O1GdWPrgb9GbvQ==, tarball: file:projects/tron-usdt.tgz}
+    resolution: {integrity: sha512-B2/oKpHhGt573vo+2mGrK5e0+TWQRdOdeDiBfX74ECDjf2rYcpVwdHRpYxIliMNDq0v0lq17WPUAHvCAvFNgSA==, tarball: file:projects/tron-usdt.tgz}
     version: 0.0.0
 
   '@rush-temp/typeorm-codegen@file:projects/typeorm-codegen.tgz':
@@ -5807,13 +5807,37 @@ snapshots:
       '@types/node': 24.13.6
       typescript: 5.5.4
 
-  '@rush-temp/hyperliquid-fills-ingest@file:projects/hyperliquid-fills-ingest.tgz':
+  '@rush-temp/hyperliquid-fills-ingest@file:projects/hyperliquid-fills-ingest.tgz(esbuild@0.28.2)(tsx@4.23.15)':
     dependencies:
       '@aws-sdk/client-s3': 3.1136.0
       '@types/lz4': 0.6.4
       '@types/node': 24.13.6
       lz4: 0.6.5
       typescript: 5.5.4
+      vitest: 4.1.5(@types/node@24.13.6)(esbuild@0.28.2)(tsx@4.23.15)
+    transitivePeerDependencies:
+      - '@edge-runtime/vm'
+      - '@opentelemetry/api'
+      - '@vitejs/devtools'
+      - '@vitest/browser-playwright'
+      - '@vitest/browser-preview'
+      - '@vitest/browser-webdriverio'
+      - '@vitest/coverage-istanbul'
+      - '@vitest/coverage-v8'
+      - '@vitest/ui'
+      - esbuild
+      - happy-dom
+      - jiti
+      - jsdom
+      - less
+      - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - terser
+      - tsx
+      - yaml
 
   '@rush-temp/hyperliquid-fills-normalization@file:projects/hyperliquid-fills-normalization.tgz':
     dependencies:
