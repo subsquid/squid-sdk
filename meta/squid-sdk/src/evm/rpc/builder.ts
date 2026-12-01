@@ -50,6 +50,14 @@ export interface EvmRpcOptions {
      * so retrying it would delay the failover by as much again.
      */
     retryTimeouts?: boolean
+    /**
+     * Pauses (ms) before each retry of a failed request: the n-th retry waits the n-th step, later
+     * ones the last. A 429 or 503 that carries `Retry-After` waits that long instead, up to the
+     * longest step. Defaults to the RPC client's `[10, 100, 500, 2000, 10000, 20000]` for a
+     * standalone source, and to `[1000, 3000]` for an `rpc` source built by the fallback builder, so
+     * that a rate-limited standby gets a second before its retry rather than 10 ms.
+     */
+    retrySchedule?: number[]
     strideSize?: number
     strideConcurrency?: number
 }
@@ -80,6 +88,7 @@ export function evmRpcStream<F extends FieldSelection>(config: EvmRpcStreamConfi
             config.retryTimeouts,
         ),
         retryTimeouts: config.retryTimeouts,
+        retrySchedule: config.retrySchedule,
     })
     const rpc = new Rpc({client, ...settings.rpc})
 

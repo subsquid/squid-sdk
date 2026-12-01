@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/rpc-client",
+      "comment": "a 429 or 503 response with a `Retry-After` header is retried after that long, up to the longest step of `retrySchedule`, instead of on the schedule's next step",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/rpc-client"
+}
