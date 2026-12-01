@@ -3,13 +3,33 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {withTimeout} from './async'
 import type {ResolvedPolicy} from './policy'
 
-/** A request to a source's head that has not settled, see `Claims.#inFlight`. */
+/** A request to a source's head that has not settled, see {@link SourceClaims.unsettled}. */
 interface Unsettled {
     promise: Promise<BlockRef>
     /** When it was sent. */
     at: number
     /** Its {@link Claim.seq}. */
     seq: number
+    /** A caller's timeout fired on it: nobody joins it any more, though it may still settle. */
+    abandoned: boolean
+}
+
+/** Everything `Claims` keeps for one source and one {@link HeightKind}. */
+interface SourceClaims {
+    /** The last recorded claim, an answer or a failure. */
+    claim: Claim | undefined
+    /** The last head the source answered with, kept when a later request fails. */
+    known: BlockRef | undefined
+    /** The `seq` of the request behind `known`. */
+    knownSeq: number
+    /** The highest head the source has ever answered with. */
+    highest: BlockRef | undefined
+    /**
+     * Requests that have not settled, oldest first. A request that timed out still counts until it
+     * settles, since the timeout does not cancel it. A caller joins the newest one nobody has given
+     * up on, instead of sending another; at most {@link MAX_UNSETTLED} are unsettled.
+     */
+    unsettled: Unsettled[]
 }
 
 /** Which of a source's claimed heights: its head, or its finalized head. */
@@ -102,37 +122,29 @@ export const MAX_UNSETTLED = 3
  * expires.
  */
 export class Claims {
-    #claims: Record<HeightKind, Claim | undefined>[]
-    /** The last head each source answered with, kept when a later request fails. */
-    #known: Record<HeightKind, BlockRef | undefined>[]
-    /**
-     * Requests to a source's head that have not settled, by `source:kind`, oldest first. A request
-     * that timed out still counts until it settles, since the timeout does not cancel it. A caller
-     * joins the newest one if it is younger than the caller's own timeout, instead of sending
-     * another; at most {@link MAX_UNSETTLED} are unsettled.
-     */
-    #inFlight = new Map<string, Unsettled[]>()
+    /** One record per source and kind, see {@link SourceClaims}. */
+    #records: Record<HeightKind, SourceClaims>[]
     /** Started requests, for {@link Claim.seq}. */
     #seq = 0
-    /** The highest head each source has ever answered with. */
-    #highest: Record<HeightKind, BlockRef | undefined>[]
-    /** The `seq` of the request behind each source's `#known` head. */
-    #knownSeq: Record<HeightKind, number>[]
 
     constructor(
         count: number,
         private policy: ClaimPolicy,
         private hooks: ClaimHooks,
     ) {
-        this.#claims = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
-        this.#known = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
-        this.#highest = Array.from({length: count}, () => ({latest: undefined, finalized: undefined}))
-        this.#knownSeq = Array.from({length: count}, () => ({latest: 0, finalized: 0}))
+        let empty = (): SourceClaims => ({
+            claim: undefined,
+            known: undefined,
+            knownSeq: 0,
+            highest: undefined,
+            unsettled: [],
+        })
+        this.#records = Array.from({length: count}, () => ({latest: empty(), finalized: empty()}))
     }
 
     /** The last recorded claim of source `i`, without a request. */
     last(i: number, kind: HeightKind): Claim | undefined {
-        return this.#claims[i][kind]
+        return this.#records[i][kind].claim
     }
 
     /**
@@ -141,7 +153,7 @@ export class Claims {
      * than a reorganisation, so this is a lower bound on what it can serve now.
      */
     known(i: number, kind: HeightKind): number | undefined {
-        return this.#known[i][kind]?.number
+        return this.#records[i][kind].known?.number
     }
 
     /**
@@ -150,17 +162,17 @@ export class Claims {
      * has been seen; the lag check needs the last answer instead.
      */
     highestHead(i: number, kind: HeightKind): BlockRef | undefined {
-        return this.#highest[i][kind]
+        return this.#records[i][kind].highest
     }
 
     /** The head behind {@link known}, with its hash. */
     knownHead(i: number, kind: HeightKind): BlockRef | undefined {
-        return this.#known[i][kind]
+        return this.#records[i][kind].known
     }
 
     /** Whether source `i`'s recorded claim (or failure) is as fresh as `freshness` asks. */
     fresh(i: number, kind: HeightKind, freshness: Freshness): boolean {
-        let claim = this.#claims[i][kind]
+        let claim = this.#records[i][kind].claim
         if (claim == null) return false
         if (freshness === 'cached') {
             // `now - answeredAt < headTtlMs` for the millisecond clock (`0` caches nothing).
@@ -174,7 +186,7 @@ export class Claims {
      * fresh as `freshness` asks. `undefined` when unknown (the request failed).
      */
     async get(i: number, kind: HeightKind, role: 'standby' | 'active', freshness: Freshness): Promise<number | undefined> {
-        if (this.fresh(i, kind, freshness)) return this.#claims[i][kind]!.height
+        if (this.fresh(i, kind, freshness)) return this.#records[i][kind].claim!.height
         try {
             // A read coeval with an earlier one may join only a request sent since that one.
             return (await this.#ask(i, kind, role, freshness === 'cached' ? undefined : freshness)).number
@@ -185,50 +197,47 @@ export class Claims {
 
     /**
      * Ask source `i` for its claim as `active` in the background, unless its recorded claim (or
-     * failure) is still cached or a request for it is already in flight. The result is recorded;
-     * later reads find it there.
+     * failure) is still cached or a request for it is in flight that nobody has given up on. The
+     * result is recorded; later reads find it there.
      */
     refresh(i: number, kind: HeightKind): void {
         if (this.fresh(i, kind, 'cached')) return
-        let unsettled = this.#inFlight.get(`${i}:${kind}`) ?? []
+        let {unsettled} = this.#records[i][kind]
         // Someone is asking already, and has not given up on it: the answer will be recorded.
-        if (this.#joinable(unsettled, this.policy.activeHeadTimeoutMs) != null) return
+        if (this.#joinable(unsettled) != null) return
         if (unsettled.length >= MAX_UNSETTLED) return
         void this.request(i, kind, 'active').catch(() => {})
     }
 
     /**
-     * The newest unsettled request younger than `timeoutMs` (with no timeout, any), and sent at or
-     * after `since` if given, to join.
+     * The newest unsettled request nobody has given up on, sent at or after `since` if given, to
+     * join. A request a caller's timeout fired on is abandoned: a caller retrying after its timeout
+     * must not join the very request it gave up on.
      */
-    #joinable(unsettled: Unsettled[], timeoutMs: number | null, since?: number): Unsettled | undefined {
+    #joinable(unsettled: Unsettled[], since?: number): Unsettled | undefined {
         let newest = unsettled[unsettled.length - 1]
-        if (newest == null) return undefined
-        if (timeoutMs != null && this.policy.clock() - newest.at >= timeoutMs) return undefined
+        if (newest == null || newest.abandoned) return undefined
         if (since != null && newest.at < since) return undefined
         return newest
     }
 
     /** Send a request to source `i`'s head, or join one in flight; `undefined` at the bound. */
-    #start(i: number, kind: HeightKind, timeoutMs: number | null, since?: number): Unsettled | undefined {
-        let key = `${i}:${kind}`
-        let unsettled = this.#inFlight.get(key) ?? []
-        let joined = this.#joinable(unsettled, timeoutMs, since)
+    #start(i: number, kind: HeightKind, since?: number): Unsettled | undefined {
+        let record = this.#records[i][kind]
+        let joined = this.#joinable(record.unsettled, since)
         if (joined != null) return joined
-        if (unsettled.length >= MAX_UNSETTLED) return undefined
+        if (record.unsettled.length >= MAX_UNSETTLED) return undefined
         let promise: Promise<BlockRef>
         try {
             promise = this.hooks.request(i, kind)
         } catch (e) {
             promise = Promise.reject(e) // a source that throws instead of rejecting
         }
-        let started: Unsettled = {promise, at: this.policy.clock(), seq: ++this.#seq}
-        this.#inFlight.set(key, [...unsettled, started])
+        let started: Unsettled = {promise, at: this.policy.clock(), seq: ++this.#seq, abandoned: false}
+        record.unsettled = [...record.unsettled, started]
         // Held until the request itself settles, not until a caller's timeout fires.
         let settled = () => {
-            let rest = (this.#inFlight.get(key) ?? []).filter((u) => u !== started)
-            if (rest.length > 0) this.#inFlight.set(key, rest)
-            else this.#inFlight.delete(key)
+            record.unsettled = record.unsettled.filter((u) => u !== started)
         }
         promise.then(settled, settled)
         return started
@@ -238,41 +247,44 @@ export class Claims {
      * Request source `i`'s claim now and record it. Throws when the request fails. Results can
      * arrive out of order (a background refresh and a delegated request may overlap): a result is
      * recorded only if no request started after it has been recorded already, so an older answer
-     * never replaces a newer one (a rollback the newer one saw, say).
+     * never replaces a newer one (a rollback the newer one saw, say). An answer does replace a
+     * failure of the same request: a caller with a shorter timeout that joined it may have recorded
+     * one before the answer came.
      */
     async request(i: number, kind: HeightKind, role: ClaimRole): Promise<BlockRef> {
         return this.#ask(i, kind, role, undefined)
     }
 
     async #ask(i: number, kind: HeightKind, role: ClaimRole, since: number | undefined): Promise<BlockRef> {
+        let record = this.#records[i][kind]
         let timeoutMs = role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
-        let req = this.#start(i, kind, timeoutMs, since)
+        let req = this.#start(i, kind, since)
         // At the bound: fail as if the request had, without sending another.
         let pending =
             req?.promise ??
             Promise.reject(new Error(`${TIMEOUT_LABEL[role]} not sent: ${MAX_UNSETTLED} earlier requests are still outstanding`))
         let seq = req?.seq ?? ++this.#seq
         let at = req?.at ?? this.policy.clock()
-        let newest = () => seq > (this.#claims[i][kind]?.seq ?? 0)
         try {
-            let head = await withTimeout(
-                pending,
-                timeoutMs,
-                () => new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`),
-            )
-            if (newest()) this.#claims[i][kind] = {height: head.number, at, answeredAt: this.policy.clock(), seq}
-            let top = this.#highest[i][kind]
-            if (top == null || head.number > top.number) this.#highest[i][kind] = head
-            if (seq > this.#knownSeq[i][kind]) {
-                this.#known[i][kind] = head
-                this.#knownSeq[i][kind] = seq
+            let head = await withTimeout(pending, timeoutMs, () => {
+                if (req != null) req.abandoned = true
+                return new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`)
+            })
+            let recorded = record.claim
+            if (recorded == null || seq > recorded.seq || (seq === recorded.seq && recorded.height == null)) {
+                record.claim = {height: head.number, at, answeredAt: this.policy.clock(), seq}
+            }
+            if (record.highest == null || head.number > record.highest.number) record.highest = head
+            if (seq > record.knownSeq) {
+                record.known = head
+                record.knownSeq = seq
             }
             if (role !== 'active') this.hooks.passed(i)
             return head
         } catch (e) {
-            if (role !== 'delegated' && newest()) {
+            if (role !== 'delegated' && seq > (record.claim?.seq ?? 0)) {
                 let now = this.policy.clock()
-                this.#claims[i][kind] = {height: undefined, at: now, answeredAt: now, seq}
+                record.claim = {height: undefined, at: now, answeredAt: now, seq}
             }
             if (role !== 'active') this.hooks.failed(i, e)
             throw e

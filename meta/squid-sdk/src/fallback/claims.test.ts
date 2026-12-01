@@ -227,105 +227,6 @@ describe('Claims', () => {
         expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
     })
 
-    it('never lets an older request overwrite a newer one that settled first', async () => {
-        // A background refresh asked first and answers last, with the old 5000; a request started
-        // after it already saw the rollback to 105.
-        let t = setup()
-        let answers: ((ref: BlockRef) => void)[] = []
-        ;(t.claims as any).hooks.request = () => new Promise<BlockRef>((r) => answers.push(r))
-        let older = t.claims.request(0, 'latest', 'active')
-        t.advance(60_000) // older than activeHeadTimeoutMs: abandoned, so the next call sends anew
-        let newer = t.claims.request(0, 'latest', 'delegated')
-        answers[1]({number: 105, hash: '0x105'})
-        await newer
-        answers[0]({number: 5000, hash: '0x5000'})
-        await older
-        expect(t.claims.last(0, 'latest')?.height).toBe(105)
-        expect(t.claims.known(0, 'latest')).toBe(105)
-    })
-
-    it('keeps a timed-out request in flight until it settles, so refresh does not pile up', async () => {
-        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 20})
-        let settle!: (ref: BlockRef) => void
-        let calls = 0
-        ;(t.claims as any).hooks.request = () => {
-            calls++
-            return new Promise<BlockRef>((r) => (settle = r))
-        }
-        t.claims.refresh(0, 'latest')
-        await wait(40) // timed out; the request itself is still running
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(1)
-        settle({number: 100, hash: '0x'})
-        await wait(0)
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(2)
-    })
-
-    it('replaces a request that hangs for good, at most once per activeHeadTimeoutMs', async () => {
-        // The first request never settles. It blocks refreshes until it is older than the timeout;
-        // then one replacement is sent, and that one answers.
-        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
-        let calls = 0
-        ;(t.claims as any).hooks.request = () => {
-            calls++
-            return calls === 1 ? new Promise<BlockRef>(() => {}) : Promise.resolve({number: 100, hash: '0x'})
-        }
-        t.claims.refresh(0, 'latest')
-        t.advance(999)
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(1) // not yet abandoned
-        t.advance(1)
-        t.claims.refresh(0, 'latest')
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(2) // one replacement, not one per call
-        await wait(0)
-        expect(t.claims.known(0, 'latest')).toBe(100)
-    })
-
-    it('keeps at most MAX_UNSETTLED hung requests outstanding however long they hang', async () => {
-        // Every request hangs, and the clock keeps moving past the timeout: the original and two
-        // replacements, then nothing until one of them settles.
-        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
-        let settles: (() => void)[] = []
-        let calls = 0
-        ;(t.claims as any).hooks.request = () => {
-            calls++
-            return new Promise<BlockRef>((_, reject) => settles.push(() => reject(new Error('gone'))))
-        }
-        for (let k = 0; k < 20; k++) {
-            t.claims.refresh(0, 'latest')
-            t.advance(2000)
-            await wait(0)
-        }
-        expect(calls).toBe(MAX_UNSETTLED)
-        settles[0]() // one of them settles: room for another
-        await wait(0)
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(MAX_UNSETTLED + 1)
-    })
-
-    it('keeps room for a refresh after awaited requests hang', async () => {
-        // Two awaited requests (head delegation's retries) hang; they must not use up the refresh's
-        // budget, or nothing could ever find out that the endpoint has recovered.
-        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
-        let recovered = false
-        let calls = 0
-        ;(t.claims as any).hooks.request = () => {
-            calls++
-            return recovered ? Promise.resolve({number: 100, hash: '0x'}) : new Promise<BlockRef>(() => {})
-        }
-        void t.claims.request(0, 'latest', 'active').catch(() => {})
-        t.advance(1000) // the first is abandoned: the retry sends anew
-        void t.claims.request(0, 'latest', 'active').catch(() => {})
-        t.advance(1000)
-        recovered = true
-        t.claims.refresh(0, 'latest')
-        expect(calls).toBe(3)
-        await wait(0)
-        expect(t.claims.known(0, 'latest')).toBe(100)
-    })
-
     it('lets callers join a request in flight instead of sending another', async () => {
         let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 1000})
         let answer!: (ref: BlockRef) => void
@@ -356,22 +257,99 @@ describe('Claims', () => {
         expect(await coeval).toBe(150)
     })
 
-    it('fails an awaited request at the bound without sending it, and counts it as a failure', async () => {
-        // A standby whose head never settles: polls stop adding requests at the bound, and each
-        // one beyond it is a liveness failure, so the standby turns unhealthy as it should.
-        let t = setup({headTtlMs: 0, headPollTimeoutMs: 100})
+
+    // The tests below use real timers for the timeouts: a request is abandoned when a caller's
+    // timeout fires on it.
+
+    it('never lets an older request overwrite a newer one that settled first', async () => {
+        // A standby poll joins the active request A and gives up on it, so a delegated request sent
+        // next does not join A but sends B. B sees the rollback to 105 and answers first; A answers
+        // the old 5000 later, to its still waiting active caller, and must not be recorded.
+        let t = setup({headPollTimeoutMs: 20, activeHeadTimeoutMs: 1000})
+        let answers: ((ref: BlockRef) => void)[] = []
+        ;(t.claims as any).hooks.request = () => new Promise<BlockRef>((r) => answers.push(r))
+        let older = t.claims.request(0, 'latest', 'active')
+        expect(await t.claims.get(0, 'latest', 'standby', 'cached')).toBeUndefined() // joined A, timed out
+        t.advance(1)
+        let newer = t.claims.request(0, 'latest', 'delegated')
+        expect(answers).toHaveLength(2)
+        answers[1]({number: 105, hash: '0x105'})
+        await newer
+        answers[0]({number: 5000, hash: '0x5000'})
+        await older
+        expect(t.claims.last(0, 'latest')?.height).toBe(105)
+        expect(t.claims.known(0, 'latest')).toBe(105)
+    })
+
+    it('records the answer of a request a caller with a shorter timeout joined and gave up on', async () => {
+        // A standby poll (100 ms) joins a delegated request (1 s) that answers after 300 ms: the
+        // poll records a failure first, and the answer of that same request must replace it.
+        let t = setup({headTtlMs: 5000, headPollTimeoutMs: 100, activeHeadTimeoutMs: 1000})
+        let calls = 0
+        ;(t.claims as any).hooks.request = async () => {
+            calls++
+            await wait(300)
+            return {number: 42, hash: '0x'}
+        }
+        let delegated = t.claims.request(0, 'latest', 'delegated')
+        expect(await t.claims.get(0, 'latest', 'standby', 'cached')).toBeUndefined()
+        expect((await delegated).number).toBe(42)
+        expect(t.claims.last(0, 'latest')?.height).toBe(42)
+        expect(await t.claims.get(0, 'latest', 'active', 'cached')).toBe(42) // cached, not asked again
+        expect(calls).toBe(1)
+    })
+
+    it('does not let a caller that gave up on a request join it again when it retries', async () => {
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 20})
         let calls = 0
         ;(t.claims as any).hooks.request = () => {
             calls++
             return new Promise<BlockRef>(() => {})
         }
-        for (let k = 0; k < 10; k++) {
-            let p = t.claims.request(0, 'latest', 'standby').catch((e) => e)
-            t.advance(200)
-            await wait(0)
-            if (k >= MAX_UNSETTLED) expect(String(await p)).toMatch(/not sent/)
+        await t.claims.request(0, 'latest', 'delegated').catch(() => {})
+        await t.claims.request(0, 'latest', 'delegated').catch(() => {}) // a retry: a request of its own
+        expect(calls).toBe(2)
+    })
+
+    it('keeps at most MAX_UNSETTLED requests a caller gave up on, until one of them settles', async () => {
+        // Every request hangs and every caller times out: each retry sends anew, up to the bound;
+        // past it nothing is sent, and the caller fails at once. One settling makes room again.
+        let t = setup({headTtlMs: 0, headPollTimeoutMs: 20, activeHeadTimeoutMs: 20})
+        let settles: (() => void)[] = []
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return new Promise<BlockRef>((_, reject) => settles.push(() => reject(new Error('gone'))))
+        }
+        let errors: string[] = []
+        for (let k = 0; k < 6; k++) {
+            errors.push(String(await t.claims.request(0, 'latest', 'standby').catch((e) => e)))
         }
         expect(calls).toBe(MAX_UNSETTLED)
-        expect(t.failed.length).toBeGreaterThanOrEqual(10 - MAX_UNSETTLED)
+        expect(errors.slice(MAX_UNSETTLED).every((e) => /not sent/.test(e))).toBe(true)
+        expect(t.failed).toHaveLength(6) // each one a liveness failure: the standby turns unhealthy
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(MAX_UNSETTLED) // the background refresh sends nothing at the bound either
+        settles[0]()
+        await wait(0)
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(MAX_UNSETTLED + 1)
+    })
+
+    it("keeps room for a refresh after head delegation's two retries hang", async () => {
+        let t = setup({headTtlMs: 0, activeHeadTimeoutMs: 20})
+        let recovered = false
+        let calls = 0
+        ;(t.claims as any).hooks.request = () => {
+            calls++
+            return recovered ? Promise.resolve({number: 100, hash: '0x'}) : new Promise<BlockRef>(() => {})
+        }
+        await t.claims.request(0, 'latest', 'active').catch(() => {})
+        await t.claims.request(0, 'latest', 'active').catch(() => {})
+        recovered = true
+        t.claims.refresh(0, 'latest')
+        expect(calls).toBe(3)
+        await wait(0)
+        expect(t.claims.known(0, 'latest')).toBe(100)
     })
 })
