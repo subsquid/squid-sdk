@@ -182,6 +182,31 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         expect(fb.metrics().sourceLag).toBe(5)
     })
 
+    it('bounds the active claim in the reported source lag by what the source served', async () => {
+        // The active source's cached claim (100) is older than the blocks it went on to deliver
+        // (up to 130): at the tip the fallback does not refresh it. A source that delivered 130 can
+        // serve at least 130, so the reported source lag is 131 − 130 = 1, not 131 − 100 = 31. The
+        // chain tip (s1's claim) stays one block ahead of the stream, as when following the head.
+        let tip = 100
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; n <= req.to!; n++) {
+                    tip = n + 1
+                    yield batch([blk(n)])
+                }
+            },
+            {head: async () => ({number: 100, hash: '0x'})},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: tip, hash: '0x'})})
+        let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
+
+        await collect(fb.getStream({from: 100, to: 130}))
+        await fb.getHead()
+        expect(fb.metrics().sources[0].servedHeight).toBe(130)
+        expect(fb.metrics().sources[0].claimedHeight).toBe(100)
+        expect(fb.metrics().sourceLag).toBe(1)
+    })
+
     it('reports served and claimed heights per source in metrics()', async () => {
         let s0 = new MockSource(
             async function* () {

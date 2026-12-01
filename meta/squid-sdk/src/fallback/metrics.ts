@@ -90,7 +90,7 @@ export function fallbackMetricsSink(source: FallbackMetricsSource, prefix = 'sqd
                 name: `${prefix}_source_lag_blocks`,
                 help:
                     'Source lag: the best height another source claims, minus the height the active ' +
-                    'source claims (what the lag failover acts on)',
+                    'source claims or, if higher, the last block it delivered (what the lag failover acts on)',
                 registers: [registry],
                 collect() {
                     this.set(source.metrics().sourceLag)
