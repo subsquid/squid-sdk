@@ -292,7 +292,8 @@ export class FallbackStream<B> {
             // The source may claim the tip and still not deliver it. The boundary's own wait for
             // the active source's head is time spent on that source: the stream reads nothing
             // meanwhile, so the pace check has to see it.
-            let starved = await this.alive(this.starvedBySource(active, ref.deliveryLag, maxLag, waitedMs + head.waitedMs, consumerMs))
+            let waited = waitedMs + head.waitedMs
+            let starved = await this.alive(this.starvedBySource(active, ref.deliveryLag, maxLag, waited, consumerMs))
             if (starved != null) return {kind: 'fail', cause: starved}
         }
 
