@@ -9,8 +9,8 @@ export interface CapabilityProbeOptions {
     /**
      * Pauses (ms) before each retry of a slice that failed with a transient error (rate limited,
      * overloaded, a dropped connection; see `isTransientError`). Once they are used up, the probe
-     * reports a liveness failure, not a capability one. `[1000, 5000]` by default; `[]` does not
-     * retry.
+     * reports a liveness failure, not a capability one. A timeout is not retried. `[1000, 5000]` by
+     * default; `[]` does not retry.
      */
     retrySchedule?: number[]
 }
@@ -45,6 +45,10 @@ const DEFAULT_RETRY_SCHEDULE = [1000, 5000]
  * each pause of `retrySchedule`; if it still fails that way, the result is a *liveness* failure
  * (`cause.check === 'liveness'`), which the supervisor counts towards `livenessFailThreshold`
  * instead of condemning the source at once.
+ *
+ * A timeout, the probe's own `timeoutMs` or a request's, is not retried: it has already cost the
+ * whole wait, and a source that cannot serve the slice in that time is not capable of it for the
+ * stream either. It reports not-capable, as before.
  */
 export function makeCapabilityProbe<B>(
     source: DataSource<B>,

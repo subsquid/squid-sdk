@@ -125,6 +125,16 @@ describe('makeCapabilityProbe — transient errors', () => {
         expect(s.calls).toHaveLength(2)
     })
 
+    it('does not retry a request timeout: it is a capability failure, as before', async () => {
+        let s = new MockSource(async function* () {
+            throw Object.assign(new Error('request timed out after 30000 ms'), {name: 'HttpTimeoutError'})
+        })
+        let r = await makeCapabilityProbe(s, {retrySchedule: [1, 1]})(100)
+        expect(r.cause?.check).toBe('capability')
+        expect(r.cause?.reason).toBe('timeout')
+        expect(s.calls).toHaveLength(1)
+    })
+
     it.each([
         ['a JSON-RPC error', () => Object.assign(new Error('method not found'), {name: 'RpcError', code: -32601})],
         ['a client error other than 408 and 429', () => http(403)],

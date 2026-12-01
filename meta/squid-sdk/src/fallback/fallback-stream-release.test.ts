@@ -2,6 +2,7 @@ import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {safeReturn} from './async'
+import {FallbackDataSource} from './fallback'
 import {type TestBlock, MockSource, batch, blk, fallback, hang, wait} from './test-util'
 
 /**
@@ -125,6 +126,36 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(fb.health[0].state).not.toBe('unhealthy')
         expect(fb.switchCount).toBe(0)
         expect(fb.lag).toBe(0) // the gauges are not the ended stream's to write
+    })
+
+    it('aims no capability probe at the frontier of a stream that has ended', async () => {
+        // The boundary polls the standby s1, whose capability is unconfirmed. The stream ends while
+        // the poll is out; when s1 answers, the ended stream must not start s1's probe.
+        let answer!: (h: BlockRef) => void
+        let probes = 0
+        let s0 = new MockSource(async function* (req) {
+            for (let n = req.from; ; n++) yield batch([blk(n)])
+        })
+        let s1 = new MockSource(async function* () {}, {
+            head: () => new Promise<BlockRef>((resolve) => (answer = resolve)),
+        })
+        let fb = new FallbackDataSource<TestBlock>({
+            sources: [
+                {name: 's0', source: s0},
+                {name: 's1', source: s1, probeCapability: async () => (probes++, {ok: true})},
+            ],
+            getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
+            policy: {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, headPollTimeoutMs: null},
+        })
+        let it = fb.getStream({from: 5})[Symbol.asyncIterator]()
+        await it.next()
+        let pending = it.next() // the boundary waits for s1's head
+        await wait(10)
+        await it.return!()
+        await pending
+        answer({number: 6, hash: '0x'})
+        await wait(10)
+        expect(probes).toBe(0)
     })
 
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {

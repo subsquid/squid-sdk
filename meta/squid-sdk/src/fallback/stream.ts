@@ -253,6 +253,7 @@ export class FallbackStream<B> {
             this.starvation = undefined
         } else {
             let ref = await this.readReference(active)
+            if (this.released) return undefined // no further requests for a stream that has ended
             let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0)
             if (this.released) return undefined
             if (this.lagGrace(judgeLag({others: ref.others, frontier: this.frontier, maxLag, activeClaim: head.claim}))) {
@@ -359,6 +360,9 @@ export class FallbackStream<B> {
      */
     private async pollStandbys(which: number[], freshness: Freshness): Promise<(number | undefined)[]> {
         let heights = await Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', freshness)))
+        // The polls' liveness results stand (they are facts about the sources, whoever asked), but
+        // a stream that has ended aims no capability probe at its frontier.
+        if (this.released) return heights
         which.forEach((i, k) => {
             if (heights[k] != null) this.host.maybeProbeCapability(i, this.kind, this.frontier)
         })
