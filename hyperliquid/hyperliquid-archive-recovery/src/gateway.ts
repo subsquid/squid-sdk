@@ -157,6 +157,9 @@ export class GatewayRangeStream {
                 return fail(new GatewayError('notification without a result'))
             }
             let number = this.options.blockNumber(result)
+            if (!Number.isSafeInteger(number)) {
+                return fail(new GatewayError(`notification without a block number: ${JSON.stringify(number)}`))
+            }
             if (number < next) return // replayed after a reopen
             if (number > next) {
                 return fail(new GatewayError(`gateway skipped blocks ${next}..${number - 1}`))

@@ -141,6 +141,13 @@ describe('GatewayRangeStream', () => {
         expect(g.subscriptions).toEqual([0, 0])
     })
 
+    it('fails on a notification without a block number', async () => {
+        let g = await gateway((from, ws) => {
+            ws.send(notification('{"block_time":"t","events":[]}'))
+        })
+        await expect(collect(stream(g.url, {maxFailures: 1}).stream(0, 5))).rejects.toThrow('without a block number')
+    })
+
     it('fails on a rejected subscription', async () => {
         let server = new WebSocketServer({port: 0})
         await new Promise(resolve => server.once('listening', resolve))
