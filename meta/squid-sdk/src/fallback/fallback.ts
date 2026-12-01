@@ -1,9 +1,9 @@
 import {Logger, createLogger} from '@subsquid/logger'
-import {BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-source'
+import {BlockBatch, BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-source'
 import type {MetricsSink} from '@subsquid/util-internal-processor-tools'
 import {FiniteRange} from '@subsquid/util-internal-range'
 
-import {delay} from './async'
+import {delay, safeReturn} from './async'
 import {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
 import {SourceErrorInfo, capabilityFailure, classifyError} from './diagnostics'
@@ -132,6 +132,10 @@ export interface FallbackDataSourceOptions<B> {
  *   and when every source has failed this way, the stream stays on the least slow one;
  * - switch-up: a candidate must claim at least the frontier (minus `maxLagBlocks`);
  * - head delegation reports the *claim* of the source the stream is driving.
+ *
+ * **One stream at a time, ended explicitly.** Before reading another stream from the same
+ * instance, end the previous one: `return()` on its iterator, or `break` out of its `for await`
+ * loop. A new stream while the previous one is still open throws; see {@link getStream}.
  */
 export class FallbackDataSource<B> implements DataSource<B> {
     /** One record per source, see {@link SourceSlot}. Claims are kept in {@link Claims}. */
@@ -157,15 +161,15 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     /**
      * The most recently started stream (see {@link FallbackStream}): the one being read while
-     * `#streaming`. Metrics and head delegation read its kind, frontier and delivery state.
+     * it is `#current`. Metrics and head delegation read its kind, frontier and delivery state.
      */
     #lastStream: FallbackStream<B> | undefined
     /** Per source: what it claims it can serve, see {@link Claims}. */
     private claims: Claims
     /** Last source we drove, retained across an all-down gap so switch-counting stays correct. */
     #lastActive: number | undefined
-    /** A stream is being read, see {@link runStream}. */
-    #streaming = false
+    /** The stream being read, until it ends or its consumer calls `return()`, see {@link getStream}. */
+    #current: FallbackStream<B> | undefined
 
     constructor(options: FallbackDataSourceOptions<B>) {
         if (options.sources.length === 0) {
@@ -216,7 +220,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 return self.activeIndex
             },
             lastStream: () => this.#lastStream,
-            streaming: () => this.#streaming,
+            streaming: () => this.#current != null,
             selectActive: (sweep) => this.selectActive(sweep),
             waitAllDown: (since) => this.waitAllDown(since),
         })
@@ -271,12 +275,39 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
+    /**
+     * A stream of blocks from `req.from`, failing over between the sources.
+     *
+     * **One stream at a time, ended explicitly.** A `FallbackDataSource` reads one stream at a
+     * time (the active source, the gauges and head delegation all describe that stream). Before
+     * reading another stream from the same instance, end the previous one: break out of its
+     * `for await` loop, or call `return()` on its iterator. Reading a new stream while the previous
+     * one has not been ended throws; dropping an iterator without `return()` leaves it unended for
+     * good.
+     *
+     * ```ts
+     * for await (let batch of fallback.getStream({from: 100})) {
+     *     if (done(batch)) break // calls return(): the stream has ended
+     * }
+     * let it = fallback.getStream({from: 200})[Symbol.asyncIterator]()
+     * await it.next()
+     * await it.return!() // required before the next getStream() / getFinalizedStream()
+     * ```
+     *
+     * `return()` ends the stream at once, even while a `next()` is still waiting on a stalled
+     * source; that wait then ends without a batch. To read two streams at the same time, use one
+     * `FallbackDataSource` per stream.
+     */
     getStream(req: StreamRequest): BlockStream<B> {
-        return this.runStream(req, false)
+        return this.#open(req, 'latest')
     }
 
+    /**
+     * Like {@link getStream}, for finalized blocks. The same rule applies: end the previous stream
+     * with `return()` (or `break`) before reading another from this instance.
+     */
     getFinalizedStream(req: StreamRequest): BlockStream<B> {
-        return this.runStream(req, true)
+        return this.#open(req, 'finalized')
     }
 
     /**
@@ -325,24 +356,73 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * being read. A stream counts as being read from its first `next()` until it ends, fails or is
      * returned, so a second one throws on its first `next()` while the first is in that state.
      */
-    private async *runStream(req: StreamRequest, finalized: boolean): BlockStream<B> {
-        if (this.#streaming) {
-            throw new Error(
-                'FallbackDataSource drives one stream at a time: end the previous stream (break out ' +
-                    'of its for-await loop, or call return() on it) before reading another',
-            )
-        }
-        this.#streaming = true
-        try {
-            // Fresh per-stream state: a reused instance starting a later (far-behind-head) backfill
-            // must not inherit "reached the tip" from a previous run and false-fire on lag.
-            let stream = new FallbackStream(this.#host, req, finalized ? 'finalized' : 'latest')
-            this.#lastStream = stream
-            // Served heights are per stream: a new stream has not been served anything yet.
-            for (let slot of this.slots) slot.served = undefined
-            yield* stream.run()
-        } finally {
-            this.#streaming = false
+    /**
+     * The stream behind {@link getStream} / {@link getFinalizedStream}: an iterator whose `return()`
+     * ends the stream at once. An async generator's `return()` would queue behind a `next()` still
+     * waiting on a stalled source, so the instance would stay taken until that source answered,
+     * which a stalled one may never do. The stream starts with the first `next()`.
+     */
+    #open(req: StreamRequest, kind: HeightKind): BlockStream<B> {
+        let self = this
+        return {
+            [Symbol.asyncIterator]() {
+                let stream: FallbackStream<B> | undefined
+                let inner: AsyncIterator<BlockBatch<B>> | undefined
+                let ended = false
+                // Resolves when the stream ends, so a next() still waiting on a stalled source
+                // returns at once when its consumer calls return().
+                let onEnd!: () => void
+                let endedSignal = new Promise<IteratorResult<BlockBatch<B>>>((resolve) => {
+                    onEnd = () => resolve({done: true, value: undefined})
+                })
+                let end = () => {
+                    ended = true
+                    if (stream != null && self.#current === stream) self.#current = undefined
+                    stream?.release()
+                    onEnd()
+                }
+                return {
+                    async next(): Promise<IteratorResult<BlockBatch<B>>> {
+                        if (ended) return {done: true, value: undefined}
+                        if (inner == null) {
+                            if (self.#current != null) {
+                                ended = true
+                                throw new Error(
+                                    'FallbackDataSource reads one stream at a time, and the previous stream ' +
+                                        'has not been ended: break out of its for-await loop, or call return() ' +
+                                        'on its iterator, before reading another (see FallbackDataSource.getStream)',
+                                )
+                            }
+                            // Fresh per-stream state: a reused instance starting a later
+                            // (far-behind-head) backfill must not inherit "reached the tip" from a
+                            // previous run and false-fire on lag.
+                            stream = new FallbackStream(self.#host, req, kind)
+                            self.#current = stream
+                            self.#lastStream = stream
+                            // Served heights are per stream: a new stream has not been served anything yet.
+                            for (let slot of self.slots) slot.served = undefined
+                            inner = stream.run()[Symbol.asyncIterator]()
+                        }
+                        let it = inner
+                        try {
+                            let pending = it.next()
+                            pending.catch(() => {}) // ended meanwhile: its outcome belongs to nobody
+                            let r = await Promise.race([pending, endedSignal])
+                            if (r.done) end()
+                            return r.done ? {done: true, value: undefined} : r
+                        } catch (e) {
+                            end()
+                            throw e
+                        }
+                    },
+                    async return(): Promise<IteratorResult<BlockBatch<B>>> {
+                        end()
+                        // Not awaited: it queues behind a pending next() on a stalled source.
+                        if (inner != null) safeReturn(inner)
+                        return {done: true, value: undefined}
+                    },
+                }
+            },
         }
     }
 

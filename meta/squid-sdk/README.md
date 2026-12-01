@@ -85,6 +85,20 @@ Each source is a tagged config object. `portal` takes the same options as `DataS
 (`{url, network, …}`). `name` is optional — sources default to `${type}-${index}` in metrics/logs. The
 shared query is applied to **every** source, so they all fetch identical data.
 
+**One stream at a time, ended explicitly.** A `FallbackDataSource` reads one stream at a time: the
+active source, the metrics and the heads it reports all describe that stream. Before reading another
+stream from the same instance, end the previous one with `return()` on its iterator, or `break` out of
+its `for await` loop (which calls `return()`). The batch processor does this for you. Reading a new
+stream while the previous one has not been ended throws, and an iterator dropped without `return()` is
+never ended. `return()` ends the stream at once, even while a `next()` is waiting on a stalled source.
+To read two streams at the same time, build one fallback source per stream.
+
+```ts
+const it = source.getStream({from: 10_000_000})[Symbol.asyncIterator]()
+await it.next()
+await it.return!() // required before the next getStream() / getFinalizedStream() on `source`
+```
+
 An `rpc` source uses its `network` preset (or explicit `rpc`/`method` overrides) to enable block
 validation and pick the right trace/state-diff method. Without either — an unknown/omitted `network`
 and no overrides — validation is off and dataset parity with the Portal is **not guaranteed**; the

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: return() on a stream's iterator ends it at once, even while a next() waits on a stalled source, so a new stream can be read from the same instance (and a fallback nested in another recovers after the outer one abandons it); a new stream before the previous one was ended still throws, with an error that says how to end it",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

@@ -96,6 +96,12 @@ export class FallbackStream<B> {
     starvation?: StarvationWindow
     /** A starvation window on this stream found the active source fast enough: it showed its pace. */
     paceShown = false
+    /**
+     * Its consumer called `return()`. It may still be waiting inside a source's `next()`, which a
+     * `return()` cannot interrupt; when that wait ends it stops, without touching anything shared
+     * with the next stream (health, gauges, the active source), see {@link release}.
+     */
+    released = false
 
     constructor(
         private host: StreamHost<B>,
@@ -107,10 +113,19 @@ export class FallbackStream<B> {
         this.frontierHash = req.parentHash
     }
 
+    /**
+     * The consumer is done with this stream (`return()`). Called by the supervisor, which has
+     * already let a new stream start; this one stops at its next step.
+     */
+    release(): void {
+        this.released = true
+    }
+
     async *run(): BlockStream<B> {
         let host = this.host
         let sweep = new Sweep()
         for await (let active of host.selectActive(sweep)) {
+            if (this.released) return
             host.activate(active)
             this.delivered = false // nothing from this source yet
             this.awaitingSince = undefined
@@ -132,6 +147,8 @@ export class FallbackStream<B> {
                         this.awaitingSince = asked
                         let next = await this.nextWithStaleness(iterator, active)
                         this.awaitingSince = undefined
+                        // Released while waiting: whatever arrived belongs to nobody now.
+                        if (this.released) return
                         // Time the stream waited on the source for this batch; time at `yield`
                         // below is the consumer's and is not counted.
                         let waitedMs = host.policy.clock() - asked
@@ -188,6 +205,9 @@ export class FallbackStream<B> {
                     safeReturn(iterator)
                 }
             } catch (e) {
+                // Released: the error is likely the source's answer to our own abandoning of its
+                // stream, and in any case no longer this stream's to act on.
+                if (this.released) return
                 if (isForkException(e)) throw e // propagate; do NOT switch
                 host.condemn(active, classifyError('stream', e), sweep)
                 // re-select and resume from the served frontier on the next iteration
@@ -621,6 +641,8 @@ export class FallbackStream<B> {
             let tick = delay(this.host.policy.freshnessTickMs)
             let r = await Promise.race([settled, tick.promise.then(() => ({type: 'tick' as const}))])
             tick.cancel()
+            // Released while waiting: stop without writing the gauges, which belong to the next stream.
+            if (this.released) return {done: true, value: undefined}
 
             if (r.type === 'next') {
                 this.publishStaleness(0)
