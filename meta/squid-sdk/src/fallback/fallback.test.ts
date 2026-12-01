@@ -243,7 +243,8 @@ describe('FallbackDataSource — switch-up / recovery', () => {
         let fb = new FallbackDataSource<TestBlock>({
             sources: [ranked(s0, 's0'), ranked(s1, 's1')],
             getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
-            policy: {preferPrimary, cooldownMs: 1000, clock: () => now},
+            // Pins immediate switch-up; probation has its own tests.
+            policy: {preferPrimary, switchUpProbationMs: 0, cooldownMs: 1000, clock: () => now},
         })
         return {fb, s0, s1, recover: () => (now = 1000)}
     }
@@ -309,6 +310,7 @@ describe('FallbackDataSource — switch-up / recovery', () => {
             getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
             policy: {
                 preferPrimary: 'eager',
+                switchUpProbationMs: 0, // pins immediate switch-up; probation has its own tests
                 cooldownMs: 1000,
                 livenessRecoverThreshold: 1, // one good head poll is enough to recover
                 headTtlMs: 0,

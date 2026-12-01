@@ -121,6 +121,23 @@ of stalling the processor:
   `requestTimeout × (retryAttempts + 1)` so the client's own error fires first. It is separate from
   `headPollTimeoutMs` (default `500`), which only bounds head polls of the standby sources.
 
+**Switching back up.** With `preferPrimary: 'eager'` (the default) the stream moves back to a
+more-preferred source once it has recovered, at a batch boundary. A candidate must be `healthy` and its
+last answered head must be within `maxLagBlocks` of the last delivered block, and it must stay so for
+`switchUpProbationMs` (default `180_000`; `0` switches at once). A source that only just caught up,
+such as a dataset that advances in steps or an endpoint that recovers and fails again, is watched
+first, so one that falls back soon after costs no switch. A new stream (the processor opens one after
+every chain reorganisation) also stays on the source the last stream drove while the more-preferred one
+is on probation. Failover is never delayed.
+
+**Capability probe.** A standby with a capability probe (`setCapabilityProbe`, on by default) is
+`healthy` only once a one-block query at the stream's position succeeds on it. A probe that is rate
+limited, meets an overloaded endpoint or loses its connection is retried after 1 s and 5 s (the probe's
+`retrySchedule`). If it still fails that way, it counts as a liveness failure: the source stays
+eligible until `livenessFailThreshold` such failures in a row, and is probed again after `cooldownMs`.
+Only a probe that gets an answer saying the source cannot serve the query (a JSON-RPC error, a missing
+method) marks it `unhealthy` at once.
+
 Semantic debug call-frame validation is controlled by `rpc.callFrameValidation`: `off` skips the
 heuristic, `observe` logs violations while accepting the block, and `reject` retries/rejects a
 violating block. Standard-validation presets use `observe` so network-specific tracer behavior can

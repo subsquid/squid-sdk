@@ -57,7 +57,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             },
             {head: secondClaim, finalizedHead: secondClaim},
         )
-        let fb = fallback([s0, s1], {clock: () => now, ...policy})
+        let fb = fallback([s0, s1], {switchUpProbationMs: 0, clock: () => now, ...policy})
 
         let switches: {at: number; to: number}[] = []
         let onPrimaryMs = 0
@@ -238,6 +238,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
                 {head: claim},
             )
             let fb = fallback([s0, s1], {
+                switchUpProbationMs: 0,
                 clock: () => now,
                 reclaimBackoffMs: 60_000,
                 paceWindowMs: 20_000,
@@ -306,7 +307,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             },
             {head: claim},
         )
-        let fb = fallback([s0, s1], {clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
+        let fb = fallback([s0, s1], {switchUpProbationMs: 0, clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
 
         let last = 99
         for await (let b of fb.getStream({from: 100})) {
@@ -368,6 +369,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             {head: claim},
         )
         let fb = fallback([a, b, c], {
+            switchUpProbationMs: 0,
             clock: () => now,
             paceWindowMs: 20_000,
             cooldownMs: 1000,
@@ -406,7 +408,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             },
             {head: claim},
         )
-        let fb = fallback([s0, s1], {clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
+        let fb = fallback([s0, s1], {switchUpProbationMs: 0, clock: () => now, paceWindowMs: 20_000, cooldownMs: 1000})
 
         let got = numbers(await collect(fb.getStream({from: 100, to: 115})))
         expect(got[got.length - 1]).toBe(115)

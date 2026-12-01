@@ -6,7 +6,7 @@ import {FiniteRange} from '@subsquid/util-internal-range'
 import {delay, safeReturn} from './async'
 import {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
-import {SourceErrorInfo, capabilityFailure, classifyError} from './diagnostics'
+import {SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
@@ -14,7 +14,7 @@ import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePoli
 import {ReclaimBackoff} from './reclaim'
 import {Selector, Sweep} from './selector'
 import {HeadDelegation} from './heads'
-import {eligibleOthers, exhaust, keptAway} from './slots'
+import {eligibleOthers, exhaust, keptAway, onProbation} from './slots'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
@@ -75,10 +75,21 @@ export interface SourceSlot<B> {
     health: SourceHealth
     /** A capability probe is in flight: never fire a second one for this source. */
     probing: boolean
+    /**
+     * No capability probe before this time: the last one could not get an answer (rate limited,
+     * overloaded), and probing again at every standby poll would only add to that load.
+     */
+    probeNotBefore?: number
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
+    /**
+     * Since when this source, more preferred than the active one, has been seen able to continue
+     * the stream at every batch boundary, without a break; unset when it was not, or it is the
+     * active one. See `FallbackPolicy.switchUpProbationMs`.
+     */
+    switchUpQualifiedSince?: number
 }
 
 export interface RankedSource<B> {
@@ -130,7 +141,8 @@ export interface FallbackDataSourceOptions<B> {
  *   that showed its pace on the stream may be too slow for `slowdownGraceMs`. A source failed
  *   this way still claims the tip, so eager switch-up stays away from it for `reclaimBackoffMs`;
  *   and when every source has failed this way, the stream stays on the least slow one;
- * - switch-up: a candidate must claim at least the frontier (minus `maxLagBlocks`);
+ * - switch-up: a candidate's last answered claim must reach the frontier (minus `maxLagBlocks`),
+ *   at every boundary for `switchUpProbationMs`;
  * - head delegation reports the *claim* of the source the stream is driving.
  *
  * **One stream at a time, ended explicitly.** Before reading another stream from the same
@@ -268,6 +280,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 break
         }
         if (before !== 'unhealthy' && health.state === 'unhealthy') {
+            this.slots[i].switchUpQualifiedSince = undefined // fell back: its probation starts over
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
                 `fallback source "${name}" marked unhealthy: ${cause.detail}`,
@@ -336,10 +349,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
     private async *selectActive(sweep: Sweep): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
-            let active = this.selector.pick(sweep.skip(), keptAway(this.slots, this.policy.clock()))
+            let active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
-                active = this.selector.pick(sweep.skip(), keptAway(this.slots, this.policy.clock()))
+                active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             }
             if (active == null) {
                 this.clearActive()
@@ -349,6 +362,26 @@ export class FallbackDataSource<B> implements DataSource<B> {
             allDownSince = undefined
             yield active
         }
+    }
+
+    /**
+     * The sources selection passes over while another one is eligible: those kept away after
+     * failing to deliver (`reclaimBackoffMs`) and, with eager switch-up, those more preferred than
+     * the last source driven that are still on probation (`switchUpProbationMs`). Without the
+     * latter, every new stream would move up to a source switch-up is still watching.
+     *
+     * Probation applies only while the last source driven can still be taken (eligible, and not
+     * failed in this sweep), i.e. never to a failover: a stream whose source failed moves on at
+     * once, and keeps the preference order among the rest.
+     */
+    #passedOver(skip: ReadonlySet<number>): Set<number> {
+        let now = this.policy.clock()
+        let out = keptAway(this.slots, now)
+        let last = this.#lastActive
+        if (this.policy.preferPrimary === 'eager' && last != null && !skip.has(last) && this.selector.eligible(last)) {
+            for (let i of onProbation(this.slots, last, now, this.policy.switchUpProbationMs)) out.add(i)
+        }
+        return out
     }
 
     /**
@@ -433,6 +466,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private activate(i: number): void {
         if (this.#lastActive !== i) this.slots[i].reclaim.takenBack(this.policy.clock())
+        this.slots[i].switchUpQualifiedSince = undefined // driven, not a candidate
         this.setActive(i)
     }
 
@@ -540,6 +574,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         // Read from the caller's object at each probe, as before slots existed.
         let probe = slot.ranked.probeCapability
         if (!probe || slot.health.capabilityConfirmed || slot.probing) return
+        if (slot.probeNotBefore != null && this.policy.clock() < slot.probeNotBefore) return
 
         let claimed = this.claims.last(i, kind)?.height
         if (claimed == null) return // need a claim to clamp off the tip; skip until one is known
@@ -565,16 +600,29 @@ export class FallbackDataSource<B> implements DataSource<B> {
                     if (r.ok) {
                         slot.health.onCapability(true)
                     } else {
-                        this.failSource(i, r.cause ?? capabilityFailure('probe reported not-capable'))
+                        this.#probeFailed(i, r.cause ?? capabilityFailure('probe reported not-capable'))
                     }
                 },
-                (e) => this.failSource(i, classifyError('capability', e)),
+                // A custom probe that throws: a transient error (rate limited, overloaded, a dropped
+                // connection) is evidence about liveness, any other about capability.
+                (e) => this.#probeFailed(i, classifyError(isTransientError(e) ? 'liveness' : 'capability', e)),
             )
             .finally(() => {
                 slot.probing = false
             })
     }
 
+
+    /**
+     * A capability probe failed. One that could not get an answer (a liveness cause: the endpoint
+     * was rate limited or overloaded) counts towards `livenessFailThreshold`, and the next probe
+     * waits `cooldownMs`; the source keeps a capability it already confirmed. Any other cause says
+     * the source cannot serve the query, and condemns it at once.
+     */
+    #probeFailed(i: number, cause: SourceErrorInfo): void {
+        if (cause.check === 'liveness') this.slots[i].probeNotBefore = this.policy.clock() + this.policy.cooldownMs
+        this.failSource(i, cause)
+    }
 
     private setActive(i: number): void {
         // Count a switch against the last source we drove (not `activeIndex`, which is cleared to

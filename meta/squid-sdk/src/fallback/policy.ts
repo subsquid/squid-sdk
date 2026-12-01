@@ -8,6 +8,24 @@ export interface FallbackPolicy {
      */
     preferPrimary?: 'eager' | 'onFailureOnly'
     /**
+     * How long a more-preferred source has to look able to continue the stream, without a break,
+     * before eager switch-up moves to it: `healthy`, not kept away (`reclaimBackoffMs`), and its
+     * last answered head within `maxLagBlocks` of the served frontier, at every batch boundary in
+     * that time. A source that only just caught up (a dataset that advances in steps, an endpoint
+     * that recovers and drops again) is watched first rather than taken at once, so a source that
+     * falls back soon after costs no switch.
+     *
+     * The same applies when a new stream starts (the batch processor opens one after every chain
+     * reorganisation): a more-preferred source still on probation is passed over in favour of the
+     * source the last stream drove, as long as that one is eligible. Failover is not delayed: a
+     * stream whose source failed takes the next eligible source at once.
+     *
+     * `180_000` ms by default: more than `maxLagBlocks` (10) blocks of the slowest common block
+     * time (12 s), so a dataset that lands a step at the chain head has fallen back out of reach
+     * before it is reclaimed. `0` switches up as soon as a source qualifies.
+     */
+    switchUpProbationMs?: number
+    /**
      * When every source is unavailable: `null` (default) polls indefinitely until one recovers
      * (the no-downtime goal); a finite value waits that long then throws `AllSourcesDownError`.
      */
@@ -213,6 +231,7 @@ export type ResolvedPolicy = Required<FallbackPolicy>
 
 export const DEFAULT_POLICY: ResolvedPolicy = {
     preferPrimary: 'eager',
+    switchUpProbationMs: 180_000,
     allDownTimeoutMs: null,
     allDownPollMs: 1000,
     cooldownMs: 30_000,
@@ -242,6 +261,7 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
  */
 const NULLABLE: {[K in keyof FallbackPolicy]-?: null extends FallbackPolicy[K] ? true : false} = {
     preferPrimary: false,
+    switchUpProbationMs: false,
     allDownTimeoutMs: true,
     allDownPollMs: false,
     cooldownMs: false,

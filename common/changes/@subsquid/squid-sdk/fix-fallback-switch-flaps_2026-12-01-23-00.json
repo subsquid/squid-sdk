@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: eager switch-up judges a candidate by its last answered head, so a failed head request no longer lets a source far below the stream be reclaimed; a candidate is reclaimed only after it has qualified for `switchUpProbationMs` (3 minutes by default) without a break, and a new stream stays on the last source while the preferred one is on probation; a capability probe that is rate limited, overloaded or disconnected is retried, then counts as a liveness failure instead of marking the source unhealthy; time the consumer spends in getHead() between batches counts as time waited on the source in the pace check",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

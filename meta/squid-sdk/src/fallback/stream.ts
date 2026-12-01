@@ -90,6 +90,12 @@ export class FallbackStream<B> {
     delivered = false
     /** Since when the stream has been waiting on the source for a batch; unset while the consumer holds one. */
     awaitingSince: number | undefined
+    /**
+     * Time spent in `getHead()` / `getFinalizedHead()` while the consumer held the current batch
+     * (the batch processor asks for the head between batches). It is time waited on the sources,
+     * so the pace check moves it from the consumer's side to the source's, see {@link onHeadWait}.
+     */
+    headWaitMs = 0
     /** On a finalized stream: when the source lag was first seen above `maxLagBlocks`. */
     lagExceededSince?: number
     /** Open while the stream stays more than `maxLagBlocks` behind, see {@link StarvationWindow}. */
@@ -119,6 +125,14 @@ export class FallbackStream<B> {
      */
     release(): void {
         this.released = true
+    }
+
+    /**
+     * A head request made through the fallback took `ms`. Counted only while the consumer holds a
+     * batch: that is the time the pace check would otherwise charge to the consumer.
+     */
+    onHeadWait(ms: number): void {
+        if (this.awaitingSince == null && !this.released) this.headWaitMs += ms
     }
 
     async *run(): BlockStream<B> {
@@ -179,9 +193,13 @@ export class FallbackStream<B> {
                             this.deliveredHead = lastRef
                         }
                         let handedOver = host.policy.clock()
+                        this.headWaitMs = 0
                         yield batch
-                        // Time the consumer held the batch, as opposed to `waitedMs` above.
-                        let consumerMs = host.policy.clock() - handedOver
+                        // Time the consumer held the batch, as opposed to `waitedMs` above, less the
+                        // time it spent waiting for a head from the sources, which is theirs.
+                        let headWaitMs = Math.min(this.headWaitMs, host.policy.clock() - handedOver)
+                        let consumerMs = host.policy.clock() - handedOver - headWaitMs
+                        waitedMs += headWaitMs
 
                         // The resume frontier moves once the consumer asks for more (it took the batch).
                         if (lastRef) {
@@ -351,21 +369,36 @@ export class FallbackStream<B> {
     }
 
     /**
-     * The most-preferred `healthy` source above `active` that can continue the stream.
+     * The most-preferred `healthy` source above `active` that can continue the stream, and has
+     * been seen able to for `switchUpProbationMs` without a break.
      *
      * Claimed vs served, on purpose: the question is whether the candidate can serve the block
      * after the served frontier, so its claim is compared with the frontier, not with the active
      * source's claim. A candidate claiming more than `maxLagBlocks` below the frontier would park
      * the stream on a source with nothing to deliver (e.g. a Portal dataset that does not follow
      * the chain head); within that distance the lag trigger would leave it alone too, so a real-time
-     * source that trails by a block or two is still reclaimed. An unknown claim does not block it.
+     * source that trails by a block or two is still reclaimed.
+     *
+     * The claim is the candidate's last *answer*, however old (`Claims.known`), not the outcome of
+     * its last request: a head poll that failed or timed out says nothing about how far the source
+     * got, and taking it as "unknown" let a source parked far below the frontier be reclaimed. A
+     * source that never answered is not blocked by its claim.
      */
     private pickSwitchUpTarget(active: number): number | undefined {
-        let tolerance = this.host.policy.maxLagBlocks ?? 0
+        let host = this.host
+        let tolerance = host.policy.maxLagBlocks ?? 0
+        let probationMs = host.policy.switchUpProbationMs
+        let now = host.policy.clock()
         // Kept away: failed over for not delivering what it claims, so its claim says nothing new yet.
-        return this.host.selector.switchUpTarget(active, keptAway(this.host.slots, this.host.policy.clock()), (i) => {
-            let claimed = this.host.claims.last(i, this.kind)?.height
-            return claimed == null || claimed + tolerance >= this.frontier
+        return host.selector.switchUpTarget(active, keptAway(host.slots, now), (i) => {
+            let slot = host.slots[i]
+            let claimed = host.claims.known(i, this.kind)
+            if (claimed != null && claimed + tolerance < this.frontier) {
+                slot.switchUpQualifiedSince = undefined // fell back: its probation starts over
+                return false
+            }
+            slot.switchUpQualifiedSince ??= now
+            return now - slot.switchUpQualifiedSince >= probationMs
         })
     }
 

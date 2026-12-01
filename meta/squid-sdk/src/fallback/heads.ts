@@ -48,6 +48,18 @@ export class HeadDelegation<B> {
      * does the usual failover order (possibly the parked primary) take over.
      */
     async head(kind: HeightKind): Promise<BlockRef> {
+        // The consumer of the stream being read calls this between batches: the time it takes is
+        // spent waiting on the sources, not in the consumer, and the pace check has to see it so.
+        let stream = this.host.streaming() ? this.host.lastStream() : undefined
+        let started = this.host.policy.clock()
+        try {
+            return await this.#head(kind)
+        } finally {
+            stream?.onHeadWait(this.host.policy.clock() - started)
+        }
+    }
+
+    async #head(kind: HeightKind): Promise<BlockRef> {
         let streaming = this.host.activeIndex
         if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
 
