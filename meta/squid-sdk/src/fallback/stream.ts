@@ -208,6 +208,8 @@ export class FallbackStream<B> {
                         }
 
                         let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs)
+                        // Released while the boundary waited on the sources: its verdict is nobody's.
+                        if (this.released) return
                         if (verdict?.kind === 'fail') {
                             host.condemn(active, verdict.cause, sweep)
                             break
@@ -252,6 +254,7 @@ export class FallbackStream<B> {
         } else {
             let ref = await this.readReference(active)
             let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0)
+            if (this.released) return undefined
             if (this.lagGrace(judgeLag({others: ref.others, frontier: this.frontier, maxLag, activeClaim: head.claim}))) {
                 let detail = `fell behind the chain head by more than ${maxLag} blocks`
                 return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
@@ -269,6 +272,7 @@ export class FallbackStream<B> {
         // depend on that machinery.
         if (this.host.policy.preferPrimary === 'eager') {
             await this.probeHigherPreference(active)
+            if (this.released) return undefined
             let up = this.pickSwitchUpTarget(active)
             if (up != null) return {kind: 'switch_up', to: up}
         }
@@ -318,6 +322,7 @@ export class FallbackStream<B> {
      */
     private publishReference(others: number | undefined): number | undefined {
         let deliveryLag = others == null ? undefined : others - this.frontier
+        if (this.released) return deliveryLag // the gauges belong to the next stream now
         this.host.gauges.chainHead = others == null ? this.frontier : Math.max(others, this.frontier)
         this.host.gauges.lag = deliveryLag == null ? 0 : Math.max(0, deliveryLag)
         return deliveryLag
@@ -325,11 +330,13 @@ export class FallbackStream<B> {
 
     /** The one place the pace gauge is written: the last judged window while the stream is behind. */
     private publishPace(report: PaceReport | undefined): void {
+        if (this.released) return
         this.host.gauges.pace = report
     }
 
     /** The one place the staleness gauge is written. */
     private publishStaleness(elapsedMs: number): void {
+        if (this.released) return
         this.host.gauges.staleness = elapsedMs
     }
 
@@ -338,6 +345,7 @@ export class FallbackStream<B> {
      * is no fresher one to go to. Cleared on progress and on every failover.
      */
     private publishStall(stalled: boolean): void {
+        if (this.released) return
         this.host.gauges.chainStalled = stalled
     }
 
@@ -522,7 +530,9 @@ export class FallbackStream<B> {
         consumerMs: number,
     ): Promise<SourceErrorInfo | undefined> {
         let due = await this.advanceWindow(active, deliveryLag, maxLag, waitedMs, consumerMs)
-        return due == null ? undefined : this.judgeWindow(active, due.window, due.lag, maxLag)
+        // Judging moves the source's reclaim backoff, which is shared: not for a released stream.
+        if (due == null || this.released) return undefined
+        return this.judgeWindow(active, due.window, due.lag, maxLag)
     }
 
     /**

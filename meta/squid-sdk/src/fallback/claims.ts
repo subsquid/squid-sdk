@@ -27,7 +27,8 @@ interface SourceClaims {
     /**
      * Requests that have not settled, oldest first. A request that timed out still counts until it
      * settles, since the timeout does not cancel it. A caller joins the newest one nobody has given
-     * up on, instead of sending another; at most {@link MAX_UNSETTLED} are unsettled.
+     * up on and that is younger than the caller's own timeout, instead of sending another; at most
+     * {@link MAX_UNSETTLED} are unsettled.
      */
     unsettled: Unsettled[]
 }
@@ -204,27 +205,38 @@ export class Claims {
         if (this.fresh(i, kind, 'cached')) return
         let {unsettled} = this.#records[i][kind]
         // Someone is asking already, and has not given up on it: the answer will be recorded.
-        if (this.#joinable(unsettled) != null) return
+        if (this.#joinable(unsettled, undefined, this.#timeoutMs('active')) != null) return
         if (unsettled.length >= MAX_UNSETTLED) return
         void this.request(i, kind, 'active').catch(() => {})
     }
 
     /**
-     * The newest unsettled request nobody has given up on, sent at or after `since` if given, to
-     * join. A request a caller's timeout fired on is abandoned: a caller retrying after its timeout
-     * must not join the very request it gave up on.
+     * The newest unsettled request to join: nobody has given up on it, it was sent at or after
+     * `since` if given, and it has been out for less than the joining caller's `timeoutMs` (one that
+     * has already taken longer would most likely time the caller out, where a new request might
+     * answer). A request a caller's timeout fired on is abandoned: a caller retrying after its
+     * timeout must not join the very request it gave up on, but an older one still live may be.
      */
-    #joinable(unsettled: Unsettled[], since?: number): Unsettled | undefined {
-        let newest = unsettled[unsettled.length - 1]
-        if (newest == null || newest.abandoned) return undefined
-        if (since != null && newest.at < since) return undefined
-        return newest
+    #joinable(unsettled: Unsettled[], since: number | undefined, timeoutMs: number | null): Unsettled | undefined {
+        let now = this.policy.clock()
+        for (let k = unsettled.length - 1; k >= 0; k--) {
+            let u = unsettled[k]
+            if (since != null && u.at < since) return undefined // the older ones are older still
+            if (u.abandoned) continue
+            if (timeoutMs != null && now - u.at >= timeoutMs) return undefined
+            return u
+        }
+        return undefined
+    }
+
+    #timeoutMs(role: ClaimRole): number | null {
+        return role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
     }
 
     /** Send a request to source `i`'s head, or join one in flight; `undefined` at the bound. */
-    #start(i: number, kind: HeightKind, since?: number): Unsettled | undefined {
+    #start(i: number, kind: HeightKind, since: number | undefined, timeoutMs: number | null): Unsettled | undefined {
         let record = this.#records[i][kind]
-        let joined = this.#joinable(record.unsettled, since)
+        let joined = this.#joinable(record.unsettled, since, timeoutMs)
         if (joined != null) return joined
         if (record.unsettled.length >= MAX_UNSETTLED) return undefined
         let promise: Promise<BlockRef>
@@ -257,13 +269,13 @@ export class Claims {
 
     async #ask(i: number, kind: HeightKind, role: ClaimRole, since: number | undefined): Promise<BlockRef> {
         let record = this.#records[i][kind]
-        let timeoutMs = role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
-        let req = this.#start(i, kind, since)
+        let timeoutMs = this.#timeoutMs(role)
+        let req = this.#start(i, kind, since, timeoutMs)
         // At the bound: fail as if the request had, without sending another.
         let pending =
             req?.promise ??
             Promise.reject(new Error(`${TIMEOUT_LABEL[role]} not sent: ${MAX_UNSETTLED} earlier requests are still outstanding`))
-        let seq = req?.seq ?? ++this.#seq
+        let seq = req?.seq ?? 0
         let at = req?.at ?? this.policy.clock()
         try {
             let head = await withTimeout(pending, timeoutMs, () => {
@@ -282,7 +294,9 @@ export class Claims {
             if (role !== 'active') this.hooks.passed(i)
             return head
         } catch (e) {
-            if (role !== 'delegated' && seq > (record.claim?.seq ?? 0)) {
+            // A request not sent (at the bound) says nothing new about the source, and must not
+            // outrank the answers of the ones still out: it is not recorded.
+            if (req != null && role !== 'delegated' && seq > (record.claim?.seq ?? 0)) {
                 let now = this.policy.clock()
                 record.claim = {height: undefined, at: now, answeredAt: now, seq}
             }

@@ -92,6 +92,41 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(s0.calls).toHaveLength(s0Calls)
     })
 
+    it('does not act on a boundary verdict that comes after the stream was ended', async () => {
+        // At the boundary after block 5, the stream waits for s1's head (the lag reference). It is
+        // ended meanwhile. s1 then claims 1000, which would fail s0 over for lag (s0 claims 5): the
+        // ended stream must not condemn s0 or switch sources under the next stream.
+        let answer!: (h: BlockRef) => void
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n)])
+            },
+            {head: async () => ({number: 5, hash: '0x'})},
+        )
+        let s1 = new MockSource(async function* () {}, {
+            head: () => new Promise<BlockRef>((resolve) => (answer = resolve)),
+        })
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            maxStalenessMs: null,
+            headTtlMs: 0,
+            headPollTimeoutMs: null,
+            switchUpProbationMs: 0,
+        })
+        let it = fb.getStream({from: 5})[Symbol.asyncIterator]()
+        await it.next() // block 5
+        let pending = it.next() // the boundary waits for s1's head
+        await wait(10)
+        await it.return!()
+        expect(await pending).toEqual({done: true, value: undefined})
+        answer({number: 1000, hash: '0x'})
+        await wait(10)
+
+        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.switchCount).toBe(0)
+        expect(fb.lag).toBe(0) // the gauges are not the ended stream's to write
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup

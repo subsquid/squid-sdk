@@ -353,3 +353,72 @@ describe('Claims', () => {
         expect(t.claims.known(0, 'latest')).toBe(100)
     })
 })
+
+describe('Claims — joining and the bound, with requests the test settles', () => {
+    // Every request returns a promise the test settles by hand; the clock is the test's.
+    function manual(opts: {headPollTimeoutMs?: number; activeHeadTimeoutMs?: number} = {}) {
+        let now = 1000
+        let pending: {resolve: (h: BlockRef) => void; reject: (e: Error) => void}[] = []
+        let claims = new Claims(
+            1,
+            {
+                headTtlMs: 0,
+                headPollTimeoutMs: opts.headPollTimeoutMs ?? 500,
+                activeHeadTimeoutMs: opts.activeHeadTimeoutMs ?? 60_000,
+                clock: () => now,
+            },
+            {
+                request: () => new Promise<BlockRef>((resolve, reject) => pending.push({resolve, reject})),
+                passed: () => {},
+                failed: () => {},
+            },
+        )
+        return {claims, pending, advance: (ms: number) => (now += ms)}
+    }
+
+    it('joins an older live request when the newest was given up on', async () => {
+        let t = manual({headPollTimeoutMs: 20})
+        let first = t.claims.request(0, 'latest', 'active') // live, 60 s timeout
+        // A coeval standby read may not join `first` (sent before it): it sends its own and gives up.
+        t.advance(1)
+        await t.claims.get(0, 'latest', 'standby', 1001) // times out after 20 ms of real time
+        expect(t.pending).toHaveLength(2)
+        let joiner = t.claims.request(0, 'latest', 'active')
+        expect(t.pending).toHaveLength(2) // joined `first`, no third request
+        t.pending[0].resolve({number: 7, hash: '0x'})
+        expect((await joiner).number).toBe(7)
+        await first
+    })
+
+    it('does not join a request older than the caller’s own timeout', async () => {
+        let t = manual({headPollTimeoutMs: 500})
+        let active = t.claims.request(0, 'latest', 'active')
+        t.advance(600) // out for longer than a standby poll may wait
+        let poll = t.claims.get(0, 'latest', 'standby', 'cached')
+        expect(t.pending).toHaveLength(2) // a request of its own
+        t.pending[1].resolve({number: 9, hash: '0x'})
+        expect(await poll).toBe(9)
+        t.pending[0].resolve({number: 8, hash: '0x'})
+        await active
+    })
+
+    it('does not let a request refused at the bound hide a later answer of one still out', async () => {
+        let t = manual({headPollTimeoutMs: 10})
+        // Two requests given up on, and a live one from a caller that waits longer.
+        t.advance(1)
+        await t.claims.get(0, 'latest', 'standby', 1001)
+        t.advance(1)
+        await t.claims.get(0, 'latest', 'standby', 1002)
+        let live = t.claims.request(0, 'latest', 'active')
+        expect(t.pending).toHaveLength(MAX_UNSETTLED)
+        // A read coeval with a later one may not join the live request (sent before it), and may
+        // not send another: it fails without a request.
+        let since = t.advance(100)
+        expect(await t.claims.get(0, 'latest', 'standby', since)).toBeUndefined()
+        expect(t.pending).toHaveLength(MAX_UNSETTLED)
+        // The live request answers: that is the source's claim now.
+        t.pending[MAX_UNSETTLED - 1].resolve({number: 42, hash: '0x'})
+        await live
+        expect(t.claims.last(0, 'latest')?.height).toBe(42)
+    })
+})

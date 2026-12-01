@@ -143,9 +143,12 @@ export function isTransientError(err: unknown): boolean {
     let e = err as any
     if (e == null) return false
     if (e.name === 'HttpError' && typeof e.response?.status === 'number') {
+        // A 500 with a JSON-RPC body is the node answering; any other 500 is a proxy failing.
+        if (e.response.status === 500) return !isJsonRpcBody(e.response.body)
         return TRANSIENT_HTTP_STATUS.has(e.response.status)
     }
-    if (e.name === 'HttpTimeoutError' || e.name === 'RpcConnectionError') return true
+    // RetryError: a result validator asked the client to try again.
+    if (e.name === 'HttpTimeoutError' || e.name === 'RpcConnectionError' || e.name === 'RetryError') return true
     // node-fetch: a request that failed below HTTP ("request to … failed, reason: socket hang up").
     if (e.name === 'FetchError' && e.type === 'system') return true
     if (typeof e.code === 'string' && TRANSIENT_SOCKET_CODES.has(e.code)) return true
@@ -154,6 +157,22 @@ export function isTransientError(err: unknown): boolean {
         return /rate limit|execution timeout|request.*timed out/i.test(e.message)
     }
     return false
+}
+
+/** Whether an HTTP body is a JSON-RPC response (or a batch of them), as the RPC client judges it. */
+function isJsonRpcBody(body: unknown): boolean {
+    let json = body
+    if (typeof body === 'string' || (typeof Buffer !== 'undefined' && Buffer.isBuffer(body))) {
+        try {
+            json = JSON.parse(body.toString())
+        } catch {
+            return false
+        }
+    }
+    let responses = Array.isArray(json) ? json : [json]
+    return responses.some(
+        (r) => r != null && typeof r === 'object' && ('jsonrpc' in r || 'id' in r) && ('result' in r || 'error' in r),
+    )
 }
 
 /** Build a {@link SourceErrorInfo} for an internal freshness trip that has no thrown error. */

@@ -44,7 +44,7 @@ const DEFAULT_RETRY_SCHEDULE = [1000, 5000]
  * the endpoint did not get to answer whether it can serve the slice. The slice is retried after
  * each pause of `retrySchedule`; if it still fails that way, the result is a *liveness* failure
  * (`cause.check === 'liveness'`), which the supervisor counts towards `livenessFailThreshold`
- * instead of condemning the source at once and dropping its confirmed capability.
+ * instead of condemning the source at once.
  */
 export function makeCapabilityProbe<B>(
     source: DataSource<B>,

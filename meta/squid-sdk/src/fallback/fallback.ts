@@ -614,10 +614,11 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
 
     /**
-     * A capability probe failed. One that could not get an answer (a liveness cause: the endpoint
-     * was rate limited or overloaded) counts towards `livenessFailThreshold`, and the next probe
-     * waits `cooldownMs`; the source keeps a capability it already confirmed. Any other cause says
-     * the source cannot serve the query, and condemns it at once.
+     * A capability probe failed. The probe runs only while the source's capability is unconfirmed.
+     * One that could not get an answer (a liveness cause: the endpoint was rate limited or
+     * overloaded) counts towards `livenessFailThreshold` like a failed head poll, rather than
+     * condemning the source at once, and the next probe waits `cooldownMs`. Any other cause says the
+     * source cannot serve the query, and condemns it at once.
      */
     #probeFailed(i: number, cause: SourceErrorInfo): void {
         if (cause.check === 'liveness') this.slots[i].probeNotBefore = this.policy.clock() + this.policy.cooldownMs
