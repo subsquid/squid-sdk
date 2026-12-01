@@ -124,6 +124,12 @@ describe('HyperliquidArchive gaps and the end of the data', () => {
         await expect(read(fs, 12, 25)).rejects.toThrow(assert.AssertionError)
     })
 
+    it('fails when the next file overlaps blocks already read', async () => {
+        // file 10 holds 11..20; file 15 starts at 16
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20], ['s2', 'd1', 16, 30]])
+        await expect(read(fs, 12, 25)).rejects.toThrow(assert.AssertionError)
+    })
+
     it('ends without an error after the last file', async () => {
         let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20]])
         expect(await read(fs, 5, 100)).toEqual(range(5, 20))

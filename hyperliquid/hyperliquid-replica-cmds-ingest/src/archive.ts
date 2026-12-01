@@ -96,6 +96,10 @@ export class HyperliquidArchive {
             if (rawChunk.block > nextBlock) {
                 return {kind: 'gap', next: nextBlock, until: rawChunk.block - 1, before: chunks[i - 1], after: rawChunk}
             }
+            if (nextBlock > from) {
+                // once blocks were served, the next file must continue them, not overlap them
+                assert.equal(rawChunk.block, nextBlock)
+            }
             let path = getChunkPath(rawChunk)
             let known = this.lastBlocks.get(path)
             if (known != null && known < nextBlock) continue
