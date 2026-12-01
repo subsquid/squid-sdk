@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-rpc",
+      "comment": "hash an OP Stack deposit receipt without `depositReceiptVersion` (before Canyon) as a plain typed receipt in the receipts root, as op-geth does",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/evm-rpc"
+}
