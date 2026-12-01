@@ -251,8 +251,31 @@ export class Claims {
         let settled = () => {
             record.unsettled = record.unsettled.filter((u) => u !== started)
         }
-        promise.then(settled, settled)
+        promise.then((head) => {
+            settled()
+            // Every caller gave up before it came, but it is still what the source said: a source
+            // slower than the standby timeout supplies a claim this way rather than none. It
+            // counts for no caller's liveness: they have reported their timeouts.
+            if (started.abandoned) this.#recordAnswer(record, started, head)
+        }, settled)
         return started
+    }
+
+    /**
+     * Record `head`, the answer of request `req`, unless a request started after it has been
+     * recorded already (see {@link request}). Idempotent: the same answer recorded twice changes
+     * nothing.
+     */
+    #recordAnswer(record: SourceClaims, req: {seq: number; at: number}, head: BlockRef): void {
+        let recorded = record.claim
+        if (recorded == null || req.seq > recorded.seq || (req.seq === recorded.seq && recorded.height == null)) {
+            record.claim = {height: head.number, at: req.at, answeredAt: this.policy.clock(), seq: req.seq}
+        }
+        if (record.highest == null || head.number > record.highest.number) record.highest = head
+        if (req.seq > record.knownSeq) {
+            record.known = head
+            record.knownSeq = req.seq
+        }
     }
 
     /**
@@ -282,15 +305,7 @@ export class Claims {
                 if (req != null) req.abandoned = true
                 return new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`)
             })
-            let recorded = record.claim
-            if (recorded == null || seq > recorded.seq || (seq === recorded.seq && recorded.height == null)) {
-                record.claim = {height: head.number, at, answeredAt: this.policy.clock(), seq}
-            }
-            if (record.highest == null || head.number > record.highest.number) record.highest = head
-            if (seq > record.knownSeq) {
-                record.known = head
-                record.knownSeq = seq
-            }
+            this.#recordAnswer(record, {seq, at}, head)
             if (role !== 'active') this.hooks.passed(i)
             return head
         } catch (e) {

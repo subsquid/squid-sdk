@@ -422,3 +422,29 @@ describe('Claims — joining and the bound, with requests the test settles', () 
         expect(t.claims.last(0, 'latest')?.height).toBe(42)
     })
 })
+
+describe('Claims — an answer that comes after every caller gave up', () => {
+    it('records it as the source’s claim, without counting it for liveness', async () => {
+        let resolve!: (h: BlockRef) => void
+        let passed = 0
+        let failed = 0
+        let claims = new Claims(
+            1,
+            {headTtlMs: 60_000, headPollTimeoutMs: 10, activeHeadTimeoutMs: 60_000, clock: () => 1000},
+            {
+                request: () => new Promise<BlockRef>((r) => (resolve = r)),
+                passed: () => passed++,
+                failed: () => failed++,
+            },
+        )
+        expect(await claims.get(0, 'latest', 'standby', 'cached')).toBeUndefined() // timed out
+        expect(failed).toBe(1)
+        resolve({number: 42, hash: '0x'})
+        await wait(0)
+        expect(claims.known(0, 'latest')).toBe(42)
+        expect(claims.last(0, 'latest')?.height).toBe(42)
+        // Cached now: the next read needs no request.
+        expect(await claims.get(0, 'latest', 'standby', 'cached')).toBe(42)
+        expect(passed).toBe(0)
+    })
+})
