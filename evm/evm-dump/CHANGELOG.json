@@ -2,6 +2,31 @@
   "name": "@subsquid/evm-dump",
   "entries": [
     {
+      "version": "0.5.0",
+      "tag": "@subsquid/evm-dump_v0.5.0",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fixed debug trace transaction membership checks and restricted missing Polygon traces to state-sync transactions."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Reject blocks whose trace_replayBlockTransactions answer misses or repeats transactions, retrying them instead of failing on them when written (--trace-replay-completeness, default reject)"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.4.0` to `0.5.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.1` to `0.2.2`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.0",
       "tag": "@subsquid/evm-dump_v0.4.0",
       "date": "Fri, 20 Nov 2026 14:01:48 GMT",

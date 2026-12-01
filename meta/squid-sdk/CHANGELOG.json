@@ -2,6 +2,88 @@
   "name": "@subsquid/squid-sdk",
   "entries": [
     {
+      "version": "0.8.0",
+      "tag": "@subsquid/squid-sdk_v0.8.0",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "fallback: the longest a source failed over for not delivering is kept away is the new `maxReclaimBackoffMs` policy option (8 hours by default, as before with the default `reclaimBackoffMs`), instead of a fixed 16 times `reclaimBackoffMs`"
+          },
+          {
+            "comment": "fallback: the waiting on a source over which its pace is judged is the new `paceWindowMs` policy option (180 s by default, `null` turns the pace check off), no longer the second meaning of `maxStalenessMs`, which now only bounds a single outstanding request"
+          },
+          {
+            "comment": "fallback: `rpc` sources built by the EVM and Solana fallback builders retry a request twice by default (`retryAttempts: 2`) after a dropped connection, a rate limit or a failing gateway, but never after a timeout (`retryTimeouts: false`), so one dropped connection no longer costs a failover; standalone RPC sources keep their defaults; new `retryTimeouts` option on EVM and Solana RPC sources, and `requestTimeout` and `retryAttempts` on Solana ones; Solana `rpc` fallback sources default to a 30 s request timeout, like EVM ones, so a hung endpoint fails over instead of stalling; the optional `@subsquid/evm-rpc` and `@subsquid/solana-rpc` peers are now `^0.5.0` and `^1.1.4`, the releases that leave timeouts (proxied ones too, on EVM) out of their batch halving"
+          },
+          {
+            "comment": "fallback: the lag trigger no longer latches per stream. A source whose head trails the others' by more than `maxLagBlocks` is failed over once the stream has read it to within `maxLagBlocks` of its head: a source that lags but keeps advancing is now left on `lag` at once, and a source with a backlog left keeps the stream until it is read"
+          },
+          {
+            "comment": "fallback: fail over a source that claims the chain tip but does not deliver it fast enough: while the stream stays more than `maxLagBlocks` behind, each `maxStalenessMs` of waiting on the source is judged on the source's, the chain's and the consumer's rates (the source must let the stream outpace the chain, with a consumer slower than the new `consumerHeadroom` times the chain's rate, 2 by default, reported as the bottleneck instead); every judgement is logged with its rates and exported as the new `sqd_fallback_pace_*` gauges, and a source failed this way carries the reason `no_delivery`, `slower_than_chain` or `too_slow_for_pipeline`; a source that showed its pace may be too slow for the new `slowdownGraceMs` (15 minutes by default); the fallback stays away from a source failed this way for the new `reclaimBackoffMs` (30 minutes by default, doubling on repeats), and when every source has failed this way it stays on the fastest; a FallbackDataSource now reads one stream at a time and throws when a second is read while the first is open"
+          },
+          {
+            "comment": "fallback: eager switch-up judges a candidate by its last answered head, so a failed head request no longer lets a source far below the stream be reclaimed; a candidate is reclaimed only after it has qualified for `switchUpProbationMs` (3 minutes by default) without a break, and a new stream stays on the last source while the preferred one is on probation; a capability probe that is rate limited, overloaded or disconnected is retried, then counts as a liveness failure instead of marking the source unhealthy; time the consumer spends in getHead() between batches counts as time waited on the source in the pace check"
+          }
+        ],
+        "patch": [
+          {
+            "comment": "EVM RPC source: match `where` filters case-insensitively, as Portal and `@subsquid/evm-processor` do, so a checksummed address or upper-case topic no longer drops every matching item"
+          },
+          {
+            "comment": "fallback: a backfill no longer waits for the active source's head at every batch boundary. The lag trigger reads the source's last answer as a lower bound and asks again only when that leaves the stream no backlog or after an empty batch; claims are cached from when they were answered, so a slow head is not stale on arrival; a failed answer is reused for `headTtlMs`; a source that has never answered is asked in the background, at most one request at a time; and a boundary's wait for the head counts as time waited on the source in the pace check"
+          },
+          {
+            "comment": "fallback: a source whose head requests fail is no longer marked unhealthy by head delegation while its stream delivers (it has delivered on the stream and no request to it has been outstanding for `maxStalenessMs`); the other sources answer the processor's head requests for it, without waiting on its failing head, until a background request gets an answer from it again; if none can, the processor gets the highest head any source has answered with, and waits as when every source is down if none ever has"
+          },
+          {
+            "comment": "fallback: callers of a source's head request join one already in flight instead of sending another, and at most three per source and head kind are unsettled; a head that never settles no longer collects a request every time it is polled"
+          },
+          {
+            "comment": "fallback: fail over from a source that stops at its own head far behind the chain tip (e.g. a Portal dataset without real-time data) once a fresher source is more than `maxLagBlocks` ahead, on both the unfinalized and the finalized stream (the latter against the other sources' finalized heads, after a new `finalizedLagGraceMs` grace period, 60 s by default); eager switch-up skips a source whose head trails the committed frontier by more than `maxLagBlocks`; `getHead()`/`getFinalizedHead()` ask the source the stream is driving first"
+          },
+          {
+            "comment": "fallback: tell served heights (blocks a source delivered) from claimed heights (its head endpoints) everywhere; the lag failover now compares the active source's claim with the other sources' claims, so a consumer slower than a healthy source no longer fails it over; new gauges `sqd_fallback_source_lag_blocks`, `sqd_fallback_source_served_height` and `sqd_fallback_source_claimed_height`"
+          },
+          {
+            "comment": "fallback: return() on a stream's iterator ends it at once, even while a next() waits on a stalled source, so a new stream can be read from the same instance (and a fallback nested in another recovers after the outer one abandons it); a new stream before the previous one was ended still throws, with an error that says how to end it"
+          },
+          {
+            "comment": "fallback: a head answer that arrives after every caller gave up on it is recorded, so a standby slower than headPollTimeoutMs still supplies a claim"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.1` to `0.2.2`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.4.0` to `0.5.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-rpc\" from `^1.1.3` to `1.1.4`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-normalization\" from `^1.1.0` to `1.2.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.1` to `0.2.2`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.5.0` to `0.5.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-rpc\" from `^1.1.4` to `1.1.4`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-normalization\" from `^1.1.0` to `1.2.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.7.2",
       "tag": "@subsquid/squid-sdk_v0.7.2",
       "date": "Tue, 24 Nov 2026 13:12:47 GMT",

@@ -2,6 +2,18 @@
   "name": "@subsquid/hyperliquid-fills-ingest",
   "entries": [
     {
+      "version": "0.0.5",
+      "tag": "@subsquid/hyperliquid-fills-ingest_v0.0.5",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "cold-start chunk search sorts the first and last date folders by hour, so a listing with `10.lz4` before `7.lz4` no longer hides the hour that holds the resume block"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.0.4",
       "tag": "@subsquid/hyperliquid-fills-ingest_v0.0.4",
       "date": "Wed, 11 Nov 2026 17:34:29 GMT",

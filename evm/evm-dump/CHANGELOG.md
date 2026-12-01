@@ -1,6 +1,17 @@
 # Change Log - @subsquid/evm-dump
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 0.5.0
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Minor changes
+
+- Reject blocks whose trace_replayBlockTransactions answer misses or repeats transactions, retrying them instead of failing on them when written (--trace-replay-completeness, default reject)
+
+### Patches
+
+- Fixed debug trace transaction membership checks and restricted missing Polygon traces to state-sync transactions.
 
 ## 0.4.0
 Fri, 20 Nov 2026 14:01:48 GMT

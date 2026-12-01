@@ -1,6 +1,13 @@
 # Change Log - @subsquid/solana-ingest
 
-This log was last generated on Tue, 10 Nov 2026 07:49:45 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 1.0.2
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Patches
+
+- Carry the block log format over to blocks that show none (e.g. votes only), so v1.3-era vote blocks map without warnings
 
 ## 1.0.1
 Tue, 10 Nov 2026 07:49:45 GMT

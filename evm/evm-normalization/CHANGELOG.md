@@ -1,6 +1,13 @@
 # Change Log - @subsquid/evm-normalization
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 0.2.2
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Patches
+
+- `toRawBlock`: store Bor's derived state-sync transaction without a trace replay instead of failing an assertion, and name the transaction when another replay is missing
 
 ## 0.2.1
 Fri, 20 Nov 2026 14:01:48 GMT

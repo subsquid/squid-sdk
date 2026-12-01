@@ -1,6 +1,13 @@
 # Change Log - @subsquid/rpc-client
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 4.19.0
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Minor changes
+
+- add a `retryTimeouts` option (default `true`): with `false`, a request that timed out (on the client, or reported by the node or a gateway: HTTP 408, 504, 524, a JSON-RPC execution or request timeout) is rejected at once instead of retried; new `isTimeoutError()` says what counts as one; `isUnretriedTimeout()` tells a layer that retries on top of the client (by splitting a batch, say) to leave such a timeout alone too
 
 ## 4.18.0
 Fri, 20 Nov 2026 14:01:48 GMT

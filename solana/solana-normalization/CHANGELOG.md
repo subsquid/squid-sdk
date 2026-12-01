@@ -1,6 +1,13 @@
 # Change Log - @subsquid/solana-normalization
 
-This log was last generated on Mon, 14 Sep 2026 10:05:38 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 1.2.0
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Minor changes
+
+- Support the v1.3 Solana log format (`Call BPF program`, `BPF program consumed N of M units`, `BPF program X success|failed`); `mapRpcBlock` takes an optional log format hint, `getBlockLogFormat` detects it
 
 ## 1.1.0
 Mon, 14 Sep 2026 10:05:38 GMT

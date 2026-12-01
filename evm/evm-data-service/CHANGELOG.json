@@ -2,6 +2,29 @@
   "name": "@subsquid/evm-data-service",
   "entries": [
     {
+      "version": "0.4.0",
+      "tag": "@subsquid/evm-data-service_v0.4.0",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Warn about blocks whose trace_replayBlockTransactions answer misses or repeats transactions (--trace-replay-completeness, default observe)"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.4.0` to `0.5.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.1` to `0.2.2`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.1",
       "tag": "@subsquid/evm-data-service_v0.3.1",
       "date": "Fri, 20 Nov 2026 14:01:48 GMT",

@@ -1,6 +1,18 @@
 # Change Log - @subsquid/evm-rpc
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 0.5.0
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Minor changes
+
+- `EvmRpcClient.isTimeoutError()` also recognises timeouts a proxy reports in its own terms (a nested `ErrEndpointRequestTimeout` or `ErrFailsafeTimeoutExceeded` cause, a timeout message, including in an HTTP 500 batch answer), so `retryTimeouts: false` leaves them out of the retries too; and a batch that timed out is not retried in halves when the client does not retry timeouts
+- Check that trace_replayBlockTransactions returned exactly one replay for every transaction (traceReplayCompleteness: off|observe|reject, off by default); an unmatchable replay entry now marks the block invalid instead of failing an assertion
+
+### Patches
+
+- Fixed debug trace transaction membership checks and restricted missing Polygon traces to state-sync transactions.
 
 ## 0.4.0
 Fri, 20 Nov 2026 14:01:48 GMT

@@ -2,6 +2,18 @@
   "name": "@subsquid/solana-normalization",
   "entries": [
     {
+      "version": "1.2.0",
+      "tag": "@subsquid/solana-normalization_v1.2.0",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Support the v1.3 Solana log format (`Call BPF program`, `BPF program consumed N of M units`, `BPF program X success|failed`); `mapRpcBlock` takes an optional log format hint, `getBlockLogFormat` detects it"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.1.0",
       "tag": "@subsquid/solana-normalization_v1.1.0",
       "date": "Mon, 14 Sep 2026 10:05:38 GMT",

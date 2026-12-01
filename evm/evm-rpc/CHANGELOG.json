@@ -2,6 +2,34 @@
   "name": "@subsquid/evm-rpc",
   "entries": [
     {
+      "version": "0.5.0",
+      "tag": "@subsquid/evm-rpc_v0.5.0",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fixed debug trace transaction membership checks and restricted missing Polygon traces to state-sync transactions."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "`EvmRpcClient.isTimeoutError()` also recognises timeouts a proxy reports in its own terms (a nested `ErrEndpointRequestTimeout` or `ErrFailsafeTimeoutExceeded` cause, a timeout message, including in an HTTP 500 batch answer), so `retryTimeouts: false` leaves them out of the retries too; and a batch that timed out is not retried in halves when the client does not retry timeouts"
+          },
+          {
+            "comment": "Check that trace_replayBlockTransactions returned exactly one replay for every transaction (traceReplayCompleteness: off|observe|reject, off by default); an unmatchable replay entry now marks the block invalid instead of failing an assertion"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.0",
       "tag": "@subsquid/evm-rpc_v0.4.0",
       "date": "Fri, 20 Nov 2026 14:01:48 GMT",

@@ -1,6 +1,13 @@
 # Change Log - @subsquid/evm-data-service
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+
+## 0.4.0
+Tue, 01 Dec 2026 16:59:53 GMT
+
+### Minor changes
+
+- Warn about blocks whose trace_replayBlockTransactions answer misses or repeats transactions (--trace-replay-completeness, default observe)
 
 ## 0.3.1
 Fri, 20 Nov 2026 14:01:48 GMT

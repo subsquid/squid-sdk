@@ -2,6 +2,26 @@
   "name": "@subsquid/solana-rpc",
   "entries": [
     {
+      "version": "1.1.4",
+      "tag": "@subsquid/solana-rpc_v1.1.4",
+      "date": "Tue, 01 Dec 2026 16:59:53 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "a batch that timed out is not retried in halves when the client does not retry timeouts (`retryTimeouts: false`)"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.18.0` to `4.19.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.1.3",
       "tag": "@subsquid/solana-rpc_v1.1.3",
       "date": "Fri, 20 Nov 2026 14:01:48 GMT",
