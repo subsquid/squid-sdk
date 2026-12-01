@@ -1,7 +1,7 @@
 import * as http from 'node:http'
 import type {AddressInfo} from 'node:net'
 import {HttpError, HttpResponse} from '@subsquid/http-client'
-import {RetryError, RpcError} from '@subsquid/rpc-client'
+import {RetryError, RpcClient, RpcError} from '@subsquid/rpc-client'
 import {DataValidationError} from '@subsquid/util-internal-validation'
 import {afterEach, beforeEach, describe, expect, it} from 'vitest'
 import {Rpc} from '../src/rpc'
@@ -567,5 +567,56 @@ describe('Rpc result validation', () => {
             hash: BLOCK.hash,
         })
         expect(rpcClient.getMetrics().retriedErrors).toEqual({no_result: 1})
+    })
+})
+
+
+describe('EvmRpcClient.isTimeoutError', () => {
+    let client = new EvmRpcClient({url: 'http://localhost:1', log: null})
+
+    it.each([
+        ['a proxy whose upstream timed out', proxyError(-32603, 'gave up retrying on network-level after 30s', {
+            code: 'ErrEndpointRequestTimeout',
+        })],
+        ['a proxy timeout policy', new RpcError({
+            code: -32603,
+            message: 'failsafe timeout policy exceeded on network-level after 30s: dynamic timeout exceeded',
+        })],
+        ['a proxy whose own deadline ran out', proxyError(-32603, 'gave up retrying on network-level after 30s', {
+            code: 'ErrFailsafeTimeoutExceeded',
+        })],
+    ])('counts %s, which it also retries', (_, err) => {
+        expect(client.isConnectionError(err)).toBe(true)
+        expect(client.isTimeoutError(err)).toBe(true)
+    })
+
+    it('counts a batch answer with a timed-out call', () => {
+        let body = [{jsonrpc: '2.0', id: 1, error: {code: -32603, message: 'failsafe timeout policy exceeded on network-level after 30s'}}]
+        let err = new HttpError(new HttpResponse(1, 'http://localhost', 500, new Headers() as any, body, false))
+        expect(client.isTimeoutError(err)).toBe(true)
+    })
+
+    it.each([
+        ['upstream lag', proxyError(-32603, 'gave up retrying on network-level after 1s: 1 upstream not synced', {
+            code: 'ErrUpstreamBlockUnavailable',
+        })],
+        ['a rate limit', new RpcError({code: -32005, message: 'limit exceeded'})],
+    ])('does not count %s', (_, err) => {
+        expect(client.isTimeoutError(err)).toBe(false)
+    })
+})
+
+describe('EvmRpcClient.isTimeoutError on an older base client', () => {
+    it('does not throw when the base client has no check of its own', () => {
+        let client = new EvmRpcClient({url: 'http://localhost:1', log: null})
+        let proto = RpcClient.prototype as any
+        let base = proto.isTimeoutError
+        delete proto.isTimeoutError
+        try {
+            expect(client.isTimeoutError(new RpcError({code: -32603, message: 'timeout exceeded'}))).toBe(true)
+            expect(client.isTimeoutError(new Error('socket hang up'))).toBe(false)
+        } finally {
+            proto.isTimeoutError = base
+        }
     })
 })

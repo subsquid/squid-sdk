@@ -178,7 +178,10 @@ export class Rpc implements RpcApi {
         if (batch.length <= 1) return this.batchCall(batch, options)
 
         let result = await this.batchCall(batch, {...options, retryAttempts: 0}).catch(err => {
-            if (this.client.isConnectionError(err) || err instanceof RpcProtocolError) {
+            // A timeout the client does not retry (`retryTimeouts: false`) is not retried in halves
+            // either. Optional call: an older `@subsquid/rpc-client` has no such check.
+            let retryable = this.client.isConnectionError(err) || err instanceof RpcProtocolError
+            if (retryable && !this.client.isUnretriedTimeout?.(err)) {
                 // Retried here by splitting the batch, not by the client: count it for its metrics.
                 this.client.recordRetriedError(this.client.getRetryKind(err))
                 this.log.warn(err, 'will retry request with reduced batch')

@@ -76,7 +76,22 @@ describe('EvmFallbackDataSourceBuilder', () => {
 
         expect(rpcCalls.map((c) => c.requestTimeout)).toEqual([30_000, 5_000, 0])
         expect(rpcCalls[1].retryAttempts).toBe(1)
-        expect(rpcCalls[0]).not.toHaveProperty('retryAttempts')
+    })
+
+    it('retries rpc sources twice by default, but never a timeout, keeping explicit values', () => {
+        rpcCalls.length = 0
+
+        new EvmFallbackDataSourceBuilder()
+            .setDownstreamSources([
+                {type: 'rpc', url: 'https://a.example'},
+                {type: 'rpc', url: 'https://b.example', retryAttempts: 0},
+                {type: 'rpc', url: 'https://c.example', retryAttempts: 5, retryTimeouts: true},
+            ])
+            .setCapabilityProbe(false)
+            .build()
+
+        expect(rpcCalls.map((c) => c.retryAttempts)).toEqual([2, 0, 5])
+        expect(rpcCalls.map((c) => c.retryTimeouts)).toEqual([false, false, true])
     })
 
     it('applies setBlockRange across the whole shared query', () => {

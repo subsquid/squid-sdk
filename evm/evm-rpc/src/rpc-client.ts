@@ -51,6 +51,24 @@ export class EvmRpcClient extends RpcClient {
         return false
     }
 
+    /**
+     * Also a timeout a proxy reports in its own terms: a nested cause such as
+     * `ErrEndpointRequestTimeout`, or a message that says the call timed out
+     * ("failsafe timeout policy exceeded"), including inside an HTTP 500 batch
+     * answer. Not retried with `retryTimeouts: false`, like the client's own.
+     */
+    isTimeoutError(err: Error): boolean {
+        // An `@subsquid/rpc-client` older than `retryTimeouts` has no check of its own (and ignores
+        // the option, so nothing here decides a retry then); do not call a method that is not there.
+        let base: ((err: Error) => boolean) | undefined = (RpcClient.prototype as any).isTimeoutError
+        if (base?.call(this, err)) return true
+        if (err instanceof RpcError) return isTimeoutReport(err.message, err.data)
+        if (err instanceof HttpError && err.response.status === 500) {
+            return getJsonRpcErrors(err.response.body).some(e => isTimeoutReport(e.message, e.data))
+        }
+        return false
+    }
+
     getRetryKind(err: Error): string {
         if (err instanceof RpcError) {
             if (this.isRpcRateLimitError(err)) return 'rate_limit'
@@ -182,6 +200,20 @@ const TRANSIENT_CAUSES = new Set([
     'ErrFailsafeTimeoutExceeded',
     'ErrNetworkInitializing',
 ])
+
+
+// Proxy causes and messages that say the call ran out of time.
+const TIMEOUT_CAUSES = new Set(['ErrEndpointRequestTimeout', 'ErrFailsafeTimeoutExceeded'])
+const SAYS_TIMEOUT = /timeout|timed out|time out/i
+
+
+function isTimeoutReport(message: string, data: unknown): boolean {
+    if (SAYS_TIMEOUT.test(message)) return true
+    return getErrorCauses(data).some(cause =>
+        (cause.code != null && TIMEOUT_CAUSES.has(cause.code)) ||
+        (cause.message != null && SAYS_TIMEOUT.test(cause.message))
+    )
+}
 
 
 interface ErrorCause {

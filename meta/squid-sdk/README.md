@@ -108,18 +108,24 @@ Hung endpoints (connection accepted, no response) are bounded at two layers, so 
 of stalling the processor:
 
 - **Per request:** `rpc` sources in a fallback default to `requestTimeout: 30_000` (ms; `0` disables).
-  A timed-out request errors and frees its client `capacity` slot. `retryAttempts` defaults to `0`:
-  failing over to the next source is the retry, and a large value would turn a hung endpoint back into
-  a stall inside the client. Standalone RPC sources accept the same two options but default to no
-  timeout.
+  A timed-out request errors and frees its client `capacity` slot.
+- **Retries:** `rpc` sources in a fallback default to `retryAttempts: 2` with `retryTimeouts: false`.
+  A dropped connection, a rate limit (429) or a failing gateway (such as 502 or 503) is retried twice on
+  the client's backoff schedule, which starts at 10 ms, before the source is failed over, so one dropped
+  connection does not cost a failover. A timeout is not retried: it already cost `requestTimeout`
+  (408, 504 and 524 count as timeouts too). Keep `retryAttempts` small: a large value turns a failing
+  endpoint into a long wait inside the client. Standalone RPC sources accept the same options but
+  default to no timeout and no retries. `SolanaFallbackDataSourceBuilder` gives its `rpc` sources the
+  same request timeout and retry defaults.
 - **Active head:** the policy's `activeHeadTimeoutMs` (default `60_000`; `null` disables) bounds the
   active source's `getHead()`/`getFinalizedHead()`, which the processor awaits before every batch. It
   also covers `portal` and `custom` sources. A timeout counts as a liveness failure, so the source fails
   over after `livenessFailThreshold` consecutive timeouts, unless its stream is still delivering batches:
   then the other sources answer the processor's head requests for it (or, if none can, the highest head
-  any source has answered with), and it keeps the stream. Keep it above
-  `requestTimeout × (retryAttempts + 1)` so the client's own error fires first. It is separate from
-  `headPollTimeoutMs` (default `500`), which only bounds head polls of the standby sources.
+  any source has answered with), and it keeps the stream. Keep it above `requestTimeout`
+  (`requestTimeout × (retryAttempts + 1)` with `retryTimeouts: true`) so the client's own error fires
+  first. It is separate from `headPollTimeoutMs` (default `500`), which only bounds head polls of the
+  standby sources.
 
 **Switching back up.** With `preferPrimary: 'eager'` (the default) the stream moves back to a
 more-preferred source once it has recovered, at a batch boundary. A candidate must be `healthy` and its
@@ -135,8 +141,9 @@ is on probation. Failover is never delayed.
 limited, meets an overloaded endpoint or loses its connection is retried after 1 s and 5 s (the probe's
 `retrySchedule`). If it still fails that way, it counts as a liveness failure: the source stays
 eligible until `livenessFailThreshold` such failures in a row, and is probed again after `cooldownMs`.
-Only a probe that gets an answer saying the source cannot serve the query (a JSON-RPC error, a missing
-method) marks it `unhealthy` at once.
+A probe that times out (its own timeout, a request timeout, or a gateway's 408, 504 or 524) is not
+retried, like any timeout in a fallback, and marks the source `unhealthy` at once, as does a probe that
+gets an answer saying the source cannot serve the query (a JSON-RPC error, a missing method).
 
 Semantic debug call-frame validation is controlled by `rpc.callFrameValidation`: `off` skips the
 heuristic, `observe` logs violations while accepting the block, and `reject` retries/rejects a

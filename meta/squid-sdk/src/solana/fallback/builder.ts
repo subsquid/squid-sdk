@@ -17,6 +17,19 @@ import {FallbackDataSource, type RankedSource} from '../../fallback/fallback'
 import type {FallbackPolicy} from '../../fallback/policy'
 import {loadRpcStream} from './load-rpc-stream'
 
+/**
+ * Default retries for `rpc` fallback members: a dropped connection, a rate limit or a failing
+ * gateway is retried twice (on the client's backoff schedule, from 10 ms) before the source is
+ * failed over, while a timeout is not retried (`retryTimeouts: false`). A single dropped connection
+ * would otherwise mark the source unhealthy for the whole cooldown.
+ */
+const DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS = 2
+/**
+ * Default per-request timeout for `rpc` fallback members, as for EVM ones. Stays below the
+ * fallback's `activeHeadTimeoutMs` default, so the client's own error fires first.
+ */
+const DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS = 30_000
+
 const solanaBlockRef = (b: Block<any>): BlockRef => ({number: b.header.number, hash: b.header.hash})
 
 /** A SQD Network Portal source — the same options as `DataSourceBuilder#setPortal` (`url`, …). */
@@ -136,7 +149,22 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
                 let {type, name, ...options} = cfg
                 assert(options.url, "rpc fallback source requires a 'url' (the JSON-RPC endpoint)")
                 // Lazy: this is the only point that touches the optional @subsquid/solana-rpc peer.
-                return loadRpcStream().solanaRpcStream({...options, fields, requests})
+                // Unlike a standalone RPC source, a fallback member must never wait forever on a
+                // request: a hung request would never error (so never fail over) and would hold one of
+                // the client's capacity slots for good. Default a request timeout unless set explicitly.
+                let requestTimeout = options.requestTimeout ?? DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS
+                // Retry what fails fast, so a dropped connection does not cost a failover; never a
+                // timeout, which already cost `requestTimeout` and would delay the failover as much again.
+                let retryAttempts = options.retryAttempts ?? DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS
+                let retryTimeouts = options.retryTimeouts ?? false
+                return loadRpcStream().solanaRpcStream({
+                    ...options,
+                    requestTimeout,
+                    retryAttempts,
+                    retryTimeouts,
+                    fields,
+                    requests,
+                })
             }
             case 'custom':
                 return cfg.buildSource(fields, requests)

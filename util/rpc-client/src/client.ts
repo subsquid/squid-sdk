@@ -49,6 +49,14 @@ export interface RpcClientOptions {
      */
     retrySchedule?: number[]
     /**
+     * Whether a request that timed out is retried like the other connection errors (`true`, the
+     * default). With `false` it is rejected at once, whatever `retryAttempts` says: a timeout has
+     * already cost the whole request timeout, and each retry could cost as much again. That suits a
+     * caller with somewhere else to go, such as a fallback that fails over to the next source.
+     * See {@link RpcClient.isTimeoutError} for what counts as one.
+     */
+    retryTimeouts?: boolean
+    /**
      * Maximum number of requests in a single batch call
      */
     maxBatchCallSize?: number
@@ -137,6 +145,7 @@ export class RpcClient {
     private requestTimeout: number
     private retrySchedule: number[]
     private retryAttempts: number
+    private retryTimeouts: boolean
     private capacity: number
     private maxCapacity: number
     private log?: Logger
@@ -162,6 +171,7 @@ export class RpcClient {
         this.capacity = this.maxCapacity = options.capacity || 10
         this.requestTimeout = options.requestTimeout ?? 0
         this.retryAttempts = options.retryAttempts ?? 0
+        this.retryTimeouts = options.retryTimeouts ?? true
         this.retrySchedule = options.retrySchedule ?? [10, 100, 500, 2000, 10000, 20000]
 
         this.log = options.log === null
@@ -435,7 +445,7 @@ export class RpcClient {
         }, err => {
             if (this.closed) return req.reject(err)
             if (this.isConnectionError(err)) {
-                if (req.retryAttempts > 0) {
+                if (req.retryAttempts > 0 && !this.isUnretriedTimeout(err)) {
                     req.retryAttempts -= 1
                     this.countRetriedError(err)
                     this.enqueue(req)
@@ -580,27 +590,33 @@ export class RpcClient {
     }
 
     /**
+     * Whether a connection-class error is a timeout: the request timed out on the client (HTTP or
+     * WebSocket), or the node or a gateway in front of it reported one (HTTP 408, 504, 524, or a
+     * JSON-RPC "execution timeout" / "request timed out"). Not retried with `retryTimeouts: false`.
+     *
+     * Judged on its own, not through {@link getRetryKind}: a subclass may file a timeout under
+     * another kind for its metrics. A subclass that knows more timeouts (ones a proxy reports in its
+     * own terms, say) extends this.
+     */
+    isTimeoutError(err: Error): boolean {
+        if (err instanceof RpcConnectionError && /timed out/i.test(err.message)) return true
+        return baseRetryKind(err) == 'timeout'
+    }
+
+    /**
+     * Whether `err` is a timeout this client does not retry (`retryTimeouts: false`). A layer that
+     * retries on top of the client (by splitting a failed batch, say) should leave it alone too, or
+     * it would spend the request timeout again on each attempt.
+     */
+    isUnretriedTimeout(err: Error): boolean {
+        return !this.retryTimeouts && this.isTimeoutError(err)
+    }
+
+    /**
      * Coarse class of an error {@link isConnectionError} accepted, for metrics.
      */
     getRetryKind(err: Error): string {
-        if (err instanceof HttpError) {
-            switch(err.response.status) {
-                case 429:
-                    return 'rate_limit'
-                case 408:
-                case 504:
-                case 524:
-                    return 'timeout'
-                default:
-                    return 'http'
-            }
-        }
-        if (isRateLimitError(err)) return 'rate_limit'
-        if (err instanceof HttpTimeoutError) return 'timeout'
-        if (isExecutionTimeoutError(err) || isRequestTimedOutError(err)) return 'timeout'
-        if (err instanceof RpcConnectionError || isHttpConnectionError(err)) return 'connection'
-        if (err instanceof RetryError) return 'retry'
-        return 'other'
+        return baseRetryKind(err)
     }
 
     /**
@@ -657,6 +673,29 @@ function getCallPriority(req: Req): number {
     }
 }
 
+
+
+/** The kind {@link RpcClient.getRetryKind} reports for `err`, before any subclass refines it. */
+function baseRetryKind(err: Error): string {
+    if (err instanceof HttpError) {
+        switch(err.response.status) {
+            case 429:
+                return 'rate_limit'
+            case 408:
+            case 504:
+            case 524:
+                return 'timeout'
+            default:
+                return 'http'
+        }
+    }
+    if (isRateLimitError(err)) return 'rate_limit'
+    if (err instanceof HttpTimeoutError) return 'timeout'
+    if (isExecutionTimeoutError(err) || isRequestTimedOutError(err)) return 'timeout'
+    if (err instanceof RpcConnectionError || isHttpConnectionError(err)) return 'connection'
+    if (err instanceof RetryError) return 'retry'
+    return 'other'
+}
 
 function isRateLimitError(err: unknown): boolean {
     return err instanceof RpcError && /rate limit/i.test(err.message)
