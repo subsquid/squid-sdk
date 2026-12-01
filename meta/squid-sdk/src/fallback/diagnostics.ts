@@ -96,7 +96,8 @@ export function classifyError(check: FailedCheck, err: unknown): SourceErrorInfo
     let code: number | undefined
 
     if (e?.name === 'HttpError' && typeof e?.response?.status === 'number') {
-        reason = 'http'
+        // A gateway timeout (408, 504, 524) is a timeout, by the one definition; it keeps its status.
+        reason = isTimeoutError(e) ? 'timeout' : 'http'
         code = e.response.status
     } else if (isTimeoutError(e) || /timed out/i.test(message)) {
         // `isTimeoutError` is the one definition; the message test catches the fallback's own

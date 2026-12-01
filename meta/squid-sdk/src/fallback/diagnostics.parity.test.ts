@@ -2,7 +2,7 @@ import {HttpError, HttpResponse, HttpTimeoutError} from '@subsquid/http-client'
 import {RetryError, RpcClient, RpcConnectionError, RpcError, RpcProtocolError} from '@subsquid/rpc-client'
 import {describe, expect, it} from 'vitest'
 
-import {isTimeoutError, isTransientError} from './diagnostics'
+import {classifyError, isTimeoutError, isTransientError} from './diagnostics'
 
 // The fallback recognises errors by name and shape (no client dependency), with its own lists.
 // These tests keep them in step with the RPC client's: what the client retries, the fallback
@@ -40,6 +40,14 @@ describe('the fallback’s error predicates against the RPC client’s', () => {
     it.each(CORPUS)('agree on what is retried: %s', (_, err) => {
         let retried = client.isConnectionError(err) && !client.isTimeoutError(err)
         expect(isTransientError(err)).toBe(retried)
+    })
+
+    it.each(CORPUS)('file a timeout as one in health causes and metrics: %s', (_, err) => {
+        expect(classifyError('stream', err).reason === 'timeout').toBe(isTimeoutError(err))
+    })
+
+    it('keeps the status of a gateway timeout', () => {
+        expect(classifyError('stream', http(504))).toMatchObject({reason: 'timeout', code: 504})
     })
 
     it('differ only where the fallback knows more: a Portal 529', () => {
