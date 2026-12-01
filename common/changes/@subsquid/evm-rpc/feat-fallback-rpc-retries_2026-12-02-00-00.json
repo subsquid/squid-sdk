@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-rpc",
+      "comment": "`EvmRpcClient.isTimeoutError()` also recognises timeouts a proxy reports in its own terms (a nested `ErrEndpointRequestTimeout` or `ErrFailsafeTimeoutExceeded` cause, a timeout message, including in an HTTP 500 batch answer), so `retryTimeouts: false` leaves them out of the retries too",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/evm-rpc"
+}

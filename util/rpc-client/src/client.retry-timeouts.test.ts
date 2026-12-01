@@ -23,6 +23,17 @@ describe('RpcClient.isTimeoutError', () => {
         expect(client.isTimeoutError(err)).toBe(true)
     })
 
+    it('is not changed by a subclass that files timeouts under another kind', () => {
+        class Relabeling extends RpcClient {
+            getRetryKind(): string {
+                return 'transient'
+            }
+        }
+        let relabeling = new Relabeling({url: 'http://localhost:1', log: null})
+        expect(relabeling.isTimeoutError(httpError(504))).toBe(true)
+        expect(relabeling.isTimeoutError(httpError(429))).toBe(false)
+    })
+
     it.each([
         ['HTTP 429', httpError(429)],
         ['HTTP 502', httpError(502)],

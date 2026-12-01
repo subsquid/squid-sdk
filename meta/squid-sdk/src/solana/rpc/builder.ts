@@ -4,7 +4,7 @@ import {RpcClient} from '@subsquid/rpc-client'
 import {RangeRequestList} from '@subsquid/util-internal-range'
 import assert from 'assert'
 
-import {retryAttemptsFor} from '../../rpc-retries'
+import {definesTimeoutCheck, retryAttemptsFor} from '../../rpc-retries'
 import {SolanaQueryBuilder} from '../query-builder'
 import {SolanaRpcStreamDataSource} from './source/data-source'
 
@@ -59,7 +59,11 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
         capacity: config.capacity,
         rateLimit: config.rateLimit,
         requestTimeout: config.requestTimeout,
-        retryAttempts: retryAttemptsFor(RpcClient, config.retryAttempts, config.retryTimeouts),
+        retryAttempts: retryAttemptsFor(
+            definesTimeoutCheck(RpcClient.prototype, true),
+            config.retryAttempts,
+            config.retryTimeouts,
+        ),
         retryTimeouts: config.retryTimeouts,
         // Solana RPC responses routinely carry u64 values (lamports, slots) that overflow
         // double precision — parse them exactly, as the legacy SolanaRpcClient always did.

@@ -569,3 +569,39 @@ describe('Rpc result validation', () => {
         expect(rpcClient.getMetrics().retriedErrors).toEqual({no_result: 1})
     })
 })
+
+
+describe('EvmRpcClient.isTimeoutError', () => {
+    let client = new EvmRpcClient({url: 'http://localhost:1', log: null})
+
+    it.each([
+        ['a proxy whose upstream timed out', proxyError(-32603, 'gave up retrying on network-level after 30s', {
+            code: 'ErrEndpointRequestTimeout',
+        })],
+        ['a proxy timeout policy', new RpcError({
+            code: -32603,
+            message: 'failsafe timeout policy exceeded on network-level after 30s: dynamic timeout exceeded',
+        })],
+        ['a proxy whose own deadline ran out', proxyError(-32603, 'gave up retrying on network-level after 30s', {
+            code: 'ErrFailsafeTimeoutExceeded',
+        })],
+    ])('counts %s, which it also retries', (_, err) => {
+        expect(client.isConnectionError(err)).toBe(true)
+        expect(client.isTimeoutError(err)).toBe(true)
+    })
+
+    it('counts a batch answer with a timed-out call', () => {
+        let body = [{jsonrpc: '2.0', id: 1, error: {code: -32603, message: 'failsafe timeout policy exceeded on network-level after 30s'}}]
+        let err = new HttpError(new HttpResponse(1, 'http://localhost', 500, new Headers() as any, body, false))
+        expect(client.isTimeoutError(err)).toBe(true)
+    })
+
+    it.each([
+        ['upstream lag', proxyError(-32603, 'gave up retrying on network-level after 1s: 1 upstream not synced', {
+            code: 'ErrUpstreamBlockUnavailable',
+        })],
+        ['a rate limit', new RpcError({code: -32005, message: 'limit exceeded'})],
+    ])('does not count %s', (_, err) => {
+        expect(client.isTimeoutError(err)).toBe(false)
+    })
+})

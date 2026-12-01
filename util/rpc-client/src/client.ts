@@ -590,37 +590,24 @@ export class RpcClient {
     }
 
     /**
-     * Coarse class of an error {@link isConnectionError} accepted, for metrics.
-     */
-    /**
      * Whether a connection-class error is a timeout: the request timed out on the client (HTTP or
      * WebSocket), or the node or a gateway in front of it reported one (HTTP 408, 504, 524, or a
      * JSON-RPC "execution timeout" / "request timed out"). Not retried with `retryTimeouts: false`.
+     *
+     * Judged on its own, not through {@link getRetryKind}: a subclass may file a timeout under
+     * another kind for its metrics. A subclass that knows more timeouts (ones a proxy reports in its
+     * own terms, say) extends this.
      */
     isTimeoutError(err: Error): boolean {
         if (err instanceof RpcConnectionError && /timed out/i.test(err.message)) return true
-        return this.getRetryKind(err) == 'timeout'
+        return baseRetryKind(err) == 'timeout'
     }
 
+    /**
+     * Coarse class of an error {@link isConnectionError} accepted, for metrics.
+     */
     getRetryKind(err: Error): string {
-        if (err instanceof HttpError) {
-            switch(err.response.status) {
-                case 429:
-                    return 'rate_limit'
-                case 408:
-                case 504:
-                case 524:
-                    return 'timeout'
-                default:
-                    return 'http'
-            }
-        }
-        if (isRateLimitError(err)) return 'rate_limit'
-        if (err instanceof HttpTimeoutError) return 'timeout'
-        if (isExecutionTimeoutError(err) || isRequestTimedOutError(err)) return 'timeout'
-        if (err instanceof RpcConnectionError || isHttpConnectionError(err)) return 'connection'
-        if (err instanceof RetryError) return 'retry'
-        return 'other'
+        return baseRetryKind(err)
     }
 
     /**
@@ -677,6 +664,29 @@ function getCallPriority(req: Req): number {
     }
 }
 
+
+
+/** The kind {@link RpcClient.getRetryKind} reports for `err`, before any subclass refines it. */
+function baseRetryKind(err: Error): string {
+    if (err instanceof HttpError) {
+        switch(err.response.status) {
+            case 429:
+                return 'rate_limit'
+            case 408:
+            case 504:
+            case 524:
+                return 'timeout'
+            default:
+                return 'http'
+        }
+    }
+    if (isRateLimitError(err)) return 'rate_limit'
+    if (err instanceof HttpTimeoutError) return 'timeout'
+    if (isExecutionTimeoutError(err) || isRequestTimedOutError(err)) return 'timeout'
+    if (err instanceof RpcConnectionError || isHttpConnectionError(err)) return 'connection'
+    if (err instanceof RetryError) return 'retry'
+    return 'other'
+}
 
 function isRateLimitError(err: unknown): boolean {
     return err instanceof RpcError && /rate limit/i.test(err.message)

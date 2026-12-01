@@ -5,7 +5,7 @@ import {RangeRequestList} from '@subsquid/util-internal-range'
 import assert from 'assert'
 
 import {redactUrl} from '../../redact'
-import {retryAttemptsFor} from '../../rpc-retries'
+import {definesTimeoutCheck, retryAttemptsFor} from '../../rpc-retries'
 import {EvmQueryBuilder} from '../query-builder'
 import {EvmNetwork, getNetworkPreset, NetworkOverrides, resolveNetworkSettings} from './networks'
 import {EvmRpcStreamDataSource, RpcMethodOptions} from './source/data-source'
@@ -73,7 +73,12 @@ export function evmRpcStream<F extends FieldSelection>(config: EvmRpcStreamConfi
         capacity: config.capacity,
         rateLimit: config.rateLimit,
         requestTimeout: config.requestTimeout,
-        retryAttempts: retryAttemptsFor(EvmRpcClient, config.retryAttempts, config.retryTimeouts),
+        // The EVM client must know proxied timeouts too, so the check has to be its own.
+        retryAttempts: retryAttemptsFor(
+            definesTimeoutCheck(EvmRpcClient.prototype, false),
+            config.retryAttempts,
+            config.retryTimeouts,
+        ),
         retryTimeouts: config.retryTimeouts,
     })
     const rpc = new Rpc({client, ...settings.rpc})
