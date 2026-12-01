@@ -737,6 +737,12 @@
       "versionPolicyName": "docker"
     },
     {
+      "packageName": "@subsquid/hyperliquid-archive-recovery",
+      "projectFolder": "hyperliquid/hyperliquid-archive-recovery",
+      "shouldPublish": true,
+      "versionPolicyName": "docker"
+    },
+    {
       "packageName": "@subsquid/hyperliquid-fills-ingest",
       "projectFolder": "hyperliquid/hyperliquid-fills-ingest",
       "shouldPublish": true,

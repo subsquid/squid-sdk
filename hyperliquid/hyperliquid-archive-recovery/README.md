@@ -1,0 +1,26 @@
+# @subsquid/hyperliquid-archive-recovery
+
+Shared parts of the Hyperliquid archive ingests' fallback for blocks that Hyperliquid's
+upstream bucket lacks (it has lost block ranges across node restarts).
+
+Source order for every block: **upstream → our raw bucket → the gateway**. Blocks taken from the
+gateway are written to the raw bucket, in upstream layout, before they are served, so a later
+resync from upstream finds them there.
+
+- `GatewayRangeStream`: lossless, bounded reader of a `hyperliquid-gateway-proxy` subscription.
+  Keeps each block's JSON text byte for byte; pauses the socket instead of dropping blocks;
+  reopens a failed or silent subscription after the last block delivered.
+- `Recovery`: runs at most one rescue job in the background and decides when one may start: a
+  proven gap at once, a missing next file only after upstream has delivered nothing new for a
+  delay. Requests never wait for a job. A job whose data failed validation keeps failing the
+  requests for its range.
+- `PatchStore`: uploads to the raw bucket, reads each object back and checks its SHA-256, and
+  logs path, size and hash of every upload (what a record of the rescue needs).
+- `RecoveryMetrics`:
+  - `sqd_hl_fallback_blocks_total{source="raw"|"gateway"}`: blocks served from the raw bucket,
+    blocks rescued into it;
+  - `sqd_hl_fallback_jobs_total{trigger="gap"|"end", result="started"|"succeeded"|"failed"|"invalid"}`;
+  - `sqd_hl_fallback_job_running`.
+
+The dataset-specific parts (file layout, unit building, validation rules) live in
+`@subsquid/hyperliquid-fills-ingest` and `@subsquid/hyperliquid-replica-cmds-ingest`.

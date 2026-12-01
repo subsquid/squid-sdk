@@ -8,17 +8,49 @@ import * as lz4 from 'lz4'
 import assert from 'assert'
 
 
-interface RawChunk {
+export interface RawChunk {
     date: string
     filename: string
 }
 
 
-function getChunkPath(chunk: RawChunk) {
+/**
+ * A block with the exact line it came from
+ */
+export interface Line {
+    block: Block
+    raw: string
+}
+
+
+/**
+ * Why a read stopped before the requested end.
+ *
+ * `gap`: the data goes on at `until + 1` but `next..until` is missing; `before` is the file
+ * the last present block before the gap is in (none: the gap starts before the first file),
+ * `after` the file that resumes. For a hole inside one file both are that file.
+ *
+ * `end`: no file holds `next` or anything later; `before` is the last file.
+ */
+export type Stop =
+    | {kind: 'gap', next: number, until: number, before?: RawChunk, after: RawChunk}
+    | {kind: 'end', next: number, before?: RawChunk}
+
+
+type Found =
+    | {chunk: RawChunk, prev?: RawChunk}
+    | {before?: RawChunk, after?: RawChunk}
+
+
+export function getChunkPath(chunk: RawChunk) {
     return chunk.date + '/' + chunk.filename
 }
 
 
+/**
+ * Hourly files `hourly/<YYYYMMDD>/<H>.lz4`, one JSON line per block. Both upstream
+ * (`node_fills_by_block`) and our raw bucket use this layout.
+ */
 export class HyperliquidArchive {
     private fs: Fs
     private lastProcessedChunk?: {
@@ -26,32 +58,73 @@ export class HyperliquidArchive {
         firstBlock: number
         lastBlock: number
     }
+    private ranges = new Map<string, [number, number]>()
 
     constructor(fs: Fs, private log: Logger) {
         this.fs = fs.cd('hourly')
     }
 
+    /**
+     * Blocks of `range`, contiguous. Stops at the end of the data and fails on a gap.
+     */
     async *getRawBlocks(range?: Range): AsyncIterable<Block[]> {
         let {from, to} = getRange(range)
+        let reader = this.read(from, to)
+        while (true) {
+            let res = await reader.next()
+            if (res.done) {
+                let stop = res.value
+                if (stop?.kind === 'gap') {
+                    assert.equal(stop.until + 1, stop.next)
+                }
+                return
+            }
+            yield res.value.map(line => line.block)
+        }
+    }
 
-        let chunk = await this.getRawChunkForBlock(from)
-        if (chunk == null) return
+    /**
+     * Blocks `from..to` while they are contiguous, in batches of at most 5.
+     * Returns why it stopped early, or nothing when it reached `to`.
+     */
+    async *read(from: number, to: number): AsyncGenerator<Line[], Stop | undefined> {
+        let found = await this.findChunk(from)
+        if (!('chunk' in found)) {
+            if (found.after) {
+                let [first] = await this.getChunkRange(found.after)
+                return {kind: 'gap', next: from, until: first - 1, before: found.before, after: found.after}
+            } else {
+                return {kind: 'end', next: from, before: found.before}
+            }
+        }
 
         let nextBlock = from
-        for await (let rawChunk of this.getRawChunks(chunk)) {
-            let batch = []
+        let prevChunk: RawChunk | undefined = found.prev
+        for await (let rawChunk of this.getRawChunks(found.chunk)) {
+            let batch: Line[] = []
             let firstBlock = undefined
             let lastBlock = undefined
-            for await (let block of this.readRawChunk(rawChunk)) {
+            for await (let line of this.readRawChunk(rawChunk)) {
+                let number = line.block.block_number
                 if (firstBlock == null) {
-                    firstBlock = block.block_number
+                    firstBlock = number
                 }
-                lastBlock = block.block_number
+                lastBlock = number
 
-                if (block.block_number < from) continue
-                assert.equal(block.block_number, nextBlock++)
-                batch.push(block)
-                if (block.block_number == to) {
+                if (number < from) continue
+                if (number != nextBlock) {
+                    if (batch.length > 0) yield batch
+                    return {
+                        kind: 'gap',
+                        next: nextBlock,
+                        until: number - 1,
+                        before: firstBlock === number ? prevChunk : rawChunk,
+                        after: rawChunk
+                    }
+                }
+                nextBlock += 1
+                batch.push(line)
+                if (number == to) {
                     yield batch
                     return
                 } else if (batch.length == 5) {
@@ -65,11 +138,52 @@ export class HyperliquidArchive {
                 firstBlock: assertNotNull(firstBlock),
                 lastBlock: assertNotNull(lastBlock)
             }
+            this.ranges.set(getChunkPath(rawChunk), [firstBlock!, lastBlock!])
 
             if (batch.length > 0) {
                 yield batch
             }
+            prevChunk = rawChunk
         }
+        return {kind: 'end', next: nextBlock, before: prevChunk ?? found.chunk}
+    }
+
+    /**
+     * Drops what was learned about file ranges, after files of this bucket were rewritten
+     */
+    invalidate(): void {
+        this.lastProcessedChunk = undefined
+        this.ranges.clear()
+    }
+
+    /**
+     * Whether a file later than `chunk` exists
+     */
+    async hasChunkAfter(chunk: RawChunk): Promise<boolean> {
+        for await (let next of this.getRawChunks(chunk)) {
+            if (compareChunks(next, chunk) > 0) return true
+        }
+        return false
+    }
+
+    /**
+     * Whether a file at or later than `chunk` exists; listings only
+     */
+    async hasChunkFrom(chunk: RawChunk): Promise<boolean> {
+        for await (let next of this.getRawChunks(chunk)) {
+            if (compareChunks(next, chunk) >= 0) return true
+        }
+        return false
+    }
+
+    async readChunkLines(chunk: RawChunk): Promise<Line[]> {
+        let lines = []
+        for await (let line of this.readRawChunk(chunk)) lines.push(line)
+        return lines
+    }
+
+    abs(chunk: RawChunk): string {
+        return this.fs.abs(getChunkPath(chunk))
     }
 
     private async *getRawChunks(from: RawChunk): AsyncIterable<RawChunk> {
@@ -86,62 +200,65 @@ export class HyperliquidArchive {
         }
     }
 
-    // lightweight attempt to simulate all chunks in the bucket, in block order: the binary search
-    // in getRawChunkForBlock depends on it. Listings come in lexicographic order (`10.lz4` before
-    // `7.lz4`), so the listed first and last date folders are sorted by hour.
+    // Every file in the bucket, in block order. Real listings of every date folder: a middle
+    // date can miss an hour (upstream has lost whole hours), and our raw bucket is sparse.
     private async getAllRawChunks(): Promise<RawChunk[]> {
-        let rawChunks = []
         let dates = await this.fs.ls()
-        if (dates.length == 0) return []
-
-        let firstDate = dates[0]
-        let lastDate = dates[dates.length - 1]
-
-        let firstDateFiles = sortByHour(await this.fs.ls(firstDate))
-        rawChunks.push(...firstDateFiles.map(filename => ({date: firstDate, filename})))
-        if (dates.length == 1) return rawChunks
-
-        for (let date of dates.slice(1, dates.length - 1)) {
-            for (let i = 0; i < 24; i++) {
-                rawChunks.push({date, filename: i + '.lz4'})
-            }
-        }
-
-        let lastDateFiles = sortByHour(await this.fs.ls(lastDate))
-        rawChunks.push(...lastDateFiles.map(filename => ({date: lastDate, filename})))
-
+        let listings = await mapConcurrently(dates, LIST_CONCURRENCY, date => this.fs.ls(date))
+        let rawChunks: RawChunk[] = []
+        dates.forEach((date, i) => {
+            rawChunks.push(...sortByHour(listings[i]).map(filename => ({date, filename})))
+        })
         return rawChunks
     }
 
-    private async *readRawChunk(rawChunk: RawChunk): AsyncIterable<Block> {
+    private async *readRawChunk(rawChunk: RawChunk): AsyncIterable<Line> {
         let filePath = getChunkPath(rawChunk)
         this.log.debug(`reading ${filePath}`)
         let content = await this.fs.readFile(filePath)
         let buf = Buffer.from(content)
         let data = lz4.decode(buf)
 
-        for (let line of bufferLineIterator(data)) {
-            let block = JSON.parse(line)
+        for (let raw of bufferLineIterator(data)) {
+            let block = JSON.parse(raw)
             assertValidity(Block, block)
-            yield block
+            yield {block, raw}
         }
     }
 
-    private async getRawChunkForBlock(targetBlock: number): Promise<RawChunk | undefined> {
+    private async getChunkRange(chunk: RawChunk): Promise<[number, number]> {
+        let path = getChunkPath(chunk)
+        let range = this.ranges.get(path)
+        if (range) return range
+        let firstBlock = undefined
+        let lastBlock = undefined
+        this.log.debug(`checking ${path}`)
+        for await (let {block} of this.readRawChunk(chunk)) {
+            if (firstBlock == null) {
+                firstBlock = block.block_number
+            }
+            lastBlock = block.block_number
+        }
+        range = [assertNotNull(firstBlock), assertNotNull(lastBlock)]
+        this.ranges.set(path, range)
+        return range
+    }
+
+    private async findChunk(targetBlock: number): Promise<Found> {
         this.log.debug(`searching chunk for a block ${targetBlock}`)
         if (this.lastProcessedChunk != null) {
             let lastChunk = this.lastProcessedChunk.chunk
             if (this.lastProcessedChunk.firstBlock <= targetBlock && targetBlock <= this.lastProcessedChunk.lastBlock) {
                 this.log.debug(`returning last processed chunk ${getChunkPath(lastChunk)}`)
-                return lastChunk
+                return {chunk: lastChunk}
             } else if (this.lastProcessedChunk.lastBlock + 1 == targetBlock) {
                 for await (let rawChunk of this.getRawChunks(lastChunk)) {
-                    if (rawChunk.filename == lastChunk.filename) continue
+                    if (rawChunk.filename == lastChunk.filename && rawChunk.date == lastChunk.date) continue
                     this.log.debug(`returning new chunk ${getChunkPath(rawChunk)}`)
-                    return rawChunk
+                    return {chunk: rawChunk, prev: lastChunk}
                 }
                 this.log.debug('no chunk to return')
-                return
+                return {before: lastChunk}
             }
         }
 
@@ -153,21 +270,12 @@ export class HyperliquidArchive {
         while (left <= right) {
             let mid = Math.floor((left + right) / 2)
             let chunk = rawChunks[mid]
-            let firstBlock = undefined
-            let lastBlock = undefined
+            let [firstBlock, lastBlock] = await this.getChunkRange(chunk)
 
-            this.log.debug(`checking ${getChunkPath(chunk)}`)
-            for await (let block of this.readRawChunk(chunk)) {
-                if (firstBlock == null) {
-                    firstBlock = block.block_number
-                }
-                lastBlock = block.block_number
-            }
-
-            if (firstBlock! <= targetBlock && targetBlock <= lastBlock!) {
+            if (firstBlock <= targetBlock && targetBlock <= lastBlock) {
                 this.log.debug('stop searching')
-                return chunk
-            } else if (lastBlock! < targetBlock) {
+                return {chunk}
+            } else if (lastBlock < targetBlock) {
                 left = mid + 1
             } else {
                 right = mid - 1
@@ -175,8 +283,25 @@ export class HyperliquidArchive {
         }
 
         this.log.debug('no chunk after search')
-        return
+        return {before: rawChunks[right], after: rawChunks[left]}
     }
+}
+
+
+const LIST_CONCURRENCY = 16
+
+
+async function mapConcurrently<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    let results: R[] = new Array(items.length)
+    let next = 0
+    let worker = async () => {
+        while (next < items.length) {
+            let i = next++
+            results[i] = await fn(items[i])
+        }
+    }
+    await Promise.all(Array.from({length: Math.min(concurrency, items.length)}, worker))
+    return results
 }
 
 
@@ -195,7 +320,7 @@ function* bufferLineIterator(buffer: Buffer) {
 }
 
 
-function getRange(range?: Range): FiniteRange {
+export function getRange(range?: Range): FiniteRange {
     let from = 0
     let to = Infinity
     if (range) {
@@ -212,8 +337,14 @@ function sortByHour(files: string[]): string[] {
 }
 
 
-function parseFile(value: string) {
+export function parseFile(value: string) {
     let number = parseInt(value.split('.')[0])
     assert(Number.isSafeInteger(number))
     return number
+}
+
+
+export function compareChunks(a: RawChunk, b: RawChunk): number {
+    if (a.date != b.date) return a.date < b.date ? -1 : 1
+    return parseFile(a.filename) - parseFile(b.filename)
 }

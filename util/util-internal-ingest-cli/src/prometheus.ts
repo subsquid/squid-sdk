@@ -2,7 +2,10 @@ import {createPrometheusServer, ListeningServer} from '@subsquid/util-internal-p
 import {collectDefaultMetrics, Counter, Gauge, Registry} from 'prom-client'
 
 export class PrometheusServer {
-    private registry = new Registry()
+    /**
+     * Subclasses of `Ingest` may register their own metrics here
+     */
+    readonly registry = new Registry()
     private s3RequestsCounter: Counter
     private latestReceivedBlockNumberGauge: Gauge
     private latestReceivedBlockTimestampGauge: Gauge
