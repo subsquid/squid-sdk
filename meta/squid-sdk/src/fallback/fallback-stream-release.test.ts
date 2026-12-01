@@ -1,4 +1,7 @@
 import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
+import {readFileSync} from 'node:fs'
+import {dirname, join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {describe, expect, it} from 'vitest'
 
 import {safeReturn} from './async'
@@ -292,5 +295,22 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         }
         expect(seen.length).toBeGreaterThanOrEqual(6)
         expect(leaf.calls.length).toBeGreaterThanOrEqual(2) // the inner fallback reached its source again
+    })
+})
+
+describe('FallbackStream — every wait goes through alive()', () => {
+    // A released stream must not run past any of its waits (see `FallbackStream.alive`). That holds
+    // only if every `await` in stream.ts is `await this.alive(...)`: this keeps it so.
+    it('has no other await in stream.ts', () => {
+        let source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'stream.ts'), 'utf8')
+        let code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '') // comments out
+        let others = [...code.matchAll(/\bawait\b(?!\s+this\.alive\()/g)].map((m) => {
+            let line = code.slice(0, m.index).split('\n').length
+            return code.split('\n')[line - 1].trim()
+        })
+        expect(others).toEqual([
+            'let r = await this.#releaseSignal.race(promise)', // alive() itself
+            'for await (let active of host.selectActive(sweep, () => this.released)) {', // checks at the loop top
+        ])
     })
 })

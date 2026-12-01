@@ -7,7 +7,7 @@ import {
     isForkException,
 } from '@subsquid/util-internal-data-source'
 
-import {delay, safeReturn} from './async'
+import {EndSignal, delay, safeReturn} from './async'
 import type {Claims, Freshness, HeightKind} from './claims'
 import {type SourceErrorInfo, classifyError, freshnessFailure} from './diagnostics'
 import type {PaceReport, SourceSlot} from './fallback'
@@ -21,6 +21,12 @@ import {StarvationWindow} from './starvation'
 
 /** Returned by the staleness-aware fetch when the active source must be failed over. */
 const STALE = Symbol('stale')
+
+/**
+ * Thrown by `FallbackStream.alive` once the stream has been released: it unwinds whatever the
+ * stream was doing, up to `run()`, which returns.
+ */
+const RELEASED = Symbol('released')
 
 /** What a batch boundary reads of the other sources' claims, see `FallbackStream.readReference`. */
 interface Reference {
@@ -128,10 +134,27 @@ export class FallbackStream<B> {
      */
     release(): void {
         this.released = true
+        this.#releaseSignal.end(RELEASED)
         // Close the source's stream now, without waiting: a `return()` on this stream's generator
         // queues behind a `next()` stalled inside that source, and a source that is itself a
         // fallback stays taken until its stream is ended.
         if (this.#source != null) safeReturn(this.#source)
+    }
+
+    /** Ends on {@link release}, see {@link alive}. */
+    #releaseSignal = new EndSignal<typeof RELEASED>()
+
+    /**
+     * Every `await` in this class goes through here (`fallback-stream-release.test.ts` checks
+     * that it does). Once the stream is released, whatever it is waiting for belongs to nobody:
+     * this throws `RELEASED` instead, at once, even if `promise` never settles, and `run()` returns.
+     * So no code of a released stream runs past a wait: it fails nothing over, switches nothing,
+     * probes nothing, sends no request and writes no gauge that is the next stream's.
+     */
+    private async alive<T>(promise: Promise<T>): Promise<T> {
+        let r = await this.#releaseSignal.race(promise)
+        if (r === RELEASED) throw RELEASED
+        return r as T
     }
 
     /** The stream of the source being driven, while it is. */
@@ -170,10 +193,8 @@ export class FallbackStream<B> {
                     while (true) {
                         let asked = host.policy.clock()
                         this.awaitingSince = asked
-                        let next = await this.nextWithStaleness(iterator, active)
+                        let next = await this.alive(this.nextWithStaleness(iterator, active))
                         this.awaitingSince = undefined
-                        // Released while waiting: whatever arrived belongs to nobody now.
-                        if (this.released) return
                         // Time the stream waited on the source for this batch; time at `yield`
                         // below is the consumer's and is not counted.
                         let waitedMs = host.policy.clock() - asked
@@ -218,9 +239,7 @@ export class FallbackStream<B> {
                             this.frontierHash = lastRef.hash
                         }
 
-                        let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs)
-                        // Released while the boundary waited on the sources: its verdict is nobody's.
-                        if (this.released) return
+                        let verdict = await this.alive(this.judgeBoundary(active, batch, waitedMs, consumerMs))
                         if (verdict?.kind === 'fail') {
                             host.condemn(active, verdict.cause, sweep)
                             break
@@ -237,8 +256,8 @@ export class FallbackStream<B> {
                     if (this.#source === iterator) this.#source = undefined
                 }
             } catch (e) {
-                // Released: the error is likely the source's answer to our own abandoning of its
-                // stream, and in any case no longer this stream's to act on.
+                // Released (`RELEASED` from a wait, or an error that is likely the source's answer
+                // to our own abandoning of its stream): no longer this stream's to act on.
                 if (this.released) return
                 if (isForkException(e)) throw e // propagate; do NOT switch
                 host.condemn(active, classifyError('stream', e), sweep)
@@ -264,10 +283,8 @@ export class FallbackStream<B> {
             // Both the lag trigger and starvation need `maxLagBlocks`.
             this.starvation = undefined
         } else {
-            let ref = await this.readReference(active)
-            if (this.released) return undefined // no further requests for a stream that has ended
-            let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0)
-            if (this.released) return undefined
+            let ref = await this.alive(this.readReference(active))
+            let head = await this.alive(this.activeClaim(active, ref, maxLag, batch.blocks.length === 0))
             if (this.lagGrace(judgeLag({others: ref.others, frontier: this.frontier, maxLag, activeClaim: head.claim}))) {
                 let detail = `fell behind the chain head by more than ${maxLag} blocks`
                 return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
@@ -275,7 +292,7 @@ export class FallbackStream<B> {
             // The source may claim the tip and still not deliver it. The boundary's own wait for
             // the active source's head is time spent on that source: the stream reads nothing
             // meanwhile, so the pace check has to see it.
-            let starved = await this.starvedBySource(active, ref.deliveryLag, maxLag, waitedMs + head.waitedMs, consumerMs)
+            let starved = await this.alive(this.starvedBySource(active, ref.deliveryLag, maxLag, waitedMs + head.waitedMs, consumerMs))
             if (starved != null) return {kind: 'fail', cause: starved}
         }
 
@@ -284,8 +301,7 @@ export class FallbackStream<B> {
         // them to `healthy` even when the freshness head-polls are disabled — switch-up must not
         // depend on that machinery.
         if (this.host.policy.preferPrimary === 'eager') {
-            await this.probeHigherPreference(active)
-            if (this.released) return undefined
+            await this.alive(this.probeHigherPreference(active))
             let up = this.pickSwitchUpTarget(active)
             if (up != null) return {kind: 'switch_up', to: up}
         }
@@ -300,7 +316,7 @@ export class FallbackStream<B> {
      * polls are standby polls, see {@link pollStandbys}.
      */
     private async othersBestClaim(active: number, freshness: Freshness = 'cached'): Promise<number | undefined> {
-        let heights = await this.pollStandbys(eligibleOthers(this.host.slots, active), freshness)
+        let heights = await this.alive(this.pollStandbys(eligibleOthers(this.host.slots, active), freshness))
         let known = heights.filter((h): h is number => h != null)
         return known.length ? Math.max(...known) : undefined
     }
@@ -312,7 +328,7 @@ export class FallbackStream<B> {
      */
     private async readReference(active: number): Promise<Reference> {
         let askedAt = this.host.policy.clock()
-        let others = await this.othersBestClaim(active)
+        let others = await this.alive(this.othersBestClaim(active))
         return {others, deliveryLag: this.publishReference(others), askedAt}
     }
 
@@ -323,7 +339,7 @@ export class FallbackStream<B> {
      * requests took; a whole finality step on a finalized stream).
      */
     private async exactDeliveryLag(active: number): Promise<number | undefined> {
-        return this.publishReference(await this.othersBestClaim(active, this.host.policy.clock()))
+        return this.publishReference(await this.alive(this.othersBestClaim(active, this.host.policy.clock())))
     }
 
     /**
@@ -335,7 +351,6 @@ export class FallbackStream<B> {
      */
     private publishReference(others: number | undefined): number | undefined {
         let deliveryLag = others == null ? undefined : others - this.frontier
-        if (this.released) return deliveryLag // the gauges belong to the next stream now
         this.host.gauges.chainHead = others == null ? this.frontier : Math.max(others, this.frontier)
         this.host.gauges.lag = deliveryLag == null ? 0 : Math.max(0, deliveryLag)
         return deliveryLag
@@ -343,13 +358,11 @@ export class FallbackStream<B> {
 
     /** The one place the pace gauge is written: the last judged window while the stream is behind. */
     private publishPace(report: PaceReport | undefined): void {
-        if (this.released) return
         this.host.gauges.pace = report
     }
 
     /** The one place the staleness gauge is written. */
     private publishStaleness(elapsedMs: number): void {
-        if (this.released) return
         this.host.gauges.staleness = elapsedMs
     }
 
@@ -358,7 +371,6 @@ export class FallbackStream<B> {
      * is no fresher one to go to. Cleared on progress and on every failover.
      */
     private publishStall(stalled: boolean): void {
-        if (this.released) return
         this.host.gauges.chainStalled = stalled
     }
 
@@ -371,10 +383,11 @@ export class FallbackStream<B> {
      * client's own request timeout.
      */
     private async pollStandbys(which: number[], freshness: Freshness): Promise<(number | undefined)[]> {
-        let heights = await Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', freshness)))
-        // The polls' liveness results stand (they are facts about the sources, whoever asked), but
-        // a stream that has ended aims no capability probe at its frontier.
-        if (this.released) return heights
+        // A released stream stops here: the polls' liveness results stand (they are facts about the
+        // sources, whoever asked), but it aims no capability probe at its frontier.
+        let heights = await this.alive(
+            Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', freshness))),
+        )
         which.forEach((i, k) => {
             if (heights[k] != null) this.host.maybeProbeCapability(i, this.kind, this.frontier)
         })
@@ -389,7 +402,7 @@ export class FallbackStream<B> {
      */
     private async probeHigherPreference(active: number): Promise<void> {
         let higher = eligibleOthers(this.host.slots, active).filter((i) => i < active)
-        if (higher.length > 0) await this.pollStandbys(higher, 'cached')
+        if (higher.length > 0) await this.alive(this.pollStandbys(higher, 'cached'))
     }
 
     /**
@@ -475,13 +488,12 @@ export class FallbackStream<B> {
         // boundary waits for it. Cached like the others'; a failed request is not held against its
         // health (see `ClaimRole`): its stream is its liveness signal.
         let asked = this.host.policy.clock()
-        let claim = await claims.get(active, this.kind, 'active', 'cached')
+        let claim = await this.alive(claims.get(active, this.kind, 'active', 'cached'))
         // Claims expire independently: a freshly polled standby claim compared with an older cached
         // active claim can show a deficit that is only the age difference. Before failing the source
         // over on a cached claim, read it coeval with the reference (one requested since is reused).
-        // (Not for a stream that has ended meanwhile: its verdict is nobody's, see `judgeBoundary`.)
-        if (judgeLag({...input, activeClaim: claim}) === 'behind' && !this.released) {
-            claim = await claims.get(active, this.kind, 'active', ref.askedAt)
+        if (judgeLag({...input, activeClaim: claim}) === 'behind') {
+            claim = await this.alive(claims.get(active, this.kind, 'active', ref.askedAt))
         }
         return {claim, waitedMs: this.host.policy.clock() - asked}
     }
@@ -553,9 +565,8 @@ export class FallbackStream<B> {
         waitedMs: number,
         consumerMs: number,
     ): Promise<SourceErrorInfo | undefined> {
-        let due = await this.advanceWindow(active, deliveryLag, maxLag, waitedMs, consumerMs)
-        // Judging moves the source's reclaim backoff, which is shared: not for a released stream.
-        if (due == null || this.released) return undefined
+        let due = await this.alive(this.advanceWindow(active, deliveryLag, maxLag, waitedMs, consumerMs))
+        if (due == null) return undefined
         return this.judgeWindow(active, due.window, due.lag, maxLag)
     }
 
@@ -585,7 +596,7 @@ export class FallbackStream<B> {
         let due = w?.due(maxWaitMs) ?? false
         if (w != null && behind && !due) return undefined
         // A window opens, is judged, or looks caught up: each needs the exact lag.
-        let lag = await this.exactDeliveryLag(active)
+        let lag = await this.alive(this.exactDeliveryLag(active))
         if (lag == null || lag <= maxLag) {
             this.starvation = undefined
             this.publishPace(undefined)
@@ -706,10 +717,12 @@ export class FallbackStream<B> {
 
         while (true) {
             let tick = delay(this.host.policy.freshnessTickMs)
-            let r = await Promise.race([settled, tick.promise.then(() => ({type: 'tick' as const}))])
-            tick.cancel()
-            // Released while waiting: stop without writing the gauges, which belong to the next stream.
-            if (this.released) return {done: true, value: undefined}
+            let r: Awaited<typeof settled> | {type: 'tick'}
+            try {
+                r = await this.alive(Promise.race([settled, tick.promise.then(() => ({type: 'tick' as const}))]))
+            } finally {
+                tick.cancel()
+            }
 
             if (r.type === 'next') {
                 this.publishStaleness(0)
@@ -727,7 +740,7 @@ export class FallbackStream<B> {
             if (elapsed > this.host.policy.maxStalenessMs) {
                 // Re-polling the other sources both decides failover and (re)probes their
                 // liveness/capability, so a held source keeps noticing when the chain comes back.
-                let others = await this.othersBestClaim(active)
+                let others = await this.alive(this.othersBestClaim(active))
                 // Claimed vs served, on purpose: the active source has served nothing for
                 // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
                 // matters is that another source claims blocks the stream does not have yet.
