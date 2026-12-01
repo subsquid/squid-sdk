@@ -460,7 +460,8 @@ export class FallbackStream<B> {
         // Claims expire independently: a freshly polled standby claim compared with an older cached
         // active claim can show a deficit that is only the age difference. Before failing the source
         // over on a cached claim, read it coeval with the reference (one requested since is reused).
-        if (judgeLag({...input, activeClaim: claim}) === 'behind') {
+        // (Not for a stream that has ended meanwhile: its verdict is nobody's, see `judgeBoundary`.)
+        if (judgeLag({...input, activeClaim: claim}) === 'behind' && !this.released) {
             claim = await claims.get(active, this.kind, 'active', ref.askedAt)
         }
         return {claim, waitedMs: this.host.policy.clock() - asked}
