@@ -79,25 +79,27 @@ export class HyperliquidArchive {
         for (let date of dates) {
             if (date < from.date) continue
             this.log.debug(`listing ${date} folder`)
-            let files = await this.fs.ls(date)
-            files.sort((a, b) => parseFile(a) - parseFile(b))
-            for (let filename of files) {
+            for (let filename of sortByHour(await this.fs.ls(date))) {
                 if (date == from.date && parseFile(filename) < hour) continue
                 yield { date, filename }
             }
         }
     }
 
-    // lightweight attempt to simulate all chunks in the bucket
+    // lightweight attempt to simulate all chunks in the bucket, in block order: the binary search
+    // in getRawChunkForBlock depends on it. Listings come in lexicographic order (`10.lz4` before
+    // `7.lz4`), so the listed first and last date folders are sorted by hour.
     private async getAllRawChunks(): Promise<RawChunk[]> {
         let rawChunks = []
         let dates = await this.fs.ls()
+        if (dates.length == 0) return []
 
         let firstDate = dates[0]
         let lastDate = dates[dates.length - 1]
 
-        let firstDateFiles = await this.fs.ls(firstDate)
+        let firstDateFiles = sortByHour(await this.fs.ls(firstDate))
         rawChunks.push(...firstDateFiles.map(filename => ({date: firstDate, filename})))
+        if (dates.length == 1) return rawChunks
 
         for (let date of dates.slice(1, dates.length - 1)) {
             for (let i = 0; i < 24; i++) {
@@ -105,7 +107,7 @@ export class HyperliquidArchive {
             }
         }
 
-        let lastDateFiles = await this.fs.ls(lastDate)
+        let lastDateFiles = sortByHour(await this.fs.ls(lastDate))
         rawChunks.push(...lastDateFiles.map(filename => ({date: lastDate, filename})))
 
         return rawChunks
@@ -202,6 +204,11 @@ function getRange(range?: Range): FiniteRange {
         to = range.to ?? Infinity
     }
     return {from, to}
+}
+
+
+function sortByHour(files: string[]): string[] {
+    return [...files].sort((a, b) => parseFile(a) - parseFile(b))
 }
 
 
