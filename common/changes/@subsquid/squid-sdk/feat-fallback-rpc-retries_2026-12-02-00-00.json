@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@subsquid/squid-sdk",
-      "comment": "fallback: `rpc` sources built by the EVM and Solana fallback builders retry a request twice by default (`retryAttempts: 2`) after a dropped connection, a rate limit or a failing gateway, but never after a timeout (`retryTimeouts: false`), so one dropped connection no longer costs a failover; standalone RPC sources keep their defaults; new `retryTimeouts` option on EVM and Solana RPC sources, and `requestTimeout` and `retryAttempts` on Solana ones; Solana `rpc` fallback sources default to a 30 s request timeout, like EVM ones, so a hung endpoint fails over instead of stalling; the optional `@subsquid/evm-rpc` peer is now `^0.5.0`, the release that leaves timeouts (proxied ones too) out of its retries and batch halving",
+      "comment": "fallback: `rpc` sources built by the EVM and Solana fallback builders retry a request twice by default (`retryAttempts: 2`) after a dropped connection, a rate limit or a failing gateway, but never after a timeout (`retryTimeouts: false`), so one dropped connection no longer costs a failover; standalone RPC sources keep their defaults; new `retryTimeouts` option on EVM and Solana RPC sources, and `requestTimeout` and `retryAttempts` on Solana ones; Solana `rpc` fallback sources default to a 30 s request timeout, like EVM ones, so a hung endpoint fails over instead of stalling; the optional `@subsquid/evm-rpc` and `@subsquid/solana-rpc` peers are now `^0.5.0` and `^1.1.4`, the releases that leave timeouts (proxied ones too, on EVM) out of their batch halving",
       "type": "minor"
     }
   ],
