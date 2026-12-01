@@ -122,6 +122,28 @@ describe('Recovery', () => {
 })
 
 
+describe('Recovery, several invalid ranges', () => {
+    it('keeps every range that failed validation failed', async () => {
+        let {recovery} = setup()
+        let a = job({from: 100, to: 199, result: async () => { throw new RecoveryValidationError('A differs') }})
+        recovery.request(a.spec)
+        a.release()
+        await tick()
+        let b = job({from: 300, to: 399, result: async () => { throw new RecoveryValidationError('B differs') }})
+        recovery.request(b.spec)
+        b.release()
+        await tick()
+        let c = job({from: 500, to: 599, result: async () => { throw new Error('gateway down') }})
+        recovery.request(c.spec)
+        c.release()
+        await tick()
+        expect(() => recovery.request(a.spec)).toThrow('A differs')
+        expect(() => recovery.request(b.spec)).toThrow('B differs')
+        expect(recovery.request(c.spec)).toBe('waiting')
+    })
+})
+
+
 describe('PatchStore', () => {
     function fakeFs(corrupt = false) {
         let files = new Map<string, Buffer>()
@@ -132,6 +154,7 @@ describe('PatchStore', () => {
                 return [...files.keys()].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length))
             },
             async write(p: string, c: Buffer) { files.set(p, corrupt ? Buffer.from('x') : c) },
+            async delete(p: string) { files.delete(p) },
             async readFile(p: string) { return files.get(p)! }
         }
         return {fs, files}
@@ -151,8 +174,9 @@ describe('PatchStore', () => {
     })
 
     it('fails validation when the read-back differs', async () => {
-        let {fs} = fakeFs(true)
+        let {fs, files} = fakeFs(true)
         let store = new PatchStore(fs, createLogger('test'))
         await expect(store.put('a/1.lz4', Buffer.from('abc'))).rejects.toThrow(RecoveryValidationError)
+        expect(files.size).toBe(0)
     })
 })

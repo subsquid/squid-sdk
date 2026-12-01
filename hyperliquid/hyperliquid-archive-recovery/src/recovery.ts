@@ -66,6 +66,8 @@ function covers(range: Range, block: number): boolean {
 export class Recovery {
     private job?: Range & {trigger: Trigger}
     private lastFailure?: Range & {error: Error, at: number}
+    // every range whose rescue failed validation stays failed until a restart
+    private invalid: (Range & {error: RecoveryValidationError})[] = []
     private done: Range[] = []
     private upstreamHead = -1
     private lastUpstreamProgress: number
@@ -98,10 +100,9 @@ export class Recovery {
      */
     request(spec: RecoveryJobSpec): RecoveryState {
         let block = spec.from
+        let invalid = this.invalid.find(r => covers(r, block))
+        if (invalid) throw invalid.error
         let failure = this.lastFailure
-        if (failure && covers(failure, block) && failure.error instanceof RecoveryValidationError) {
-            throw failure.error
-        }
         if (this.job) return 'running'
         if (this.done.some(r => covers(r, block))) return 'done'
         if (failure && covers(failure, block) && this.now() - failure.at < this.options.retryDelayMs) {
@@ -138,11 +139,12 @@ export class Recovery {
                 log.info({trigger, from, to, last}, 'fallback: rescue job finished')
             },
             (error: Error) => {
-                this.lastFailure = {from, to, error, at: this.now()}
                 if (error instanceof RecoveryValidationError) {
+                    this.invalid.push({from, to, error})
                     metrics.job(trigger, 'invalid')
                     log.error({err: error, trigger, from, to}, 'fallback: rescued data failed validation, not serving this range')
                 } else {
+                    this.lastFailure = {from, to, error, at: this.now()}
                     metrics.job(trigger, 'failed')
                     log.error({err: error, trigger, from, to}, 'fallback: rescue job failed, will retry')
                 }

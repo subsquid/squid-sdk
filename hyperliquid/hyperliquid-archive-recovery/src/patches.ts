@@ -37,6 +37,10 @@ export class PatchStore {
         let back = await this.fs.readFile(path)
         let backDigest = sha256(back)
         if (backDigest !== digest) {
+            // a corrupt object must not be served or merged into later
+            await this.fs.delete(path).catch(err => {
+                this.log.error({err, path: this.fs.abs(path)}, 'fallback: could not delete a corrupt upload')
+            })
             throw new RecoveryValidationError(
                 `read-back of ${this.fs.abs(path)} hashes to ${backDigest}, uploaded ${digest}`
             )
