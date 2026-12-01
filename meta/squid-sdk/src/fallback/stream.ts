@@ -128,7 +128,14 @@ export class FallbackStream<B> {
      */
     release(): void {
         this.released = true
+        // Close the source's stream now, without waiting: a `return()` on this stream's generator
+        // queues behind a `next()` stalled inside that source, and a source that is itself a
+        // fallback stays taken until its stream is ended.
+        if (this.#source != null) safeReturn(this.#source)
     }
+
+    /** The stream of the source being driven, while it is. */
+    #source: AsyncIterator<BlockBatch<B>> | undefined
 
     /**
      * A head request made through the fallback took `ms`. Counted only while the consumer holds a
@@ -158,6 +165,7 @@ export class FallbackStream<B> {
                 let iterator = (this.kind === 'finalized' ? src.getFinalizedStream(streamReq) : src.getStream(streamReq))[
                     Symbol.asyncIterator
                 ]()
+                this.#source = iterator
                 try {
                     while (true) {
                         let asked = host.policy.clock()
@@ -226,6 +234,7 @@ export class FallbackStream<B> {
                     // Fire-and-forget: a *stalled* source's `return()` can itself hang on the
                     // same unresolved fetch, and failover must not wait on it.
                     safeReturn(iterator)
+                    if (this.#source === iterator) this.#source = undefined
                 }
             } catch (e) {
                 // Released: the error is likely the source's answer to our own abandoning of its

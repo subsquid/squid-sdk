@@ -233,6 +233,27 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         await second.return!()
     })
 
+    it('ends a nested fallback at once when the outer stream is returned while stalled on it', async () => {
+        // inner: a leaf that stalls on its first stream. outer: [inner], staleness off, so only the
+        // consumer's return() ends the outer stream. The inner fallback must be ended with it, or
+        // reading it again throws "the previous stream has not been ended".
+        let leaf = new MockSource(async function* (req, call): AsyncGenerator<BlockBatch<TestBlock>> {
+            if (call === 0) await hang()
+            for (let n = req.from; ; n++) yield batch([blk(n)])
+        })
+        let inner = fallback([leaf], {maxLagBlocks: null, maxStalenessMs: null})
+        let outer = fallback([inner], {maxLagBlocks: null, maxStalenessMs: null})
+        let it = outer.getStream({from: 1})[Symbol.asyncIterator]()
+        let pending = it.next() // stalled inside the leaf
+        await wait(10)
+        await it.return!()
+        expect(await pending).toEqual({done: true, value: undefined})
+
+        let again = inner.getStream({from: 3})[Symbol.asyncIterator]()
+        expect((await again.next()).value!.blocks[0].header.number).toBe(3)
+        await again.return!()
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup

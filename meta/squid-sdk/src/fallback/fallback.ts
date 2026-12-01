@@ -3,7 +3,7 @@ import {BlockBatch, BlockRef, BlockStream, DataSource, StreamRequest} from '@sub
 import type {MetricsSink} from '@subsquid/util-internal-processor-tools'
 import {FiniteRange} from '@subsquid/util-internal-range'
 
-import {delay, safeReturn} from './async'
+import {EndSignal, delay, safeReturn} from './async'
 import {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
 import {SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
@@ -404,17 +404,14 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let stream: FallbackStream<B> | undefined
         let inner: AsyncIterator<BlockBatch<B>> | undefined
         let ended = false
-        // Resolves when the stream ends, so a next() still waiting on a stalled source returns at
-        // once when its consumer calls return().
-        let onEnd!: () => void
-        let endedSignal = new Promise<IteratorResult<BlockBatch<B>>>((resolve) => {
-            onEnd = () => resolve({done: true, value: undefined})
-        })
+        // Ends when the stream does, so a next() still waiting on a stalled source returns at once
+        // when its consumer calls return(). Reads that settle first leave nothing behind on it.
+        let endSignal = new EndSignal<IteratorResult<BlockBatch<B>>>()
         let end = () => {
             ended = true
             if (stream != null && self.#current === stream) self.#current = undefined
             stream?.release()
-            onEnd()
+            endSignal.end({done: true, value: undefined})
             // Not awaited: it queues behind a pending next() on a stalled source.
             if (inner != null) safeReturn(inner)
         }
@@ -451,7 +448,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 try {
                     let pending = it.next()
                     pending.catch(() => {}) // ended meanwhile: its outcome belongs to nobody
-                    let r = await Promise.race([pending, endedSignal])
+                    let r = await endSignal.race(pending)
                     if (r.done) end()
                     return r.done ? {done: true, value: undefined} : r
                 } catch (e) {
