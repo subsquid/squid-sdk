@@ -443,6 +443,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
                     self.#lastStream = stream
                     // Served heights are per stream: a new stream has not been served anything yet.
                     for (let slot of self.slots) slot.served = undefined
+                    // So are the freshness gauges: the last stream's lag or pace says nothing of this one.
+                    self.resetFreshnessGauges()
                     inner = stream.run()[Symbol.asyncIterator]()
                 }
                 let it = inner

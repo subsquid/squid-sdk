@@ -210,6 +210,29 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         await b.return!()
     })
 
+    it("starts a new stream without the last stream's freshness gauges", async () => {
+        // The first stream is far behind s1's claim: the lag gauge reads it. The next stream
+        // starts at the tip and must not report that lag before its own first boundary.
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n)])
+            },
+            {head: async () => ({number: 1000, hash: '0x'})},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 1000, hash: '0x'})})
+        let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0})
+        let first = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        await first.next()
+        await first.next() // a boundary: the lag gauge is set
+        expect(fb.lag).toBeGreaterThan(900)
+        await first.return!()
+
+        let second = fb.getStream({from: 1000})[Symbol.asyncIterator]()
+        await second.next()
+        expect(fb.lag).toBe(0)
+        await second.return!()
+    })
+
     it('lets a fallback nested in a fallback recover after the outer one abandons it', async () => {
         // inner: one source that stalls. outer: [inner, backup]. The outer fails the inner over
         // for staleness and abandons its stream (safeReturn); once the leaf recovers and the backup
