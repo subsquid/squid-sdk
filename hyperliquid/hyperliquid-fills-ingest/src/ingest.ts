@@ -7,7 +7,7 @@ import {
     RecoveryMetrics
 } from '@subsquid/hyperliquid-archive-recovery'
 import {addErrorContext, assertNotNull} from '@subsquid/util-internal'
-import {Command, FileOrUrl, Ingest, IngestOptions, nat, positiveInt, Range, Url} from '@subsquid/util-internal-ingest-cli'
+import {Command, FileOrUrl, Ingest, IngestOptions, positiveInt, Range, Url} from '@subsquid/util-internal-ingest-cli'
 import {toJSON} from '@subsquid/util-internal-json'
 import {def} from '@subsquid/util-internal'
 import {S3Fs} from '@subsquid/util-internal-fs'
@@ -62,7 +62,7 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
                 positiveInt,
                 120
             )
-            .option('--fallback-overlap <blocks>', 'blocks compared with upstream on each side of a hole', nat, 10)
+            .option('--fallback-overlap <blocks>', 'blocks compared with upstream on each side of a hole', positiveInt, 10)
     }
 
     @def
