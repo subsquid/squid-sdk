@@ -185,8 +185,15 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
 - `sqd_fallback_active{source}` — 1 for the active source, 0 for standbys.
 - `sqd_fallback_source_health{source,state,check,reason,code}` — trinary per-source health; the
   `unhealthy` row carries the cause as `check`/`reason`/`code` labels.
-- `sqd_fallback_lag_blocks`, `sqd_fallback_staleness_ms`, `sqd_fallback_chain_stalled`,
-  `sqd_fallback_switches` — fallback-wide gauges.
+- `sqd_fallback_lag_blocks` — delivery lag: the best height another source claims, minus the last
+  block the stream served (so it includes a slow consumer).
+- `sqd_fallback_source_lag_blocks` — source lag: the best height another source claims, minus the
+  height the active source claims. The lag failover acts on this one.
+- `sqd_fallback_source_served_height{source}` — the highest block each source delivered on the
+  current stream (verified by the data), and `sqd_fallback_source_claimed_height{source}` — the
+  height each source last claimed it can serve (unverified).
+- `sqd_fallback_staleness_ms`, `sqd_fallback_chain_stalled`, `sqd_fallback_switches` — fallback-wide
+  gauges.
 - `sqd_fallback_pace_verdict{verdict,shortfall}` and `sqd_fallback_pace_blocks_per_second{rate}` —
   while the stream is behind the tip: the last judgement of whether the active source supplies
   blocks fast enough (`keeping_up`, `consumer_too_slow`, `slowdown_allowed`, `no_better_source`,
