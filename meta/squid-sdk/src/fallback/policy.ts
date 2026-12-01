@@ -8,6 +8,24 @@ export interface FallbackPolicy {
      */
     preferPrimary?: 'eager' | 'onFailureOnly'
     /**
+     * How long a more-preferred source has to look able to continue the stream, without a break,
+     * before eager switch-up moves to it: `healthy`, not kept away (`reclaimBackoffMs`), and its
+     * last answered head within `maxLagBlocks` of the served frontier, at every batch boundary in
+     * that time. A source that only just caught up (a dataset that advances in steps, an endpoint
+     * that recovers and drops again) is watched first rather than taken at once, so a source that
+     * falls back soon after costs no switch.
+     *
+     * The same applies when a new stream starts (the batch processor opens one after every chain
+     * reorganisation): a more-preferred source still on probation is passed over in favour of the
+     * source the last stream drove, as long as that one is eligible. Failover is not delayed: a
+     * stream whose source failed takes the next eligible source at once.
+     *
+     * `180_000` ms by default: more than `maxLagBlocks` (10) blocks of the slowest common block
+     * time (12 s), so a dataset that lands a step at the chain head has fallen back out of reach
+     * before it is reclaimed. `0` switches up as soon as a source qualifies.
+     */
+    switchUpProbationMs?: number
+    /**
      * When every source is unavailable: `null` (default) polls indefinitely until one recovers
      * (the no-downtime goal); a finite value waits that long then throws `AllSourcesDownError`.
      */
@@ -184,6 +202,10 @@ export interface FallbackPolicy {
      * error normally fires first: for an RPC source built by a fallback builder, which does not
      * retry timeouts, a little over `requestTimeout`; with `retryTimeouts: true`,
      * `requestTimeout × (retryAttempts + 1)`.
+     * This timeout does not cancel the request: one that never settles stays outstanding, and at
+     * most three per source and head kind are (`MAX_UNSETTLED`); beyond that, head requests to the
+     * source fail at once. Give a source's client a timeout of its own (`requestTimeout` above 0
+     * for an RPC source).
      *
      * The lag trigger bounds its own requests for the active source's claim by this too. It waits
      * for one only when the source's last answer leaves the stream no backlog (or the source never
@@ -211,6 +233,7 @@ export type ResolvedPolicy = Required<FallbackPolicy>
 
 export const DEFAULT_POLICY: ResolvedPolicy = {
     preferPrimary: 'eager',
+    switchUpProbationMs: 180_000,
     allDownTimeoutMs: null,
     allDownPollMs: 1000,
     cooldownMs: 30_000,
@@ -233,15 +256,35 @@ export const DEFAULT_POLICY: ResolvedPolicy = {
     clock: () => Date.now(),
 }
 
-/** The options whose type admits `null`: there, `null` turns the guard off. */
-const NULLABLE: ReadonlySet<keyof FallbackPolicy> = new Set([
-    'allDownTimeoutMs',
-    'maxLagBlocks',
-    'maxStalenessMs',
-    'paceWindowMs',
-    'headPollTimeoutMs',
-    'activeHeadTimeoutMs',
-])
+/**
+ * Whether each option's type admits `null` (there, `null` turns the guard off). Checked by the
+ * compiler against `FallbackPolicy`: a new option has to be listed, and a wrong entry fails to
+ * compile.
+ */
+const NULLABLE: {[K in keyof FallbackPolicy]-?: null extends FallbackPolicy[K] ? true : false} = {
+    preferPrimary: false,
+    switchUpProbationMs: false,
+    allDownTimeoutMs: true,
+    allDownPollMs: false,
+    cooldownMs: false,
+    livenessFailThreshold: false,
+    livenessRecoverThreshold: false,
+    maxLagBlocks: true,
+    finalizedLagGraceMs: false,
+    maxStalenessMs: true,
+    paceWindowMs: true,
+    slowdownGraceMs: false,
+    consumerHeadroom: false,
+    reclaimBackoffMs: false,
+    maxReclaimBackoffMs: false,
+    freshnessTickMs: false,
+    headTtlMs: false,
+    headPollTimeoutMs: true,
+    activeHeadTimeoutMs: true,
+    capabilityLookahead: false,
+    capabilityTipMargin: false,
+    clock: false,
+}
 
 /**
  * The policy with every option not given taken from {@link DEFAULT_POLICY}. An option left out or
@@ -253,7 +296,7 @@ export function resolvePolicy(p?: FallbackPolicy): ResolvedPolicy {
     // Each known option by property access, so options defined on a prototype (getters) count too.
     for (let key of Object.keys(DEFAULT_POLICY) as (keyof FallbackPolicy)[]) {
         let value: unknown = p?.[key]
-        if (value === undefined || (value === null && !NULLABLE.has(key))) continue
+        if (value === undefined || (value === null && !NULLABLE[key])) continue
         ;(resolved as Record<string, unknown>)[key] = value
     }
     if (!(resolved.consumerHeadroom > 1)) {

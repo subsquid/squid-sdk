@@ -474,6 +474,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
         let now = 0
         let fb = fallback([s0, s1], {
+            switchUpProbationMs: 0,
             maxLagBlocks: 10,
             maxStalenessMs: null,
             headTtlMs: 0,
@@ -518,6 +519,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
         let now = 0
         let fb = fallback([s0, s1, s2], {
+            switchUpProbationMs: 0,
             maxLagBlocks: null,
             maxStalenessMs: null,
             headTtlMs: 0,
@@ -561,6 +563,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
         let now = 0
         let fb = fallback([s0, s1, s2], {
+            switchUpProbationMs: 0,
             maxLagBlocks: null,
             maxStalenessMs: null,
             headTtlMs: 0,

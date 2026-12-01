@@ -1,18 +1,20 @@
 import {Logger, createLogger} from '@subsquid/logger'
-import {BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-source'
+import {BlockBatch, BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-source'
 import type {MetricsSink} from '@subsquid/util-internal-processor-tools'
 import {FiniteRange} from '@subsquid/util-internal-range'
 
-import {delay} from './async'
+import {EndSignal, delay, safeReturn} from './async'
 import {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
-import {SourceErrorInfo, capabilityFailure, classifyError} from './diagnostics'
+import {SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
 import {SourceHealth} from './health'
 import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
 import {Selector, Sweep} from './selector'
+import {HeadDelegation} from './heads'
+import {eligibleOthers, exhaust, keptAway, onProbation} from './slots'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
@@ -73,10 +75,21 @@ export interface SourceSlot<B> {
     health: SourceHealth
     /** A capability probe is in flight: never fire a second one for this source. */
     probing: boolean
+    /**
+     * No capability probe before this time: the last one could not get an answer (rate limited,
+     * overloaded), and probing again at every standby poll would only add to that load.
+     */
+    probeNotBefore?: number
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
+    /**
+     * Since when this source, more preferred than the active one, has been seen able to continue
+     * the stream at every batch boundary, without a break; unset when it was not, or it is the
+     * active one. See `FallbackPolicy.switchUpProbationMs`.
+     */
+    switchUpQualifiedSince?: number
 }
 
 export interface RankedSource<B> {
@@ -124,12 +137,17 @@ export interface FallbackDataSourceOptions<B> {
  *   `paceWindowMs` of waiting on it, supplies blocks too slowly for the stream to keep up (given
  *   the chain's pace and the consumer's, see `pace.ts`) fails over too. Only served heights and
  *   the time spent waiting on the source and in the consumer decide this, see
- *   {@link starvedBySource}. A source
+ *   `FallbackStream.starvedBySource`. A source
  *   that showed its pace on the stream may be too slow for `slowdownGraceMs`. A source failed
  *   this way still claims the tip, so eager switch-up stays away from it for `reclaimBackoffMs`;
  *   and when every source has failed this way, the stream stays on the least slow one;
- * - switch-up: a candidate must claim at least the frontier (minus `maxLagBlocks`);
+ * - switch-up: a candidate's last answered claim must reach the frontier (minus `maxLagBlocks`),
+ *   at every boundary for `switchUpProbationMs`;
  * - head delegation reports the *claim* of the source the stream is driving.
+ *
+ * **One stream at a time, ended explicitly.** Before reading another stream from the same
+ * instance, end the previous one: `return()` on its iterator, or `break` out of its `for await`
+ * loop. A new stream while the previous one is still open throws; see {@link getStream}.
  */
 export class FallbackDataSource<B> implements DataSource<B> {
     /** One record per source, see {@link SourceSlot}. Claims are kept in {@link Claims}. */
@@ -150,15 +168,20 @@ export class FallbackDataSource<B> implements DataSource<B> {
     #gauges: StreamGauges = {lag: 0, staleness: 0, chainHead: undefined, chainStalled: false, pace: undefined}
     /** What a stream needs from this supervisor, see {@link StreamHost}. */
     #host: StreamHost<B>
+    /** Head delegation, see {@link HeadDelegation}. */
+    #heads: HeadDelegation<B>
 
-    /** The most recently started stream, for metrics (see {@link FallbackStream}). */
+    /**
+     * The most recently started stream (see {@link FallbackStream}): the one being read while
+     * it is `#current`. Metrics and head delegation read its kind, frontier and delivery state.
+     */
     #lastStream: FallbackStream<B> | undefined
     /** Per source: what it claims it can serve, see {@link Claims}. */
     private claims: Claims
     /** Last source we drove, retained across an all-down gap so switch-counting stays correct. */
     #lastActive: number | undefined
-    /** A stream is being read, see {@link runStream}. */
-    #streaming = false
+    /** The stream being read, until it ends or its consumer calls `return()`, see {@link getStream}. */
+    #current: FallbackStream<B> | undefined
 
     constructor(options: FallbackDataSourceOptions<B>) {
         if (options.sources.length === 0) {
@@ -194,13 +217,25 @@ export class FallbackDataSource<B> implements DataSource<B> {
             gauges: this.#gauges,
             logger: this.logger,
             getBlockRef: this.getBlockRef,
-            selectActive: (sweep) => this.selectActive(sweep),
+            selectActive: (sweep, released) => this.selectActive(sweep, released),
             activate: (i) => this.activate(i),
             condemn: (i, cause, sweep) => this.condemn(i, cause, sweep),
-            eligibleOthers: (active) => this.eligibleOthers(active),
-            keptAway: () => this.keptAway(),
             maybeProbeCapability: (i, kind, frontier) => this.#maybeProbeCapability(i, kind, frontier),
         }
+        let self = this
+        this.#heads = new HeadDelegation<B>({
+            policy: this.policy,
+            slots: this.slots,
+            claims: this.claims,
+            logger: this.logger,
+            get activeIndex() {
+                return self.activeIndex
+            },
+            lastStream: () => this.#lastStream,
+            streaming: () => this.#current != null,
+            selectActive: (sweep) => this.selectActive(sweep),
+            waitAllDown: (since) => this.waitAllDown(since),
+        })
     }
 
     /** Delivery lag, see {@link FallbackMetrics}. */
@@ -245,6 +280,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 break
         }
         if (before !== 'unhealthy' && health.state === 'unhealthy') {
+            this.slots[i].switchUpQualifiedSince = undefined // fell back: its probation starts over
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
                 `fallback source "${name}" marked unhealthy: ${cause.detail}`,
@@ -252,12 +288,39 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
+    /**
+     * A stream of blocks from `req.from`, failing over between the sources.
+     *
+     * **One stream at a time, ended explicitly.** A `FallbackDataSource` reads one stream at a
+     * time (the active source, the gauges and head delegation all describe that stream). Before
+     * reading another stream from the same instance, end the previous one: break out of its
+     * `for await` loop, or call `return()` on its iterator. Reading a new stream while the previous
+     * one has not been ended throws; dropping an iterator without `return()` leaves it unended for
+     * good.
+     *
+     * ```ts
+     * for await (let batch of fallback.getStream({from: 100})) {
+     *     if (done(batch)) break // calls return(): the stream has ended
+     * }
+     * let it = fallback.getStream({from: 200})[Symbol.asyncIterator]()
+     * await it.next()
+     * await it.return!() // required before the next getStream() / getFinalizedStream()
+     * ```
+     *
+     * `return()` ends the stream at once, even while a `next()` is still waiting on a stalled
+     * source; that wait then ends without a batch. To read two streams at the same time, use one
+     * `FallbackDataSource` per stream.
+     */
     getStream(req: StreamRequest): BlockStream<B> {
-        return this.runStream(req, false)
+        return this.#open(req, 'latest')
     }
 
+    /**
+     * Like {@link getStream}, for finalized blocks. The same rule applies: end the previous stream
+     * with `return()` (or `break`) before reading another from this instance.
+     */
     getFinalizedStream(req: StreamRequest): BlockStream<B> {
-        return this.runStream(req, true)
+        return this.#open(req, 'finalized')
     }
 
     /**
@@ -283,15 +346,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    private async *selectActive(sweep: Sweep): AsyncGenerator<number> {
+    private async *selectActive(sweep: Sweep, released?: () => boolean): AsyncGenerator<number> {
         let allDownSince: number | undefined
         while (true) {
-            let active = this.selector.pick(sweep.skip(), this.keptAway())
+            // A stream that has ended stops here: clearing the active source, or waiting out the
+            // all-down poll, is the next stream's business now.
+            if (released?.()) return
+            let active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
-                active = this.selector.pick(sweep.skip(), this.keptAway())
+                active = this.selector.pick(sweep.skip(), this.#passedOver(sweep.skip()))
             }
             if (active == null) {
+                if (released?.()) return
                 this.clearActive()
                 if (await this.waitAllDown(allDownSince ?? (allDownSince = this.policy.clock()))) continue
                 throw new AllSourcesDownError()
@@ -302,29 +369,104 @@ export class FallbackDataSource<B> implements DataSource<B> {
     }
 
     /**
+     * The sources selection passes over while another one is eligible: those kept away after
+     * failing to deliver (`reclaimBackoffMs`) and, with eager switch-up, those more preferred than
+     * the last source driven that are still on probation (`switchUpProbationMs`). Without the
+     * latter, every new stream would move up to a source switch-up is still watching.
+     *
+     * Probation applies only while the last source driven can still be taken (eligible, and not
+     * failed in this sweep), i.e. never to a failover: a stream whose source failed moves on at
+     * once, and keeps the preference order among the rest.
+     */
+    #passedOver(skip: ReadonlySet<number>): Set<number> {
+        let now = this.policy.clock()
+        let out = keptAway(this.slots, now)
+        let last = this.#lastActive
+        if (this.policy.preferPrimary === 'eager' && last != null && !skip.has(last) && this.selector.eligible(last)) {
+            for (let i of onProbation(this.slots, last, now, this.policy.switchUpProbationMs)) out.add(i)
+        }
+        return out
+    }
+
+    /**
      * One stream at a time: the source choice, the gauges and head delegation describe the stream
      * being read. A stream counts as being read from its first `next()` until it ends, fails or is
      * returned, so a second one throws on its first `next()` while the first is in that state.
      */
-    private async *runStream(req: StreamRequest, finalized: boolean): BlockStream<B> {
-        if (this.#streaming) {
-            throw new Error(
-                'FallbackDataSource drives one stream at a time: end the previous stream (break out ' +
-                    'of its for-await loop, or call return() on it) before reading another',
-            )
+    /**
+     * The stream behind {@link getStream} / {@link getFinalizedStream}: an iterator whose `return()`
+     * ends the stream at once. An async generator's `return()` would queue behind a `next()` still
+     * waiting on a stalled source, so the instance would stay taken until that source answered,
+     * which a stalled one may never do. The stream starts with the first `next()`.
+     */
+    #open(req: StreamRequest, kind: HeightKind): BlockStream<B> {
+        let self = this
+        let stream: FallbackStream<B> | undefined
+        let inner: AsyncIterator<BlockBatch<B>> | undefined
+        let ended = false
+        // Ends when the stream does, so a next() still waiting on a stalled source returns at once
+        // when its consumer calls return(). Reads that settle first leave nothing behind on it.
+        let endSignal = new EndSignal<IteratorResult<BlockBatch<B>>>()
+        let end = () => {
+            ended = true
+            if (stream != null && self.#current === stream) self.#current = undefined
+            stream?.release()
+            endSignal.end({done: true, value: undefined})
+            // Not awaited: it queues behind a pending next() on a stalled source.
+            if (inner != null) safeReturn(inner)
         }
-        this.#streaming = true
-        try {
-            // Fresh per-stream state: a reused instance starting a later (far-behind-head) backfill
-            // must not inherit "reached the tip" from a previous run and false-fire on lag.
-            let stream = new FallbackStream(this.#host, req, finalized)
-            this.#lastStream = stream
-            // Served heights are per stream: a new stream has not been served anything yet.
-            for (let slot of this.slots) slot.served = undefined
-            yield* stream.run()
-        } finally {
-            this.#streaming = false
+        // Shaped like the async generator it replaces: its own iterator, with `next`, `return` and
+        // `throw`, so code that drives it by hand keeps working.
+        let iterator: AsyncIterableIterator<BlockBatch<B>> = {
+            [Symbol.asyncIterator]() {
+                return iterator
+            },
+            async next(): Promise<IteratorResult<BlockBatch<B>>> {
+                if (ended) return {done: true, value: undefined}
+                if (inner == null) {
+                    if (self.#current != null) {
+                        ended = true
+                        throw new Error(
+                            'FallbackDataSource reads one stream at a time, and the previous stream ' +
+                                'has not been ended: break out of its for-await loop, or call return() ' +
+                                'on its iterator, before reading another (see FallbackDataSource.getStream)',
+                        )
+                    }
+                    // Fresh per-stream state: a reused instance starting a later (far-behind-head)
+                    // backfill must not inherit "reached the tip" from a previous run and
+                    // false-fire on lag.
+                    stream = new FallbackStream(self.#host, req, kind)
+                    self.#current = stream
+                    self.#lastStream = stream
+                    // Served heights are per stream: a new stream has not been served anything yet.
+                    for (let slot of self.slots) slot.served = undefined
+                    // So are the freshness gauges: the last stream's lag or pace says nothing of this one.
+                    self.resetFreshnessGauges()
+                    inner = stream.run()[Symbol.asyncIterator]()
+                }
+                let it = inner
+                try {
+                    let pending = it.next()
+                    pending.catch(() => {}) // ended meanwhile: its outcome belongs to nobody
+                    let r = await endSignal.race(pending)
+                    if (r.done) end()
+                    return r.done ? {done: true, value: undefined} : r
+                } catch (e) {
+                    end()
+                    throw e
+                }
+            },
+            async return(): Promise<IteratorResult<BlockBatch<B>>> {
+                end()
+                return {done: true, value: undefined}
+            },
+            // As on a generator that does not catch it: the stream ends, and the error comes back.
+            async throw(e?: unknown): Promise<IteratorResult<BlockBatch<B>>> {
+                end()
+                throw e
+            },
         }
+        return iterator
     }
 
     /**
@@ -334,203 +476,28 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private activate(i: number): void {
         if (this.#lastActive !== i) this.slots[i].reclaim.takenBack(this.policy.clock())
+        this.slots[i].switchUpQualifiedSince = undefined // driven, not a candidate
         this.setActive(i)
     }
 
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */
     private condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void {
         this.failSource(i, cause)
-        this.exhaust(i, sweep)
+        exhaust(this.slots, i, sweep)
     }
 
     /**
-     * The *claimed* head of the source the stream is driving (see {@link headCandidates}). The
+     * The *claimed* head of the source the stream is driving (see `HeadDelegation`). The
      * processor compares it with its own served position (`isHead`, the chain-height metric), which
      * is the comparison it needs: how far the chain this source can serve is ahead of what it has
      * processed. The answer is also recorded as that source's claim.
      */
     async getHead(): Promise<BlockRef> {
-        return this.delegateHead('latest')
+        return this.#heads.head('latest')
     }
 
     async getFinalizedHead(): Promise<BlockRef> {
-        return this.delegateHead('finalized')
-    }
-
-    /**
-     * The *claimed* head the processor gets (`getHead()` / `getFinalizedHead()`). The source the
-     * stream is driving comes first: the processor derives its chain height (`isHead`, the
-     * chain-height metric) from this head, so it has to describe the chain the stream is actually
-     * reading. After a failover away from a source parked at its own head, that source becomes
-     * eligible again once its cooldown ends; asking it would report its stale head while the stream
-     * is far below the real tip.
-     *
-     * How the streaming source is asked depends on whether its stream is answering (see
-     * {@link delivering}): if it is, see {@link headOfDelivering}; if not (no batch yet, or a
-     * request to it has been outstanding for `maxStalenessMs`), it is retried through transient
-     * failures as `delegated`, a liveness signal, and only once they have marked it `unhealthy`
-     * does the usual failover order (possibly the parked primary) take over.
-     */
-    private async delegateHead(kind: HeightKind): Promise<BlockRef> {
-        let streaming = this.activeIndex
-        if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
-
-        let sweep = new Sweep()
-        for await (let source of this.headCandidates(sweep)) {
-            try {
-                // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
-                // source's head request queues behind its own batch requests, so the tight standby
-                // bound would fail over a healthy-but-busy source. Success and failure are liveness
-                // signals (see `ClaimRole`), and the answer is recorded as the source's claim.
-                return await this.claims.request(source, kind, 'delegated')
-            } catch {
-                // The failure counted toward the liveness-fail threshold. Head and stream share one
-                // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
-                // retries it (transient-friendly) before failing over.
-                this.exhaust(source, sweep)
-            }
-        }
-        throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
-    }
-
-    /**
-     * Whether source `i` is the one the stream is reading and its stream is answering: it has
-     * delivered a batch on this stream, and no request to it has been outstanding for
-     * `maxStalenessMs` (the staleness clock: time the consumer holds a batch is not the source's).
-     * With the staleness trigger disabled, having delivered is enough.
-     */
-    private delivering(i: number): boolean {
-        let stream = this.#lastStream
-        // A stream that has ended reads nothing: its source is not delivering any more.
-        if (!this.#streaming || this.activeIndex !== i || stream == null || !stream.delivered) return false
-        let window = this.policy.maxStalenessMs
-        return window == null || stream.awaitingSince == null || this.policy.clock() - stream.awaitingSince < window
-    }
-
-    /**
-     * The head for the processor while the streaming source `i` delivers. Its batches are its
-     * liveness signal, so a failing head does not condemn it:
-     * - it is asked first, as `active` (no liveness signal), and retried through transient failures
-     *   up to `livenessFailThreshold` times. If its last head request failed, it is not asked at
-     *   all: a background request looks for an answer (see `Claims.refresh`), so the processor does
-     *   not wait up to `activeHeadTimeoutMs` at every call on a head known to fail;
-     * - then the other eligible sources, as `delegated`, preferring those not kept away. An answer
-     *   below what the stream has already served describes a chain behind the one it reads (a
-     *   source parked at its own head, say), and is passed over;
-     * - if none of them answers, the highest head any source has answered with (see
-     *   {@link highestKnownHead}). The source is not failed for it.
-     */
-    private async headOfDelivering(i: number, kind: HeightKind): Promise<BlockRef> {
-        let last = this.claims.last(i, kind)
-        if (last != null && last.height == null) {
-            this.claims.refresh(i, kind)
-        } else {
-            for (let k = 0; k < this.policy.livenessFailThreshold; k++) {
-                try {
-                    let head = await this.claims.request(i, kind, 'active')
-                    // Its own answer, too, has to cover what its stream has delivered: a stale or
-                    // rolled-back head below the batch the processor holds would make that batch
-                    // look like the tip. Then the others answer, as for a failure.
-                    let floor = this.servedFloor(kind)
-                    if (floor == null || head.number >= floor.number) return head
-                    break
-                } catch {
-                    // recorded; retried below the threshold, then the others answer
-                }
-            }
-        }
-
-        let since = this.policy.clock()
-        let floor = this.servedFloor(kind)
-        let keptAway = this.keptAway()
-        let others = this.eligibleOthers(i).sort((a, b) => Number(keptAway.has(a)) - Number(keptAway.has(b)) || a - b)
-        for (let j of others) {
-            try {
-                let head = await this.claims.request(j, kind, 'delegated')
-                if (floor == null || head.number >= floor.number) return head
-            } catch {
-                // a liveness failure of that source; try the next one
-            }
-        }
-
-        return this.highestKnownHead(kind, since)
-    }
-
-    /**
-     * The highest block the stream has delivered, as a lower bound on a `kind` head: the chain is
-     * at least that high. Only when the stream's blocks are of that kind: a live stream's blocks
-     * may not be final, so they say nothing about the finalized head (a finalized stream's blocks
-     * are a bound on the latest head too). Set before the consumer gets a batch, so it covers the
-     * batch the processor is holding while it asks.
-     */
-    private servedFloor(kind: HeightKind): BlockRef | undefined {
-        let stream = this.#lastStream
-        if (stream == null || (kind === 'finalized' && stream.kind !== 'finalized')) return undefined
-        if (stream.deliveredHead != null) return stream.deliveredHead
-        return stream.frontierHash != null ? {number: stream.frontier, hash: stream.frontierHash} : undefined
-    }
-
-    /**
-     * What to tell the processor when no source answers for a delivering stream: the highest head
-     * any source has ever answered with, even one now `unhealthy` or since rolled back. It is a
-     * bound on how high the chain has been seen, and usually far above a backfill's position, so
-     * the processor's `isHead` stays false there. If the stream has already delivered past it, the
-     * last block it delivered (see {@link servedFloor}): the chain is at least that high. When no source has ever answered, there is nothing honest to return: wait for an
-     * answer as when every source is down (`allDownPollMs`, up to `allDownTimeoutMs`), without
-     * condemning the delivering source. The wait is logged when it starts: the batch processor
-     * awaits this call between batches, so the stream is not read meanwhile.
-     */
-    private async highestKnownHead(kind: HeightKind, since: number): Promise<BlockRef> {
-        let warned = false
-        while (true) {
-            let best: BlockRef | undefined
-            for (let j = 0; j < this.slots.length; j++) {
-                let h = this.claims.highestHead(j, kind)
-                if (h != null && (best == null || h.number > best.number)) best = h
-            }
-            if (best != null) {
-                let floor = this.servedFloor(kind)
-                return floor != null && floor.number > best.number ? floor : best
-            }
-            if (!warned) {
-                warned = true
-                let name = this.activeIndex != null ? this.slots[this.activeIndex].ranked.name : undefined
-                this.logger.warn(
-                    {source: name, kind},
-                    `fallback: no source has answered a head request yet; waiting for one before the ` +
-                        `processor gets a ${kind} head (the stream on "${name}" is delivering)`,
-                )
-            }
-            if (!(await this.waitAllDown(since))) {
-                throw new AllSourcesDownError(
-                    `no fallback data source has answered a ${kind} head request, ` +
-                        `although the stream is delivering`,
-                )
-            }
-            for (let j = 0; j < this.slots.length; j++) this.claims.refresh(j, kind)
-        }
-    }
-
-    /**
-     * The order in which head delegation asks the sources when the streaming source is not
-     * delivering: that source while it is not `unhealthy`, then the usual failover order.
-     */
-    private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
-        let streaming = this.activeIndex
-        // Retry the streaming source through transient failures: only once they have marked it
-        // `unhealthy` does the usual failover order (possibly the parked primary) take over.
-        while (streaming != null && this.slots[streaming].health.state !== 'unhealthy') {
-            yield streaming
-        }
-        yield* this.selectActive(sweep)
-    }
-
-    /**
-     * Exclude `i` from the rest of the current failover sweep once a failure has actually condemned
-     * it. A below-threshold liveness fail leaves it eligible, so it is retried as before.
-     */
-    private exhaust(i: number, sweep: Sweep): void {
-        if (this.slots[i].health.state === 'unhealthy') sweep.exhausted.add(i)
+        return this.#heads.head('finalized')
     }
 
     getBlocksCountInRange(range: FiniteRange): number {
@@ -596,21 +563,13 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let mine = this.claims.last(active, kind)?.height
         if (mine == null) return 0
         let others: number | undefined
-        for (let i of this.eligibleOthers(active)) {
+        for (let i of eligibleOthers(this.slots, active)) {
             let h = this.claims.last(i, kind)?.height
             if (h != null && (others == null || h > others)) others = h
         }
         return others == null ? 0 : Math.max(0, others - mine)
     }
 
-    /** The sources other than `active` that are not `unhealthy`. */
-    private eligibleOthers(active: number): number[] {
-        let out: number[] = []
-        this.slots.forEach((slot, i) => {
-            if (i !== active && slot.health.state !== 'unhealthy') out.push(i)
-        })
-        return out
-    }
 
     /**
      * Fire a source's optional capability probe once it is proven reachable, feeding the result
@@ -625,6 +584,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         // Read from the caller's object at each probe, as before slots existed.
         let probe = slot.ranked.probeCapability
         if (!probe || slot.health.capabilityConfirmed || slot.probing) return
+        if (slot.probeNotBefore != null && this.policy.clock() < slot.probeNotBefore) return
 
         let claimed = this.claims.last(i, kind)?.height
         if (claimed == null) return // need a claim to clamp off the tip; skip until one is known
@@ -650,24 +610,29 @@ export class FallbackDataSource<B> implements DataSource<B> {
                     if (r.ok) {
                         slot.health.onCapability(true)
                     } else {
-                        this.failSource(i, r.cause ?? capabilityFailure('probe reported not-capable'))
+                        this.#probeFailed(i, r.cause ?? capabilityFailure('probe reported not-capable'))
                     }
                 },
-                (e) => this.failSource(i, classifyError('capability', e)),
+                // A custom probe that throws: a transient error (rate limited, overloaded, a dropped
+                // connection) is evidence about liveness, any other about capability.
+                (e) => this.#probeFailed(i, classifyError(isTransientError(e) ? 'liveness' : 'capability', e)),
             )
             .finally(() => {
                 slot.probing = false
             })
     }
 
-    /** The sources eager switch-up and selection currently stay away from, see {@link ReclaimBackoff}. */
-    private keptAway(): Set<number> {
-        let now = this.policy.clock()
-        let out = new Set<number>()
-        this.slots.forEach((slot, i) => {
-            if (slot.reclaim.keptAway(now)) out.add(i)
-        })
-        return out
+
+    /**
+     * A capability probe failed. The probe runs only while the source's capability is unconfirmed.
+     * One that could not get an answer (a liveness cause: the endpoint was rate limited or
+     * overloaded) counts towards `livenessFailThreshold` like a failed head poll, rather than
+     * condemning the source at once, and the next probe waits `cooldownMs`. Any other cause says the
+     * source cannot serve the query, and condemns it at once.
+     */
+    #probeFailed(i: number, cause: SourceErrorInfo): void {
+        if (cause.check === 'liveness') this.slots[i].probeNotBefore = this.policy.clock() + this.policy.cooldownMs
+        this.failSource(i, cause)
     }
 
     private setActive(i: number): void {

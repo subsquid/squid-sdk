@@ -49,6 +49,7 @@ describe('resolvePolicy', () => {
                 'reclaimBackoffMs',
                 'maxReclaimBackoffMs',
                 'slowdownGraceMs',
+                'switchUpProbationMs',
             ].sort(),
         )
     })

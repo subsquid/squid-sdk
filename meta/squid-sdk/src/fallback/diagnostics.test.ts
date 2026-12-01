@@ -1,7 +1,8 @@
-import {RpcClient} from '@subsquid/rpc-client'
+import {HttpTimeoutError} from '@subsquid/http-client'
+import {RetryError, RpcClient, RpcConnectionError} from '@subsquid/rpc-client'
 import {describe, expect, it, vi} from 'vitest'
 
-import {classifyError, redactText, redactUrl} from './diagnostics'
+import {classifyError, isTransientError, redactText, redactUrl} from './diagnostics'
 
 describe('redactUrl', () => {
     it('strips the fragment, which can also carry a token', () => {
@@ -110,5 +111,34 @@ describe('classifyError', () => {
         expect(info.reason).toBe('unknown')
         expect(info.code).toBeUndefined()
         expect(info.detail).toContain('something odd')
+    })
+})
+
+describe('isTransientError', () => {
+    const http = (status: number, body: unknown = '') =>
+        Object.assign(new Error(`Got ${status}`), {name: 'HttpError', response: {status, body}})
+
+    it.each([
+        ['a 500 from a proxy (no JSON-RPC body)', http(500, '<html>Internal Server Error</html>')],
+        ['a 500 with an empty body', http(500)],
+        ['a RetryError (a validator asked to try again)', new RetryError('no result')],
+        ['a rate limit', http(429)],
+    ])('counts %s, as the RPC client does', (_, err) => {
+        expect(isTransientError(err)).toBe(true)
+    })
+
+    it.each([
+        ['a 500 carrying a JSON-RPC error', http(500, {jsonrpc: '2.0', id: 1, error: {code: -32000, message: 'x'}})],
+        ['the same, sent as text', http(500, '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"x"}}')],
+        ['a 403', http(403)],
+        ['a client-side timeout', new HttpTimeoutError(30_000)],
+        ['a WebSocket request timeout', new RpcConnectionError('Request timed out after 30000 ms')],
+        ['a gateway timeout (504)', http(504)],
+    ])('does not count %s', (_, err) => {
+        expect(isTransientError(err)).toBe(false)
+    })
+
+    it('counts a dropped WebSocket connection', () => {
+        expect(isTransientError(new RpcConnectionError('connection closed'))).toBe(true)
     })
 })

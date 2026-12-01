@@ -120,6 +120,81 @@ export function classifyError(check: FailedCheck, err: unknown): SourceErrorInfo
     return {check, reason, code, endpoint, detail: redactText(detail)}
 }
 
+/** HTTP statuses that say the endpoint is overloaded or briefly unreachable, not that the request is wrong. */
+const TRANSIENT_HTTP_STATUS = new Set([429, 502, 503, 520, 521, 522, 523, 529])
+
+/** Node socket errors that mean the connection, not the request, failed. */
+const TRANSIENT_SOCKET_CODES = new Set([
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'EPIPE',
+    'ERR_STREAM_PREMATURE_CLOSE',
+])
+
+/** HTTP statuses that report a timeout (a gateway gave up waiting on the node). */
+const TIMEOUT_HTTP_STATUS = new Set([408, 504, 524])
+
+/**
+ * Whether `err` is a timeout: the request timed out on the client, the connection did, or the node
+ * or a gateway reported one. As in the RPC client's fallback setting (`retryTimeouts: false`), a
+ * timeout is not retried: it has already cost the whole wait.
+ */
+export function isTimeoutError(err: unknown): boolean {
+    let e = err as any
+    if (e == null) return false
+    if (e.name === 'HttpError' && typeof e.response?.status === 'number') {
+        return TIMEOUT_HTTP_STATUS.has(e.response.status)
+    }
+    if (e.name === 'HttpTimeoutError' || e.code === 'ETIMEDOUT') return true
+    if (typeof e.message !== 'string') return false
+    if (e.name === 'RpcConnectionError') return /timed out/i.test(e.message)
+    if (e.name === 'RpcError') return /execution timeout|request.*timed out/i.test(e.message)
+    return false
+}
+
+/**
+ * Whether `err` says the endpoint was struggling (rate limited, overloaded, a gateway failing, a
+ * dropped connection) rather than unable to serve the request. Such an error is worth retrying, and
+ * it is evidence about the source's liveness, not its capability. A timeout is not one of them
+ * ({@link isTimeoutError}). Recognised by name and shape, like {@link classifyError}, so this module
+ * stays free of client dependencies; the list follows the RPC client's own retryable errors.
+ */
+export function isTransientError(err: unknown): boolean {
+    let e = err as any
+    if (e == null || isTimeoutError(e)) return false
+    if (e.name === 'HttpError' && typeof e.response?.status === 'number') {
+        // A 500 with a JSON-RPC body is the node answering; any other 500 is a proxy failing.
+        if (e.response.status === 500) return !isJsonRpcBody(e.response.body)
+        return TRANSIENT_HTTP_STATUS.has(e.response.status)
+    }
+    if (e.name === 'RpcConnectionError') return true
+    // A result validator asked the client to try again. `RetryError` sets no `name` of its own, so
+    // it is recognised by its class name.
+    if (e.constructor?.name === 'RetryError') return true
+    // node-fetch: a request that failed below HTTP ("request to … failed, reason: socket hang up").
+    if (e.name === 'FetchError' && e.type === 'system') return true
+    if (typeof e.code === 'string' && TRANSIENT_SOCKET_CODES.has(e.code)) return true
+    // A JSON-RPC error some providers use for the same condition.
+    if (e.name === 'RpcError' && typeof e.message === 'string') return /rate limit/i.test(e.message)
+    return false
+}
+
+/** Whether an HTTP body is a JSON-RPC response (or a batch of them), as the RPC client judges it. */
+function isJsonRpcBody(body: unknown): boolean {
+    let json = body
+    if (typeof body === 'string' || (typeof Buffer !== 'undefined' && Buffer.isBuffer(body))) {
+        try {
+            json = JSON.parse(body.toString())
+        } catch {
+            return false
+        }
+    }
+    let responses = Array.isArray(json) ? json : [json]
+    return responses.some(
+        (r) => r != null && typeof r === 'object' && ('jsonrpc' in r || 'id' in r) && ('result' in r || 'error' in r),
+    )
+}
+
 /** Build a {@link SourceErrorInfo} for an internal freshness trip that has no thrown error. */
 export function freshnessFailure(
     check: FailedCheck,

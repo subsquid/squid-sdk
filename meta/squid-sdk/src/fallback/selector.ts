@@ -4,9 +4,9 @@ import {SourceHealth} from './health'
  * Picks the active source from the ranked list using the trinary health asymmetrically:
  *  - **failover / cold start** tries the lowest-index `healthy` *or* `unknown` source —
  *    `unknown` optimistically, because the stream itself is the fastest health test;
- *  - **switch-up** (in `FallbackDataSource`, which also needs the candidates' heads) only ever
- *    promotes to a capability-confirmed `healthy` source of *higher* preference (lower index) than
- *    the active one — never to an unproven `unknown`.
+ *  - **switch-up** ({@link Selector.switchUpTarget}; the stream checks the candidates' claims) only
+ *    ever promotes to a capability-confirmed `healthy` source of *higher* preference (lower index)
+ *    than the active one — never to an unproven `unknown`.
  */
 export class Selector {
     constructor(private health: SourceHealth[]) {}

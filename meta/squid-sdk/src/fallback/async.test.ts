@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest'
 
-import {safeReturn, withTimeout} from './async'
+import {EndSignal, safeReturn, withTimeout} from './async'
 
 describe('withTimeout', () => {
     it('resolves with the promise value when it settles before the timeout', async () => {
@@ -52,5 +52,24 @@ describe('safeReturn', () => {
 
     it('tolerates an iterator without a return() method', () => {
         expect(() => safeReturn({next: async () => ({value: undefined, done: true})} as any)).not.toThrow()
+    })
+})
+
+describe('EndSignal', () => {
+    it('keeps nothing attached for reads that settled before it ended', async () => {
+        let signal = new EndSignal<'ended'>()
+        for (let k = 0; k < 1000; k++) expect(await signal.race(Promise.resolve(k))).toBe(k)
+        await expect(signal.race(Promise.reject(new Error('boom')))).rejects.toThrow('boom')
+        expect(signal.waiting).toBe(0)
+    })
+
+    it('resolves a waiting read, and every later one, once it ends', async () => {
+        let signal = new EndSignal<'ended'>()
+        let waiting = signal.race(new Promise<number>(() => {}))
+        expect(signal.waiting).toBe(1)
+        signal.end('ended')
+        expect(await waiting).toBe('ended')
+        expect(await signal.race(Promise.resolve(1))).toBe('ended')
+        expect(signal.waiting).toBe(0)
     })
 })

@@ -49,3 +49,46 @@ export function delay(ms: number): {promise: Promise<void>; cancel: () => void} 
 
     return {promise, cancel: () => clearTimeout(timer)}
 }
+
+/**
+ * A one-shot signal that reads race against. Unlike `Promise.race` with one long-lived promise, a
+ * read that settles first leaves nothing attached to the signal: `Promise.race` keeps a reaction on
+ * that promise for every read until it settles, and each reaction keeps the read's result (a
+ * delivered batch, say) reachable, so a long stream would retain all of them.
+ */
+export class EndSignal<T> {
+    #listeners = new Set<(value: T) => void>()
+    #ended: {value: T} | undefined
+
+    /** Reads still waiting on the signal. */
+    get waiting(): number {
+        return this.#listeners.size
+    }
+
+    /** End it: every waiting read, and every later one, resolves with `value`. */
+    end(value: T): void {
+        if (this.#ended != null) return
+        this.#ended = {value}
+        for (let listener of this.#listeners) listener(value)
+        this.#listeners.clear()
+    }
+
+    /** `promise`, or the signal's value if it ends first. */
+    race<R>(promise: Promise<R>): Promise<R | T> {
+        if (this.#ended != null) return Promise.resolve(this.#ended.value)
+        return new Promise<R | T>((resolve, reject) => {
+            let listener = (value: T) => resolve(value)
+            this.#listeners.add(listener)
+            promise.then(
+                (value) => {
+                    this.#listeners.delete(listener)
+                    resolve(value)
+                },
+                (error) => {
+                    this.#listeners.delete(listener)
+                    reject(error)
+                },
+            )
+        })
+    }
+}
