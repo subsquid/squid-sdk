@@ -155,14 +155,29 @@ export class FallbackStream<B> implements SelectingStream {
      * Every `await` in this class goes through here (`fallback-stream-release.test.ts` checks
      * that it does). Once the stream is released, whatever it is waiting for belongs to nobody:
      * this throws `RELEASED` instead, at once, even if `promise` never settles, and `run()` returns.
-     * So no code of a released stream runs past a wait: it fails nothing over, switches nothing,
-     * probes nothing, sends no request and writes no gauge that is the next stream's.
+     * So a released stream stops at its next wait, and sends no further request.
+     *
+     * A release can still land after this returns and before its caller resumes (a microtask
+     * later). So the writes to state shared with the next stream are guarded where they happen,
+     * too: the gauge setters, the supervisor calls ({@link condemn}, {@link probe}) and the
+     * per-source records (health and served height in `run()`, probation in
+     * {@link pickSwitchUpTarget}, reclaim backoff in {@link judgeWindow}).
      */
     private async alive<T>(promise: Promise<T>): Promise<T> {
         let r = await this.#releaseSignal.race(promise)
         // Released also when `promise` won the race but the release came before this resumed.
         if (r === RELEASED || this.released) throw RELEASED
         return r as T
+    }
+
+    /** Fail source `i` over, unless this stream has been released (see {@link alive}). */
+    private condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void {
+        if (!this.released) this.host.condemn(i, cause, sweep)
+    }
+
+    /** Give source `i` its capability probe, unless this stream has been released. */
+    private probe(i: number): void {
+        if (!this.released) this.host.maybeProbeCapability(i, this.kind, this.frontier)
     }
 
     untilReleased(promise: Promise<unknown>): Promise<unknown> {
@@ -207,13 +222,16 @@ export class FallbackStream<B> implements SelectingStream {
                         this.awaitingSince = asked
                         let next = await this.alive(this.nextWithStaleness(iterator, active))
                         this.awaitingSince = undefined
+                        // Released between the wait and here: the batch, and the source's health, are
+                        // nobody's business now (see `alive`).
+                        if (this.released) return
                         // Time the stream waited on the source for this batch; time at `yield`
                         // below is the consumer's and is not counted.
                         let waitedMs = host.policy.clock() - asked
                         if (next === STALE) {
                             // Source stopped delivering while a fresher source is ahead.
                             let detail = 'no batch progress while a fresher source was ahead'
-                            host.condemn(active, freshnessFailure('stream', 'stale', detail), sweep)
+                            this.condemn(active, freshnessFailure('stream', 'stale', detail), sweep)
                             break
                         }
                         if (next.done) return // bounded stream finished
@@ -253,7 +271,7 @@ export class FallbackStream<B> implements SelectingStream {
 
                         let verdict = await this.alive(this.judgeBoundary(active, batch, waitedMs, consumerMs))
                         if (verdict?.kind === 'fail') {
-                            host.condemn(active, verdict.cause, sweep)
+                            this.condemn(active, verdict.cause, sweep)
                             break
                         }
                         if (verdict?.kind === 'switch_up') {
@@ -272,7 +290,7 @@ export class FallbackStream<B> implements SelectingStream {
                 // to our own abandoning of its stream): no longer this stream's to act on.
                 if (this.released) return
                 if (isForkException(e)) throw e // propagate; do NOT switch
-                host.condemn(active, classifyError('stream', e), sweep)
+                this.condemn(active, classifyError('stream', e), sweep)
                 // re-select and resume from the served frontier on the next iteration
             }
         }
@@ -364,6 +382,7 @@ export class FallbackStream<B> implements SelectingStream {
      */
     private publishReference(others: number | undefined): number | undefined {
         let deliveryLag = others == null ? undefined : others - this.frontier
+        if (this.released) return deliveryLag // the gauges are the next stream's, see `alive`
         this.host.gauges.chainHead = others == null ? this.frontier : Math.max(others, this.frontier)
         this.host.gauges.lag = deliveryLag == null ? 0 : Math.max(0, deliveryLag)
         return deliveryLag
@@ -371,11 +390,13 @@ export class FallbackStream<B> implements SelectingStream {
 
     /** The one place the pace gauge is written: the last judged window while the stream is behind. */
     private publishPace(report: PaceReport | undefined): void {
+        if (this.released) return // the gauges are the next stream's, see `alive`
         this.host.gauges.pace = report
     }
 
     /** The one place the staleness gauge is written. */
     private publishStaleness(elapsedMs: number): void {
+        if (this.released) return // the gauges are the next stream's, see `alive`
         this.host.gauges.staleness = elapsedMs
     }
 
@@ -384,6 +405,7 @@ export class FallbackStream<B> implements SelectingStream {
      * is no fresher one to go to. Cleared on progress and on every failover.
      */
     private publishStall(stalled: boolean): void {
+        if (this.released) return // the gauges are the next stream's, see `alive`
         this.host.gauges.chainStalled = stalled
     }
 
@@ -402,7 +424,7 @@ export class FallbackStream<B> implements SelectingStream {
             Promise.all(which.map((i) => this.host.claims.get(i, this.kind, 'standby', freshness))),
         )
         which.forEach((i, k) => {
-            if (heights[k] != null) this.host.maybeProbeCapability(i, this.kind, this.frontier)
+            if (heights[k] != null) this.probe(i)
         })
         return heights
     }
@@ -435,6 +457,7 @@ export class FallbackStream<B> implements SelectingStream {
      * source that never answered is not blocked by its claim.
      */
     private pickSwitchUpTarget(active: number): number | undefined {
+        if (this.released) return undefined // the probations are shared, see `alive`
         let host = this.host
         let now = host.policy.clock()
         // Kept away: failed over for not delivering what it claims, so its claim says nothing new yet.
@@ -631,6 +654,7 @@ export class FallbackStream<B> implements SelectingStream {
 
     /** Act on a due window's judgement: keep the source (and open the next window) or fail it over. */
     private judgeWindow(active: number, w: StarvationWindow, lag: number, maxLag: number): SourceErrorInfo | undefined {
+        if (this.released) return undefined // the reclaim backoffs are shared, see `alive`
         let now = this.host.policy.clock()
         let slot = this.host.slots[active]
         let j = w.judge(now, this.frontier, this.frontier + lag, {
