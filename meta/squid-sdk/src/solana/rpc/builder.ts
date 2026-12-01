@@ -60,7 +60,7 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
         rateLimit: config.rateLimit,
         requestTimeout: config.requestTimeout,
         retryAttempts: retryAttemptsFor(
-            definesTimeoutCheck(RpcClient.prototype, true),
+            definesTimeoutCheck(RpcClient.prototype, false),
             config.retryAttempts,
             config.retryTimeouts,
         ),

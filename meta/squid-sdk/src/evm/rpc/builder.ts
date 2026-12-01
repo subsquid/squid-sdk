@@ -75,7 +75,7 @@ export function evmRpcStream<F extends FieldSelection>(config: EvmRpcStreamConfi
         requestTimeout: config.requestTimeout,
         // The EVM client must know proxied timeouts too, so the check has to be its own.
         retryAttempts: retryAttemptsFor(
-            definesTimeoutCheck(EvmRpcClient.prototype, false),
+            definesTimeoutCheck(EvmRpcClient.prototype, true),
             config.retryAttempts,
             config.retryTimeouts,
         ),

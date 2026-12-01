@@ -58,7 +58,10 @@ export class EvmRpcClient extends RpcClient {
      * answer. Not retried with `retryTimeouts: false`, like the client's own.
      */
     isTimeoutError(err: Error): boolean {
-        if (super.isTimeoutError(err)) return true
+        // An `@subsquid/rpc-client` older than `retryTimeouts` has no check of its own (and ignores
+        // the option, so nothing here decides a retry then); do not call a method that is not there.
+        let base: ((err: Error) => boolean) | undefined = (RpcClient.prototype as any).isTimeoutError
+        if (base?.call(this, err)) return true
         if (err instanceof RpcError) return isTimeoutReport(err.message, err.data)
         if (err instanceof HttpError && err.response.status === 500) {
             return getJsonRpcErrors(err.response.body).some(e => isTimeoutReport(e.message, e.data))

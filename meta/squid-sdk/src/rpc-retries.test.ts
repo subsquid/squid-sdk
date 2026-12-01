@@ -23,14 +23,24 @@ describe('retryAttemptsFor', () => {
 describe('definesTimeoutCheck', () => {
     class OldClient {} // a client from before `retryTimeouts`
     class OldEvmClient extends RpcClient {} // an EVM client that does not know proxied timeouts
+    // A new EVM client on an old base client, which ignores `retryTimeouts`.
+    class NewEvmOnOldBase extends OldClient {
+        isTimeoutError(): boolean {
+            return true
+        }
+    }
 
     it('finds the check on the clients in use', () => {
-        expect(definesTimeoutCheck(RpcClient.prototype, true)).toBe(true)
-        expect(definesTimeoutCheck(EvmRpcClient.prototype, false)).toBe(true)
+        expect(definesTimeoutCheck(RpcClient.prototype, false)).toBe(true)
+        expect(definesTimeoutCheck(EvmRpcClient.prototype, true)).toBe(true)
     })
 
     it('does not find it on older clients', () => {
-        expect(definesTimeoutCheck(OldClient.prototype, true)).toBe(false)
-        expect(definesTimeoutCheck(OldEvmClient.prototype, false)).toBe(false)
+        expect(definesTimeoutCheck(OldClient.prototype, false)).toBe(false)
+        expect(definesTimeoutCheck(OldEvmClient.prototype, true)).toBe(false)
+    })
+
+    it('does not find it on a new EVM client whose base client is older', () => {
+        expect(definesTimeoutCheck(NewEvmOnOldBase.prototype, true)).toBe(false)
     })
 })

@@ -1,7 +1,7 @@
 import * as http from 'node:http'
 import type {AddressInfo} from 'node:net'
 import {HttpError, HttpResponse} from '@subsquid/http-client'
-import {RetryError, RpcError} from '@subsquid/rpc-client'
+import {RetryError, RpcClient, RpcError} from '@subsquid/rpc-client'
 import {DataValidationError} from '@subsquid/util-internal-validation'
 import {afterEach, beforeEach, describe, expect, it} from 'vitest'
 import {Rpc} from '../src/rpc'
@@ -603,5 +603,20 @@ describe('EvmRpcClient.isTimeoutError', () => {
         ['a rate limit', new RpcError({code: -32005, message: 'limit exceeded'})],
     ])('does not count %s', (_, err) => {
         expect(client.isTimeoutError(err)).toBe(false)
+    })
+})
+
+describe('EvmRpcClient.isTimeoutError on an older base client', () => {
+    it('does not throw when the base client has no check of its own', () => {
+        let client = new EvmRpcClient({url: 'http://localhost:1', log: null})
+        let proto = RpcClient.prototype as any
+        let base = proto.isTimeoutError
+        delete proto.isTimeoutError
+        try {
+            expect(client.isTimeoutError(new RpcError({code: -32603, message: 'timeout exceeded'}))).toBe(true)
+            expect(client.isTimeoutError(new Error('socket hang up'))).toBe(false)
+        } finally {
+            proto.isTimeoutError = base
+        }
     })
 })

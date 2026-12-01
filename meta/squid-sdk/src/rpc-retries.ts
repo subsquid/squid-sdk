@@ -16,7 +16,13 @@ export function retryAttemptsFor(
     return retryAttempts
 }
 
-/** Whether `proto` (or a class it inherits from, with `inherited`) defines `isTimeoutError`. */
-export function definesTimeoutCheck(proto: object, inherited: boolean): boolean {
-    return inherited ? 'isTimeoutError' in proto : Object.prototype.hasOwnProperty.call(proto, 'isTimeoutError')
+/**
+ * Whether the client class with prototype `proto` honours `retryTimeouts: false`: its base client
+ * has `isTimeoutError` (it is what reads the option). With `own`, the class must also define the
+ * check itself, as `EvmRpcClient` does to add the timeouts a proxy reports.
+ */
+export function definesTimeoutCheck(proto: object, own: boolean): boolean {
+    if (!own) return 'isTimeoutError' in proto
+    let base = Object.getPrototypeOf(proto)
+    return Object.prototype.hasOwnProperty.call(proto, 'isTimeoutError') && base != null && 'isTimeoutError' in base
 }
