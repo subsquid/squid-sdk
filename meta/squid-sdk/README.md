@@ -123,7 +123,9 @@ of stalling the processor:
   client's own default is 20, on a schedule that grows to 20 s). A Portal whose connections fail, or
   whose gateway does, reports the error after about 13 s and is failed over, instead of only after
   `maxStalenessMs`. A rate limit that sends `Retry-After` is waited out on each retry. An explicit
-  `http.retryAttempts`, or an `HttpClient` passed as `http`, is used as given.
+  `http.retryAttempts`, or an `HttpClient` passed as `http`, is used as given; note that the Portal
+  client reads a client-wide `retryAttempts: 0` as its own default of 20, so the fewest retries a
+  fallback's Portal source can be given this way is 1.
 - **Active head:** the policy's `activeHeadTimeoutMs` (default `60_000`; `null` disables) bounds the
   active source's `getHead()`/`getFinalizedHead()`, which the processor awaits before every batch. It
   also covers `portal` and `custom` sources. A timeout counts as a liveness failure, so the source fails

@@ -129,6 +129,7 @@ describe('SolanaFallbackDataSourceBuilder', () => {
                     {type: 'portal', url: 'https://portal.example/b', http: {headers: {'x-api-key': 'k'}}},
                     {type: 'portal', url: 'https://portal.example/c', http: {retryAttempts: 20}},
                     {type: 'portal', url: 'https://portal.example/d', http: client},
+                    {type: 'portal', url: 'https://portal.example/e', http: {retryAttempts: 0}},
                 ])
                 .setCapabilityProbe(false)
                 .build()
@@ -138,6 +139,7 @@ describe('SolanaFallbackDataSourceBuilder', () => {
             expect(https[1]).toEqual({headers: {'x-api-key': 'k'}, retryAttempts: 5})
             expect(https[2]).toEqual({retryAttempts: 20})
             expect(https[3]).toBe(client)
+            expect(https[4]).toEqual({retryAttempts: 0}) // passed on as given
         } finally {
             setPortal.mockRestore()
         }

@@ -47,7 +47,8 @@ export const DEFAULT_FALLBACK_PORTAL_RETRY_ATTEMPTS = 5
 
 /**
  * A `portal` fallback member's options with the fallback's default retry budget, unless the caller
- * set one or passed a ready HTTP client (which is used as given).
+ * set one or passed a ready HTTP client (which is used as given). An explicit `retryAttempts: 0` is
+ * passed on too, and the Portal client reads it as its own default (20).
  */
 export function withFallbackPortalRetries<T extends {http?: unknown}>(portal: T): T {
     let http = portal.http as Record<string, unknown> | undefined
