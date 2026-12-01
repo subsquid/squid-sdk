@@ -4,6 +4,7 @@ import {RpcClient} from '@subsquid/rpc-client'
 import {RangeRequestList} from '@subsquid/util-internal-range'
 import assert from 'assert'
 
+import {definesTimeoutCheck, retryAttemptsFor} from '../../rpc-retries'
 import {SolanaQueryBuilder} from '../query-builder'
 import {SolanaRpcStreamDataSource} from './source/data-source'
 
@@ -15,10 +16,30 @@ export interface SolanaRpcOptions {
     capacity?: number
     /** Requests per second cap. */
     rateLimit?: number
+    /**
+     * Per-request timeout (ms) for the JSON-RPC client. A request that exceeds it errors instead of
+     * waiting forever, which also frees the client's `capacity` slot it occupies. `0` disables the
+     * timeout. Defaults to no timeout for a standalone source, and to `30_000` for an `rpc` source
+     * built by the fallback builder (where a hung request must surface as an error to fail over).
+     */
+    requestTimeout?: number
     /** Blocks per ingestion stride. */
     strideSize?: number
     /** Concurrent strides. */
     strideConcurrency?: number
+    /**
+     * How many times the client retries a request that failed with a connection-class error (a
+     * dropped connection, a rate limit, a failing gateway, a timeout) before rejecting it. Defaults
+     * to `0` for a standalone source, and to `2` for an `rpc` source built by the fallback builder,
+     * which does not retry timeouts (see {@link retryTimeouts}).
+     */
+    retryAttempts?: number
+    /**
+     * Whether a request that timed out (on the client, or reported by the node or a gateway in front
+     * of it) is retried too. Defaults to `true` for a standalone source and to `false` for an `rpc` source built by the
+     * fallback builder, so a slow endpoint is failed over rather than waited on again.
+     */
+    retryTimeouts?: boolean
 }
 
 export interface SolanaRpcStreamConfig<F extends FieldSelection> extends SolanaRpcOptions {
@@ -37,6 +58,13 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
         url: config.url,
         capacity: config.capacity,
         rateLimit: config.rateLimit,
+        requestTimeout: config.requestTimeout,
+        retryAttempts: retryAttemptsFor(
+            definesTimeoutCheck(RpcClient.prototype, false),
+            config.retryAttempts,
+            config.retryTimeouts,
+        ),
+        retryTimeouts: config.retryTimeouts,
         // Solana RPC responses routinely carry u64 values (lamports, slots) that overflow
         // double precision — parse them exactly, as the legacy SolanaRpcClient always did.
         fixUnsafeIntegers: true,

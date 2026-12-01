@@ -180,8 +180,10 @@ export interface FallbackPolicy {
      *
      * Deliberately separate from (and much larger than) `headPollTimeoutMs`: the active source's head
      * request queues behind its own in-flight batch requests, so a tight bound would fail over a
-     * healthy-but-busy source. Keep it above the source client's own worst case — for an RPC source,
-     * `requestTimeout × (retryAttempts + 1)` — so the client's error normally fires first.
+     * healthy-but-busy source. Keep it above the source client's own worst case so the client's
+     * error normally fires first: for an RPC source built by a fallback builder, which does not
+     * retry timeouts, a little over `requestTimeout`; with `retryTimeouts: true`,
+     * `requestTimeout × (retryAttempts + 1)`.
      *
      * The lag trigger bounds its own requests for the active source's claim by this too. It waits
      * for one only when the source's last answer leaves the stream no backlog (or the source never

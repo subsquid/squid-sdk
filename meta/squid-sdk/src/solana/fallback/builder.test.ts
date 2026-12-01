@@ -103,4 +103,33 @@ describe('SolanaFallbackDataSourceBuilder', () => {
         expect(seen.requests).toHaveLength(1)
         expect(seen.requests[0].request.logs).toEqual([{where: {programId: [PROGRAM]}}])
     })
+    it('retries rpc sources twice by default, but never a timeout, keeping explicit values', () => {
+        rpcCalls.length = 0
+
+        new SolanaFallbackDataSourceBuilder()
+            .setDownstreamSources([
+                {type: 'rpc', url: 'https://a.example'},
+                {type: 'rpc', url: 'https://b.example', retryAttempts: 0, retryTimeouts: true},
+            ])
+            .setCapabilityProbe(false)
+            .build()
+
+        expect(rpcCalls.map((c) => c.retryAttempts)).toEqual([2, 0])
+        expect(rpcCalls.map((c) => c.retryTimeouts)).toEqual([false, true])
+    })
+
+    it('defaults a 30 s request timeout on rpc sources, keeping an explicit value (incl. 0)', () => {
+        rpcCalls.length = 0
+
+        new SolanaFallbackDataSourceBuilder()
+            .setDownstreamSources([
+                {type: 'rpc', url: 'https://a.example'},
+                {type: 'rpc', url: 'https://b.example', requestTimeout: 5_000},
+                {type: 'rpc', url: 'https://c.example', requestTimeout: 0},
+            ])
+            .setCapabilityProbe(false)
+            .build()
+
+        expect(rpcCalls.map((c) => c.requestTimeout)).toEqual([30_000, 5_000, 0])
+    })
 })
