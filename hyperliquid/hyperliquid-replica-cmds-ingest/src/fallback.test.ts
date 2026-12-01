@@ -196,6 +196,15 @@ describe('replica FallbackArchive', () => {
         expect(rawFs.files.size).toBe(0)
     })
 
+    it('stores nothing past a line whose height is null', async () => {
+        let gateway = await fakeGateway((n, raw) => n == 50 ? raw.replace('"height":50', '"height":null') : raw)
+        let {read, settle, rawFs, counter} = await setup({upstream: replicaFs(SESSIONS), gateway})
+        await read(30, 80)
+        await settle()
+        expect(rawFs.files.size).toBe(0)
+        expect(await counter('sqd_hl_fallback_jobs_total')).toEqual({'gap/started': 1, 'gap/failed': 1})
+    })
+
     it('refuses to overwrite a file of the raw bucket', async () => {
         let gateway = await fakeGateway()
         let raw = new MemFs()

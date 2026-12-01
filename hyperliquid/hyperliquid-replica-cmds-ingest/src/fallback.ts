@@ -267,7 +267,7 @@ function parseBlock(raw: string, number: number): ReplicaBlock {
         throw new RecoveryValidationError(`gateway block ${number} is invalid: ${err.message}`)
     }
     let height = (json as {height?: unknown}).height
-    if (height != null && height !== number) {
+    if ('height' in json && height !== number) {
         throw new RecoveryValidationError(`gateway block ${number} says it is ${height}`)
     }
     return json
