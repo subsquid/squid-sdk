@@ -40,6 +40,14 @@ export interface SolanaRpcOptions {
      * fallback builder, so a slow endpoint is failed over rather than waited on again.
      */
     retryTimeouts?: boolean
+    /**
+     * Pauses (ms) before each retry of a failed request: the n-th retry waits the n-th step, later
+     * ones the last. A 429 or 503 that carries `Retry-After` waits that long instead, up to the
+     * longest step. Defaults to the RPC client's `[10, 100, 500, 2000, 10000, 20000]` for a
+     * standalone source, and to `[1000, 3000]` for an `rpc` source built by the fallback builder, so
+     * that a rate-limited standby gets a second before its retry rather than 10 ms.
+     */
+    retrySchedule?: number[]
 }
 
 export interface SolanaRpcStreamConfig<F extends FieldSelection> extends SolanaRpcOptions {
@@ -65,6 +73,7 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
             config.retryTimeouts,
         ),
         retryTimeouts: config.retryTimeouts,
+        retrySchedule: config.retrySchedule,
         // Solana RPC responses routinely carry u64 values (lamports, slots) that overflow
         // double precision — parse them exactly, as the legacy SolanaRpcClient always did.
         fixUnsafeIntegers: true,

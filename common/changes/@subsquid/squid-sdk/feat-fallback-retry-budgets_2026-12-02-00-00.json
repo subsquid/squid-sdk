@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: `portal` sources default to `http: {retryAttempts: 5}`, so a Portal whose connections fail is failed over after about 13 s instead of after `maxStalenessMs`; `rpc` sources default to `retrySchedule: [1000, 3000]`, so a rate-limited standby is retried a second later rather than 10 ms later; EVM and Solana RPC sources take a `retrySchedule` option",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

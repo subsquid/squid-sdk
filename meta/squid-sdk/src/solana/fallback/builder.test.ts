@@ -2,6 +2,8 @@ import {describe, expect, it, vi} from 'vitest'
 
 import {FallbackDataSource} from '../../fallback/fallback'
 import {SolanaFallbackDataSourceBuilder} from './builder'
+import {HttpClient} from '@subsquid/http-client'
+import {DataSourceBuilder} from '@subsquid/solana-stream'
 
 // Stub the lazy RPC loader: `require('../rpc/builder')` resolves a directory to lib/index.js when
 // compiled, but vitest can't resolve it to the .ts source. So `rpc` sources here verify the builder's
@@ -103,6 +105,46 @@ describe('SolanaFallbackDataSourceBuilder', () => {
         expect(seen.requests).toHaveLength(1)
         expect(seen.requests[0].request.logs).toEqual([{where: {programId: [PROGRAM]}}])
     })
+    it('waits 1 s, then 3 s, before retrying an rpc source, keeping an explicit schedule', () => {
+        rpcCalls.length = 0
+
+        new SolanaFallbackDataSourceBuilder()
+            .setDownstreamSources([
+                {type: 'rpc', url: 'https://a.example'},
+                {type: 'rpc', url: 'https://b.example', retrySchedule: [10, 100]},
+            ])
+            .setCapabilityProbe(false)
+            .build()
+
+        expect(rpcCalls.map((c) => c.retrySchedule)).toEqual([[1000, 3000], [10, 100]])
+    })
+
+    it('retries a portal source 5 times by default, keeping explicit http options and clients', () => {
+        let setPortal = vi.spyOn(DataSourceBuilder.prototype, 'setPortal')
+        try {
+            let client = new HttpClient()
+            new SolanaFallbackDataSourceBuilder()
+                .setDownstreamSources([
+                    {type: 'portal', url: 'https://portal.example/a'},
+                    {type: 'portal', url: 'https://portal.example/b', http: {headers: {'x-api-key': 'k'}}},
+                    {type: 'portal', url: 'https://portal.example/c', http: {retryAttempts: 20}},
+                    {type: 'portal', url: 'https://portal.example/d', http: client},
+                    {type: 'portal', url: 'https://portal.example/e', http: {retryAttempts: 0}},
+                ])
+                .setCapabilityProbe(false)
+                .build()
+
+            let https = setPortal.mock.calls.map(([portal]) => (portal as any).http)
+            expect(https[0]).toEqual({retryAttempts: 5})
+            expect(https[1]).toEqual({headers: {'x-api-key': 'k'}, retryAttempts: 5})
+            expect(https[2]).toEqual({retryAttempts: 20})
+            expect(https[3]).toBe(client)
+            expect(https[4]).toEqual({retryAttempts: 0}) // passed on as given
+        } finally {
+            setPortal.mockRestore()
+        }
+    })
+
     it('retries rpc sources twice by default, but never a timeout, keeping explicit values', () => {
         rpcCalls.length = 0
 

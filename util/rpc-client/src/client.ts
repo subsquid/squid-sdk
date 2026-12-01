@@ -496,6 +496,12 @@ export class RpcClient {
         let backoffPause = this.retrySchedule[
             Math.min(this.connectionErrorsInRow, this.retrySchedule.length) - 1
         ]
+        // A rate limit or an overloaded endpoint that says how long to wait is waited out, up to
+        // the longest step of the schedule: retrying it sooner only meets the same answer.
+        let retryAfter = retryAfterPause(reason)
+        if (retryAfter != null && retryAfter > backoffPause) {
+            backoffPause = Math.min(retryAfter, Math.max(...this.retrySchedule))
+        }
 
         this.backoffTime = Date.now() + backoffPause
 
@@ -740,3 +746,20 @@ function parseJson(body: unknown): unknown {
     }
 }
 
+
+
+/**
+ * The pause (ms) a 429 or 503 response asks for in its `Retry-After` header (seconds, or an
+ * HTTP date), or `undefined` when there is none.
+ */
+function retryAfterPause(reason: Error): number | undefined {
+    if (!(reason instanceof HttpError)) return undefined
+    let res = reason.response
+    if (res.status != 429 && res.status != 503) return undefined
+    let header = res.headers.get('retry-after')
+    if (header == null) return undefined
+    header = header.trim()
+    if (/^\d+$/.test(header)) return parseInt(header, 10) * 1000
+    let at = Date.parse(header)
+    return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now())
+}
