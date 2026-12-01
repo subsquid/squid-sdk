@@ -1,5 +1,6 @@
 import type {SourceHealth} from './health'
 import type {ReclaimBackoff} from './reclaim'
+import type {Sweep} from './selector'
 
 /** What these helpers read of a source's slot (`SourceSlot` in `fallback.ts`). */
 interface Slot {
@@ -23,4 +24,12 @@ export function keptAway(slots: readonly Slot[], now: number): Set<number> {
         if (slot.reclaim.keptAway(now)) out.add(i)
     })
     return out
+}
+
+/**
+ * Exclude `i` from the rest of the current failover sweep once a failure has actually condemned
+ * it. A below-threshold liveness fail leaves it eligible, so it is retried as before.
+ */
+export function exhaust(slots: readonly Slot[], i: number, sweep: Sweep): void {
+    if (slots[i].health.state === 'unhealthy') sweep.exhausted.add(i)
 }

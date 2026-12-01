@@ -285,10 +285,22 @@ export class FallbackStream<B> {
         return deliveryLag
     }
 
-    /** The one place the staleness gauges are written. */
-    private publishStaleness(elapsedMs: number, chainStalled: boolean): void {
+    /** The one place the pace gauge is written: the last judged window while the stream is behind. */
+    private publishPace(report: PaceReport | undefined): void {
+        this.host.gauges.pace = report
+    }
+
+    /** The one place the staleness gauge is written. */
+    private publishStaleness(elapsedMs: number): void {
         this.host.gauges.staleness = elapsedMs
-        this.host.gauges.chainStalled = chainStalled
+    }
+
+    /**
+     * The one place the stall flag is written: every source is stuck at the same head, so there
+     * is no fresher one to go to. Cleared on progress and on every failover.
+     */
+    private publishStall(stalled: boolean): void {
+        this.host.gauges.chainStalled = stalled
     }
 
     /**
@@ -407,7 +419,7 @@ export class FallbackStream<B> {
             if (now - this.lagExceededSince < this.host.policy.finalizedLagGraceMs) return false
         }
         this.lagExceededSince = undefined
-        this.host.gauges.chainStalled = false
+        this.publishStall(false)
         return true
     }
 
@@ -489,7 +501,7 @@ export class FallbackStream<B> {
         let lag = await this.exactDeliveryLag(active)
         if (lag == null || lag <= maxLag) {
             this.starvation = undefined
-            this.host.gauges.pace = undefined
+            this.publishPace(undefined)
             return undefined
         }
         if (w == null) {
@@ -537,7 +549,7 @@ export class FallbackStream<B> {
         if (next.kind === 'back_to') this.host.slots[next.index].reclaim.release(now)
 
         this.starvation = undefined
-        this.host.gauges.chainStalled = false
+        this.publishStall(false)
         this.reportPace(active, j.pace, 'failed_over')
         let keptAwayMs = slot.reclaim.fail(j.supplyRate, now)
         let detail = [
@@ -554,7 +566,7 @@ export class FallbackStream<B> {
      * supervisor when it marks the source unhealthy.
      */
     private reportPace(active: number, pace: PaceAssessment, verdict: PaceVerdict): void {
-        this.host.gauges.pace = {verdict, shortfall: pace.shortfall, rates: pace.rates}
+        this.publishPace({verdict, shortfall: pace.shortfall, rates: pace.rates})
         let name = this.host.slots[active].ranked.name
         let fields = {source: name, verdict, shortfall: pace.shortfall, rates: pace.rates}
         let what = describePace(pace)
@@ -593,10 +605,9 @@ export class FallbackStream<B> {
         active: number,
     ): Promise<IteratorResult<BlockBatch<B>> | typeof STALE> {
         if (this.host.policy.maxStalenessMs == null) {
-            this.host.gauges.staleness = 0
+            this.publishStaleness(0)
             return iterator.next()
         }
-        let stalled = this.host.gauges.chainStalled
 
         let start = this.host.policy.clock()
         let nextP = iterator.next()
@@ -612,16 +623,18 @@ export class FallbackStream<B> {
             tick.cancel()
 
             if (r.type === 'next') {
-                this.publishStaleness(0, false) // progress resumed — clear any prior global-stall flag
+                this.publishStaleness(0)
+                this.publishStall(false) // progress resumed — clear any prior global-stall flag
                 return r.v
             }
             if (r.type === 'error') {
-                this.publishStaleness(0, false) // moving off this source — the stall flag must not persist
+                this.publishStaleness(0)
+                this.publishStall(false) // moving off this source — the stall flag must not persist
                 throw r.e
             }
 
             let elapsed = this.host.policy.clock() - start
-            this.publishStaleness(elapsed, stalled)
+            this.publishStaleness(elapsed)
             if (elapsed > this.host.policy.maxStalenessMs) {
                 // Re-polling the other sources both decides failover and (re)probes their
                 // liveness/capability, so a held source keeps noticing when the chain comes back.
@@ -630,13 +643,12 @@ export class FallbackStream<B> {
                 // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
                 // matters is that another source claims blocks the stream does not have yet.
                 if (others != null && others > this.frontier) {
-                    this.publishStaleness(elapsed, false)
+                    this.publishStall(false)
                     return STALE
                 }
                 // Global stall: every source is equally stuck, so there is nowhere fresher to go.
                 // Hold the active source (re-arm and keep waiting + probing) rather than churn.
-                stalled = true
-                this.publishStaleness(elapsed, stalled)
+                this.publishStall(true)
                 start = this.host.policy.clock()
             }
         }
