@@ -1,4 +1,6 @@
 import {SourceHealth} from './health'
+import type {SwitchUpProbation} from './probation'
+import type {ReclaimBackoff} from './reclaim'
 
 /**
  * Picks the active source from the ranked list using the trinary health asymmetrically:
@@ -96,4 +98,37 @@ export class Sweep {
         this.exhausted.clear()
         this.passedOver.clear()
     }
+}
+
+/** What {@link passedOver} reads of a source's slot (`SourceSlot` in `fallback.ts`). */
+interface SelectionSlot {
+    reclaim: ReclaimBackoff
+    probation: SwitchUpProbation
+}
+
+/**
+ * The sources selection passes over while another one is eligible: those kept away after failing
+ * to deliver (`reclaimBackoffMs`) and, with eager switch-up, those more preferred than `last` (the
+ * last source driven) that are still on probation (`switchUpProbationMs`). Without the latter,
+ * every new stream would move up to a source switch-up is still watching.
+ *
+ * Probation applies only while `last` can still be taken (eligible, and not failed in this sweep:
+ * not in `skip`), i.e. never to a failover: a stream whose source failed moves on at once, and
+ * keeps the preference order among the rest.
+ */
+export function passedOver(
+    slots: readonly SelectionSlot[],
+    selector: Selector,
+    o: {last: number | undefined; skip: ReadonlySet<number>; eager: boolean; probationMs: number; now: number},
+): Set<number> {
+    let out = new Set<number>()
+    slots.forEach((slot, i) => {
+        if (slot.reclaim.keptAway(o.now)) out.add(i)
+    })
+    let last = o.last
+    if (!o.eager || last == null || o.skip.has(last) || !selector.eligible(last) || o.probationMs <= 0) return out
+    for (let i = 0; i < last && i < slots.length; i++) {
+        if (!slots[i].probation.served(o.now, o.probationMs)) out.add(i)
+    }
+    return out
 }

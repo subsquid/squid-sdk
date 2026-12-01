@@ -12,9 +12,11 @@ import {fallbackMetricsSink} from './metrics'
 import type {PaceRates, PaceShortfall, PaceVerdict} from './pace'
 import {AllSourcesDownError, FallbackPolicy, Health, ResolvedPolicy, resolvePolicy} from './policy'
 import {ReclaimBackoff} from './reclaim'
-import {Selector, Sweep} from './selector'
+import {Selector, Sweep, passedOver} from './selector'
 import {HeadDelegation} from './heads'
-import {eligibleOthers, exhaust, keptAway, onProbation} from './slots'
+import {ProbeSchedule} from './probe-schedule'
+import {SwitchUpProbation} from './probation'
+import {eligibleOthers, exhaust} from './slots'
 import {FallbackStream, type StreamGauges, type StreamHost} from './stream'
 
 /** A structured snapshot of the fallback's observable state, for a metrics surface. */
@@ -73,23 +75,14 @@ export interface SourceSlot<B> {
      */
     ranked: RankedSource<B>
     health: SourceHealth
-    /** A capability probe is in flight: never fire a second one for this source. */
-    probing: boolean
-    /**
-     * No capability probe before this time: the last one could not get an answer (rate limited,
-     * overloaded), and probing again at every standby poll would only add to that load.
-     */
-    probeNotBefore?: number
+    /** When its capability probe may run, see {@link ProbeSchedule}. */
+    probe: ProbeSchedule
     /** The highest block it delivered on the current stream (verified by the data). */
     served?: number
     /** How long switch-up and selection stay away after a failure for not delivering. */
     reclaim: ReclaimBackoff
-    /**
-     * Since when this source, more preferred than the active one, has been seen able to continue
-     * the stream at every batch boundary, without a break; unset when it was not, or it is the
-     * active one. See `FallbackPolicy.switchUpProbationMs`.
-     */
-    switchUpQualifiedSince?: number
+    /** Its switch-up probation, see {@link SwitchUpProbation}. */
+    probation: SwitchUpProbation
 }
 
 export interface RankedSource<B> {
@@ -192,7 +185,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.slots = options.sources.map((s) => ({
             ranked: s,
             health: new SourceHealth(this.policy, !!s.probeCapability),
-            probing: false,
+            probe: new ProbeSchedule(),
+            probation: new SwitchUpProbation(),
             reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs, this.policy.maxReclaimBackoffMs),
         }))
         this.health = this.slots.map((s) => s.health)
@@ -280,7 +274,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 break
         }
         if (before !== 'unhealthy' && health.state === 'unhealthy') {
-            this.slots[i].switchUpQualifiedSince = undefined // fell back: its probation starts over
+            this.slots[i].probation.reset() // fell back: its probation starts over
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
                 `fallback source "${name}" marked unhealthy: ${cause.detail}`,
@@ -368,24 +362,15 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
-    /**
-     * The sources selection passes over while another one is eligible: those kept away after
-     * failing to deliver (`reclaimBackoffMs`) and, with eager switch-up, those more preferred than
-     * the last source driven that are still on probation (`switchUpProbationMs`). Without the
-     * latter, every new stream would move up to a source switch-up is still watching.
-     *
-     * Probation applies only while the last source driven can still be taken (eligible, and not
-     * failed in this sweep), i.e. never to a failover: a stream whose source failed moves on at
-     * once, and keeps the preference order among the rest.
-     */
+    /** The sources selection passes over while another one is eligible, see {@link passedOver}. */
     #passedOver(skip: ReadonlySet<number>): Set<number> {
-        let now = this.policy.clock()
-        let out = keptAway(this.slots, now)
-        let last = this.#lastActive
-        if (this.policy.preferPrimary === 'eager' && last != null && !skip.has(last) && this.selector.eligible(last)) {
-            for (let i of onProbation(this.slots, last, now, this.policy.switchUpProbationMs)) out.add(i)
-        }
-        return out
+        return passedOver(this.slots, this.selector, {
+            last: this.#lastActive,
+            skip,
+            eager: this.policy.preferPrimary === 'eager',
+            probationMs: this.policy.switchUpProbationMs,
+            now: this.policy.clock(),
+        })
     }
 
     /**
@@ -476,7 +461,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     private activate(i: number): void {
         if (this.#lastActive !== i) this.slots[i].reclaim.takenBack(this.policy.clock())
-        this.slots[i].switchUpQualifiedSince = undefined // driven, not a candidate
+        this.slots[i].probation.reset() // driven, not a candidate
         this.setActive(i)
     }
 
@@ -583,8 +568,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let slot = this.slots[i]
         // Read from the caller's object at each probe, as before slots existed.
         let probe = slot.ranked.probeCapability
-        if (!probe || slot.health.capabilityConfirmed || slot.probing) return
-        if (slot.probeNotBefore != null && this.policy.clock() < slot.probeNotBefore) return
+        if (!probe || slot.health.capabilityConfirmed || !slot.probe.canStart(this.policy.clock())) return
 
         let claimed = this.claims.last(i, kind)?.height
         if (claimed == null) return // need a claim to clamp off the tip; skip until one is known
@@ -598,7 +582,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             Math.min(frontier + this.policy.capabilityLookahead, claimed - this.policy.capabilityTipMargin),
         )
 
-        slot.probing = true
+        slot.probe.started()
         // `Promise.resolve().then(() => probe(target))` normalizes a *synchronously*-throwing custom
         // probe into a rejection, so the throw can't escape this method (stranding `slot.probing`
         // at `true` and blocking all future probes for the source) — it flows to the rejection handler
@@ -618,7 +602,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 (e) => this.#probeFailed(i, classifyError(isTransientError(e) ? 'liveness' : 'capability', e)),
             )
             .finally(() => {
-                slot.probing = false
+                slot.probe.settled()
             })
     }
 
@@ -631,7 +615,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * source cannot serve the query, and condemns it at once.
      */
     #probeFailed(i: number, cause: SourceErrorInfo): void {
-        if (cause.check === 'liveness') this.slots[i].probeNotBefore = this.policy.clock() + this.policy.cooldownMs
+        if (cause.check === 'liveness') this.slots[i].probe.holdUntil(this.policy.clock() + this.policy.cooldownMs)
         this.failSource(i, cause)
     }
 
