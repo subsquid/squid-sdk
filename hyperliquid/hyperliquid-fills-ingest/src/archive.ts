@@ -6,6 +6,7 @@ import {assertNotNull} from '@subsquid/util-internal'
 import {Block} from '@subsquid/hyperliquid-fills-data'
 import * as lz4 from 'lz4'
 import assert from 'assert'
+import type {Stop as GenericStop} from '@subsquid/hyperliquid-archive-recovery'
 
 
 export interface RawChunk {
@@ -23,18 +24,7 @@ export interface Line {
 }
 
 
-/**
- * Why a read stopped before the requested end.
- *
- * `gap`: the data goes on at `until + 1` but `next..until` is missing; `before` is the file
- * the last present block before the gap is in (none: the gap starts before the first file),
- * `after` the file that resumes. For a hole inside one file both are that file.
- *
- * `end`: no file holds `next` or anything later; `before` is the last file.
- */
-export type Stop =
-    | {kind: 'gap', next: number, until: number, before?: RawChunk, after: RawChunk}
-    | {kind: 'end', next: number, before?: RawChunk}
+export type Stop = GenericStop<RawChunk>
 
 
 type Found =

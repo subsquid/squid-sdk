@@ -2,7 +2,7 @@ import {Counter, Gauge, Registry} from 'prom-client'
 
 
 export type Trigger = 'gap' | 'end'
-export type BlockSource = 'raw' | 'gateway'
+export type FallbackBlockSource = 'raw' | 'gateway'
 export type JobResult = 'started' | 'succeeded' | 'failed' | 'invalid'
 
 
@@ -38,7 +38,7 @@ export class RecoveryMetrics {
         this.running.set(0)
     }
 
-    addBlocks(source: BlockSource, count: number): void {
+    addBlocks(source: FallbackBlockSource, count: number): void {
         this.blocks.inc({source}, count)
     }
 

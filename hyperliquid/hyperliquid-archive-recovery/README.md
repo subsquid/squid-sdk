@@ -7,6 +7,9 @@ Source order for every block: **upstream → our raw bucket → the gateway**. B
 gateway are written to the raw bucket, in upstream layout, before they are served, so a later
 resync from upstream finds them there.
 
+- `LayeredReader`: the source order above over two buckets in upstream layout, with the modes
+  `off` (upstream only: a gap fails the request), `persist` (also rescue into the raw bucket in
+  the background) and `serve` (also serve from the raw bucket).
 - `GatewayRangeStream`: lossless, bounded reader of a `hyperliquid-gateway-proxy` subscription.
   Keeps each block's JSON text byte for byte; pauses the socket instead of dropping blocks;
   reopens a failed or silent subscription after the last block delivered.

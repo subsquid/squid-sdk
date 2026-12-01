@@ -1,6 +1,7 @@
 import {S3Client} from '@aws-sdk/client-s3'
 import {
     GatewayRangeStream,
+    parseFallbackMode,
     PatchStore,
     Recovery,
     RecoveryMetrics
@@ -45,7 +46,7 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
                 'what to do with blocks upstream lacks: off (fail on a gap), ' +
                 'persist (also rescue them from the gateway into --fallback-bucket), ' +
                 'serve (also serve them from --fallback-bucket)',
-                FallbackModeArg,
+                parseFallbackMode,
                 'off'
             )
             .option(
@@ -138,12 +139,6 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
     protected getBlockHeight(block: Block): number {
         return block.header.number
     }
-}
-
-
-function FallbackModeArg(value: string): FallbackMode {
-    if (value === 'off' || value === 'persist' || value === 'serve') return value
-    throw new Error(`invalid fallback mode: ${value}`)
 }
 
 

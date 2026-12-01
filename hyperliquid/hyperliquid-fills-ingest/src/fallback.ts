@@ -1,5 +1,7 @@
 import {
+    FallbackMode,
     GatewayRangeStream,
+    LayeredReader,
     PatchStore,
     Recovery,
     RecoveryMetrics,
@@ -22,7 +24,7 @@ import {
 } from './archive'
 
 
-export type FallbackMode = 'off' | 'persist' | 'serve'
+export type {FallbackMode}
 
 
 export interface FallbackArchiveOptions {
@@ -40,87 +42,31 @@ export interface FallbackArchiveOptions {
 
 
 /**
- * Reads upstream, then our raw bucket for what upstream lacks, then asks for a gateway rescue.
- *
- * - `off`: upstream only, as before: a gap fails the request, the end of the data ends it.
- * - `persist`: as `off`, and a missing range is rescued into the raw bucket in the background.
- * - `serve`: as `persist`, and the raw bucket serves what upstream lacks.
+ * The fills archive with the fallback of {@link LayeredReader}
  */
 export class FallbackArchive {
-    constructor(private options: FallbackArchiveOptions) {
-        if (options.mode !== 'off') {
-            assert(options.raw && options.rescue && options.recovery, 'fallback needs a raw bucket, a gateway and a recovery')
-        }
+    private reader: LayeredReader<Line, RawChunk>
+
+    constructor(options: FallbackArchiveOptions) {
+        let {upstream, raw, rescue} = options
+        this.reader = new LayeredReader({
+            ...options,
+            rescue: rescue && (stop => rescue.spec(stop)),
+            // anything rescued past the last upstream file sits at its hour or later
+            rawMayContinue: async stop => stop.before != null && raw != null && await raw.hasChunkFrom(stop.before),
+            numberOf: line => line.block.block_number
+        })
     }
 
     async *getRawBlocks(range?: Range): AsyncIterable<Block[]> {
         let {from, to} = getRange(range)
-        let {mode, recovery, rescue, log} = this.options
-        let reader = this.readKnown(from, to, mode === 'serve')
-        let stop: Stop | undefined
-        while (true) {
-            let res = await reader.next()
-            if (res.done) {
-                stop = res.value
-                break
-            }
-            yield res.value.map(line => line.block)
-        }
-        if (stop == null) return
-
-        if (mode !== 'off' && stop.before != null) {
-            let state = recovery!.request(rescue!.spec(stop))
-            if (state !== 'running' || stop.kind === 'gap') {
-                log.debug({stop, state}, 'upstream lacks the next block')
-            }
-        }
-
-        if (stop.kind === 'gap' && mode !== 'serve') {
-            assert.equal(stop.until + 1, stop.next)
+        for await (let batch of this.reader.read(from, to)) {
+            yield batch.map(line => line.block)
         }
     }
 
-    /**
-     * Blocks `from..to` from upstream and, when `useRaw`, the raw bucket; never the gateway.
-     * Returns where the known data stops.
-     */
-    async *readKnown(from: number, to: number, useRaw = true): AsyncGenerator<Line[], Stop | undefined> {
-        let {upstream, raw, recovery, metrics} = this.options
-        let next = from
-        while (next <= to) {
-            let reader = upstream.read(next, to)
-            let stop: Stop | undefined
-            while (true) {
-                let res = await reader.next()
-                if (res.done) {
-                    stop = res.value
-                    break
-                }
-                let batch = res.value
-                let last = batch[batch.length - 1].block.block_number
-                recovery?.noteUpstreamBlock(last)
-                next = last + 1
-                yield batch
-            }
-            if (stop == null) return
-            if (!useRaw || raw == null) return stop
-            // the usual end of the data, met on every poll of a caught-up writer: look no further
-            // than the raw bucket's listing unless it has files from there on
-            if (stop.kind === 'end' && (stop.before == null || !await raw.hasChunkFrom(stop.before))) return stop
-
-            let limit = stop.kind === 'gap' ? Math.min(to, stop.until) : to
-            let rawReader = raw.read(stop.next, limit)
-            let served = 0
-            while (true) {
-                let res = await rawReader.next()
-                if (res.done) break
-                served += res.value.length
-                yield res.value
-            }
-            if (served == 0) return stop
-            metrics?.addBlocks('raw', served)
-            next = stop.next + served
-        }
+    readKnown(from: number, to: number): AsyncGenerator<Line[], Stop | undefined> {
+        return this.reader.readKnown(from, to)
     }
 }
 
