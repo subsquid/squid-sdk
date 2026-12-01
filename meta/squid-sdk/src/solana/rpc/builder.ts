@@ -4,6 +4,7 @@ import {RpcClient} from '@subsquid/rpc-client'
 import {RangeRequestList} from '@subsquid/util-internal-range'
 import assert from 'assert'
 
+import {retryAttemptsFor} from '../../rpc-retries'
 import {SolanaQueryBuilder} from '../query-builder'
 import {SolanaRpcStreamDataSource} from './source/data-source'
 
@@ -19,6 +20,19 @@ export interface SolanaRpcOptions {
     strideSize?: number
     /** Concurrent strides. */
     strideConcurrency?: number
+    /**
+     * How many times the client retries a request that failed with a connection-class error (a
+     * dropped connection, a rate limit, a failing gateway, a timeout) before rejecting it. Defaults
+     * to `0` for a standalone source, and to `2` for an `rpc` source built by the fallback builder,
+     * which does not retry timeouts (see {@link retryTimeouts}).
+     */
+    retryAttempts?: number
+    /**
+     * Whether a request that timed out (reported by the node or a gateway in front of it) is retried
+     * too. Defaults to `true` for a standalone source and to `false` for an `rpc` source built by the
+     * fallback builder, so a slow endpoint is failed over rather than waited on again.
+     */
+    retryTimeouts?: boolean
 }
 
 export interface SolanaRpcStreamConfig<F extends FieldSelection> extends SolanaRpcOptions {
@@ -37,6 +51,8 @@ export function solanaRpcStream<F extends FieldSelection>(config: SolanaRpcStrea
         url: config.url,
         capacity: config.capacity,
         rateLimit: config.rateLimit,
+        retryAttempts: retryAttemptsFor(RpcClient, config.retryAttempts, config.retryTimeouts),
+        retryTimeouts: config.retryTimeouts,
         // Solana RPC responses routinely carry u64 values (lamports, slots) that overflow
         // double precision — parse them exactly, as the legacy SolanaRpcClient always did.
         fixUnsafeIntegers: true,

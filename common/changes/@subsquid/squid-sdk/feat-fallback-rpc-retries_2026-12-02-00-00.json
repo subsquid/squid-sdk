@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: `rpc` sources built by the EVM and Solana fallback builders retry a request twice by default (`retryAttempts: 2`) after a dropped connection, a rate limit or a failing gateway, but never after a timeout (`retryTimeouts: false`), so one dropped connection no longer costs a failover; standalone RPC sources keep their defaults; new `retryTimeouts` option on EVM and Solana RPC sources, and `retryAttempts` on Solana ones",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

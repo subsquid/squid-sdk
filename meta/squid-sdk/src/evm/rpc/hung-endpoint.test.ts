@@ -17,12 +17,15 @@ setLogLevelCallback((ns) => (ns.startsWith('sqd:') ? LogLevel.ERROR : undefined)
  */
 class HungEndpoint {
     requests = 0
+    /** Drop the connection of this many first requests instead of leaving them unanswered. */
+    drop = 0
     private sockets = new Set<Socket>()
     private server: Server = createServer((socket) => {
         this.sockets.add(socket)
         socket.on('close', () => this.sockets.delete(socket))
         socket.on('data', (chunk) => {
             this.requests += chunk.toString('latin1').match(/^POST /gm)?.length ?? 0
+            if (this.requests <= this.drop) socket.destroy()
         })
         socket.on('error', () => {})
     })
@@ -53,7 +56,10 @@ async function until(cond: () => boolean, ms: number): Promise<void> {
     while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10))
 }
 
-function rpcSource(url: string, opts: {requestTimeout?: number; capacity?: number}) {
+function rpcSource(
+    url: string,
+    opts: {requestTimeout?: number; capacity?: number; retryAttempts?: number; retryTimeouts?: boolean},
+) {
     return evmRpcStream({
         url,
         network: 'ethereum-mainnet',
@@ -80,6 +86,25 @@ describe('RPC source against an endpoint that accepts connections but never resp
         let src = rpcSource(url, {requestTimeout: 100})
         let r = await settleWithin(src.getHead(), 2000)
         expect(r).toMatchObject({error: expect.anything()})
+    })
+
+    it('does not retry a timed-out request with retryTimeouts: false (the fallback default)', async () => {
+        let src = rpcSource(url, {requestTimeout: 100, retryAttempts: 2, retryTimeouts: false})
+        expect(await settleWithin(src.getHead(), 2000)).toMatchObject({error: expect.anything()})
+        expect(endpoint.requests).toBe(1)
+    })
+
+    it('retries a dropped connection, and then does not retry the timeout that follows', async () => {
+        endpoint.drop = 1
+        let src = rpcSource(url, {requestTimeout: 100, retryAttempts: 2, retryTimeouts: false})
+        expect(await settleWithin(src.getHead(), 2000)).toMatchObject({error: expect.anything()})
+        expect(endpoint.requests).toBe(2) // the dropped one, and its retry, which timed out
+    })
+
+    it('retries a timed-out request by default', async () => {
+        let src = rpcSource(url, {requestTimeout: 100, retryAttempts: 2})
+        expect(await settleWithin(src.getHead(), 3000)).toMatchObject({error: expect.anything()})
+        expect(endpoint.requests).toBe(3)
     })
 
     it('a timed-out request releases its capacity slot, so later requests still reach the endpoint', async () => {

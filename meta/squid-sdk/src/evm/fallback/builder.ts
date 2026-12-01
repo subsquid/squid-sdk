@@ -16,6 +16,13 @@ import {loadRpcStream} from './load-rpc-stream'
  * Stays below the fallback's `activeHeadTimeoutMs` default, so the client's own error fires first.
  */
 const DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS = 30_000
+/**
+ * Default retries for `rpc` fallback members: a dropped connection, a rate limit or a failing
+ * gateway is retried twice (on the client's backoff schedule, from 10 ms) before the source is
+ * failed over, while a timeout is not retried (`retryTimeouts: false`). A single dropped connection
+ * would otherwise mark the source unhealthy for the whole cooldown.
+ */
+const DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS = 2
 
 const evmBlockRef = (b: Block<any>): BlockRef => ({number: b.header.number, hash: b.header.hash})
 
@@ -138,7 +145,18 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
                 // request: a hung request would never error (so never fail over) and would hold one of
                 // the client's capacity slots for good. Default a request timeout unless set explicitly.
                 let requestTimeout = options.requestTimeout ?? DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS
-                return loadRpcStream().evmRpcStream({...options, requestTimeout, fields, requests})
+                // Retry what fails fast, so a dropped connection does not cost a failover; never a
+                // timeout, which already cost `requestTimeout` and would delay the failover as much again.
+                let retryAttempts = options.retryAttempts ?? DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS
+                let retryTimeouts = options.retryTimeouts ?? false
+                return loadRpcStream().evmRpcStream({
+                    ...options,
+                    requestTimeout,
+                    retryAttempts,
+                    retryTimeouts,
+                    fields,
+                    requests,
+                })
             }
             case 'custom':
                 return cfg.buildSource(fields, requests)
