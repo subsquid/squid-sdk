@@ -2,7 +2,10 @@ import {describe, expect, it} from 'vitest'
 
 import {SourceHealth} from './health'
 import {resolvePolicy} from './policy'
-import {Selector, Sweep} from './selector'
+import type {Health} from './policy'
+import {SwitchUpProbation} from './probation'
+import {ReclaimBackoff} from './reclaim'
+import {Selector, Sweep, passedOver} from './selector'
 
 // Sources in the given states; `unknown` is the state of a fresh source.
 function selector(states: ('healthy' | 'unhealthy' | 'unknown')[]) {
@@ -106,5 +109,39 @@ describe('Selector.eligible', () => {
         ['unhealthy', false],
     ] as const)('%s: %s', (state, eligible) => {
         expect(selector([state]).eligible(0)).toBe(eligible)
+    })
+})
+
+describe('passedOver', () => {
+    function setup(states: Health[]) {
+        let health = states.map((s) => {
+            let h = new SourceHealth(resolvePolicy({cooldownMs: 1_000_000, livenessRecoverThreshold: 1}), false)
+            if (s === 'healthy') h.onLivenessPass()
+            if (s === 'unhealthy') h.onStreamError()
+            return h
+        })
+        let slots = states.map(() => ({reclaim: new ReclaimBackoff(1000, 8000), probation: new SwitchUpProbation()}))
+        return {slots, selector: new Selector(health)}
+    }
+    const opts = {skip: new Set<number>(), eager: true, probationMs: 10_000, now: 20_000}
+
+    it('passes over the more-preferred sources still on probation while the last one is eligible', () => {
+        let {slots, selector} = setup(['healthy', 'healthy', 'healthy'])
+        slots[1].probation.observe(true, 0) // served by 20 s
+        expect([...passedOver(slots, selector, {...opts, last: 2})]).toEqual([0])
+    })
+
+    it('passes over none for probation in a failover, or without eager switch-up', () => {
+        let {slots, selector} = setup(['healthy', 'unhealthy'])
+        expect([...passedOver(slots, selector, {...opts, last: 1})]).toEqual([]) // last is down
+        let healthy = setup(['healthy', 'healthy'])
+        expect([...passedOver(healthy.slots, healthy.selector, {...opts, last: 1, skip: new Set([1])})]).toEqual([])
+        expect([...passedOver(healthy.slots, healthy.selector, {...opts, last: 1, eager: false})]).toEqual([])
+    })
+
+    it('always passes over a kept-away source', () => {
+        let {slots, selector} = setup(['healthy', 'healthy'])
+        slots[0].reclaim.fail(0, 20_000)
+        expect([...passedOver(slots, selector, {...opts, last: undefined})]).toEqual([0])
     })
 })

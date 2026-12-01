@@ -410,20 +410,27 @@ export class FallbackStream<B> {
      */
     private pickSwitchUpTarget(active: number): number | undefined {
         let host = this.host
-        let tolerance = host.policy.maxLagBlocks ?? 0
-        let probationMs = host.policy.switchUpProbationMs
         let now = host.policy.clock()
         // Kept away: failed over for not delivering what it claims, so its claim says nothing new yet.
-        return host.selector.switchUpTarget(active, keptAway(host.slots, now), (i) => {
-            let slot = host.slots[i]
-            let claimed = host.claims.known(i, this.kind)
-            if (claimed != null && claimed + tolerance < this.frontier) {
-                slot.switchUpQualifiedSince = undefined // fell back: its probation starts over
-                return false
-            }
-            slot.switchUpQualifiedSince ??= now
-            return now - slot.switchUpQualifiedSince >= probationMs
+        let away = keptAway(host.slots, now)
+        // First what this boundary saw of each candidate, then the choice, which only reads it.
+        for (let i = 0; i < active; i++) {
+            if (host.slots[i].health.state !== 'healthy' || away.has(i)) continue
+            host.slots[i].probation.observe(this.canContinue(i), now)
+        }
+        let probationMs = host.policy.switchUpProbationMs
+        return host.selector.switchUpTarget(active, away, (i) => {
+            return this.canContinue(i) && host.slots[i].probation.served(now, probationMs)
         })
+    }
+
+    /**
+     * Whether source `i` can continue the stream: its last answered claim is within `maxLagBlocks`
+     * of the frontier, or it never answered (see {@link pickSwitchUpTarget}).
+     */
+    private canContinue(i: number): boolean {
+        let claimed = this.host.claims.known(i, this.kind)
+        return claimed == null || claimed + (this.host.policy.maxLagBlocks ?? 0) >= this.frontier
     }
 
     /**
