@@ -208,8 +208,10 @@ export class FillsRescue {
 
 
 /**
- * `base` plus the rescued lines `first..`, in block order and contiguous. Where both hold a
- * block, the lines must agree (apart from `local_time`), and the base line is kept.
+ * `base` plus the rescued lines `first..`, in block order. Where both hold a block, the lines
+ * must agree (apart from `local_time`), and the base line is kept. The rescued span must join
+ * what the file holds on either side of it; other holes of the same file (upstream can lose
+ * several ranges of one hour) are left to their own rescues.
  */
 export function merge(base: string[], rescued: string[], first: number, path: string): string[] {
     let byNumber = new Map<number, string>()
@@ -224,12 +226,12 @@ export function merge(base: string[], rescued: string[], first: number, path: st
         }
     })
     let numbers = [...byNumber.keys()].sort((a, b) => a - b)
-    for (let i = 1; i < numbers.length; i++) {
-        if (numbers[i] !== numbers[i - 1] + 1) {
-            throw new RecoveryValidationError(
-                `${path} would not be contiguous: block ${numbers[i - 1]} is followed by ${numbers[i]}`
-            )
-        }
+    let last = first + rescued.length - 1
+    if (numbers[0] < first && !byNumber.has(first - 1)) {
+        throw new RecoveryValidationError(`${path} would not be contiguous: block ${first - 1} is missing before the rescued ${first}`)
+    }
+    if (numbers[numbers.length - 1] > last && !byNumber.has(last + 1)) {
+        throw new RecoveryValidationError(`${path} would not be contiguous: block ${last + 1} is missing after the rescued ${last}`)
     }
     return numbers.map(n => byNumber.get(n)!)
 }
@@ -263,6 +265,10 @@ function parseBlock(raw: string, number: number): Block {
     }
     if (block.block_number !== number) {
         throw new RecoveryValidationError(`gateway block ${number} says it is ${block.block_number}`)
+    }
+    // the ingest needs a parseable block_time; a block without one must not be stored as repaired
+    if (!Number.isFinite(Date.parse(block.block_time))) {
+        throw new RecoveryValidationError(`gateway block ${number} has an invalid block_time ${JSON.stringify(block.block_time)}`)
     }
     return block
 }

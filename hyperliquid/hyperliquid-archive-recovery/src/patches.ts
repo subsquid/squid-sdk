@@ -37,15 +37,24 @@ export class PatchStore {
      */
     async put(path: string, content: Buffer, previous?: Uint8Array): Promise<StoredObject> {
         let digest = sha256(content)
-        await this.fs.write(path, content)
-        let back = await this.fs.readFile(path)
-        let backDigest = sha256(back)
-        if (backDigest !== digest) {
-            // a corrupt object must not be served or merged into later
+        // an object that was not proven intact must not be served or merged into later
+        let undo = async () => {
             let restore = previous ? this.fs.write(path, Buffer.from(previous)) : this.fs.delete(path)
             await restore.catch(err => {
-                this.log.error({err, path: this.fs.abs(path)}, 'fallback: could not remove a corrupt upload')
+                this.log.error({err, path: this.fs.abs(path)}, 'fallback: could not remove an unverified upload')
             })
+        }
+        let backDigest: string
+        try {
+            await this.fs.write(path, content)
+            backDigest = sha256(await this.fs.readFile(path))
+        } catch (err) {
+            // the upload may have landed without its read-back: the job fails and retries
+            await undo()
+            throw err
+        }
+        if (backDigest !== digest) {
+            await undo()
             throw new RecoveryValidationError(
                 `read-back of ${this.fs.abs(path)} hashes to ${backDigest}, uploaded ${digest}`
             )

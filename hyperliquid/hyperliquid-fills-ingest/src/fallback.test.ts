@@ -273,6 +273,32 @@ describe('FallbackArchive', () => {
         expect(gateway.subscriptions).toEqual([])
     })
 
+    it('rescues two holes of one hourly file one after the other', async () => {
+        let t = truth(DAY)
+        let gateway = await fakeGateway(t)
+        let {read, settle, rawFs} = await setup({
+            upstream: upstreamFs(t, n => n == 1023 || n == 1024 || n == 1027),
+            gateway
+        })
+        expect(await read(1015, 1035)).toEqual(range(1015, 1022))
+        await settle()
+        expect(await read(1023, 1035)).toEqual(range(1023, 1026))
+        await settle()
+        expect(await read(1027, 1035)).toEqual(range(1027, 1035))
+        let lines = rawLines(rawFs, '20261128/8.lz4')
+        expect(lines.map(l => JSON.parse(l).block_number)).toEqual(range(1020, 1029))
+    })
+
+    it('stores nothing when a rescued block has an invalid block_time', async () => {
+        let t = truth(DAY)
+        let gateway = await fakeGateway(t, (n, raw) => n == 1025 ? raw.replace(/"block_time":"[^"]*"/, '"block_time":"invalid"') : raw)
+        let {read, settle, rawFs} = await setup({upstream: upstreamFs(t, n => n >= H8[0] && n <= H8[1]), gateway})
+        await read(1015, 1035)
+        await settle()
+        await expect(read(1020, 1035)).rejects.toThrow('invalid block_time')
+        expect(rawFs.files.size).toBe(0)
+    })
+
     it('serves an earlier repair from the raw bucket without the gateway', async () => {
         let t = truth(DAY)
         let raw = upstreamFs(t, n => n < H8[0] || n > H8[1])
@@ -372,5 +398,11 @@ describe('fills rescue helpers', () => {
     it('refuses a merged file with a hole', () => {
         let base = [line(1, ['20261128', 8], 'upstream')]
         expect(() => merge(base, [line(3, ['20261128', 8], 'gateway')], 3, 'p')).toThrow('not be contiguous')
+    })
+
+    it('merges a rescued span into a file that has another hole', () => {
+        let base = [1, 2, 5, 6, 8].map(n => line(n, ['20261128', 8], 'upstream'))
+        let merged = merge(base, [3, 4].map(n => line(n, ['20261128', 8], 'gateway')), 3, 'p')
+        expect(merged.map(l => JSON.parse(l).block_number)).toEqual([1, 2, 3, 4, 5, 6, 8])
     })
 })

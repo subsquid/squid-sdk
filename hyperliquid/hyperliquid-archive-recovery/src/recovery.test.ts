@@ -199,6 +199,14 @@ describe('PatchStore', () => {
         expect(files.size).toBe(0)
     })
 
+    it('removes an upload whose read-back fails', async () => {
+        let {fs, files} = fakeFs()
+        let store = new PatchStore(fs, createLogger('test'))
+        fs.readFile = async () => { throw new Error('timeout') }
+        await expect(store.put('a/1.lz4', Buffer.from('abc'))).rejects.toThrow('timeout')
+        expect(files.size).toBe(0)
+    })
+
     it('restores the object it replaced when the read-back differs', async () => {
         let {fs, files} = fakeFs(true)
         let store = new PatchStore(fs, createLogger('test'))
