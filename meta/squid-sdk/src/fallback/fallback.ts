@@ -44,8 +44,11 @@ export interface FallbackMetrics {
         servedHeight?: number
         /** Height this source last claimed for the current stream kind (latest or finalized). */
         claimedHeight?: number
-        /** Refusals of the stream's requests in a row since it last delivered (see `Refusals`). */
-        refusals: number
+        /**
+         * Refusals of the stream's requests in a row since it last delivered (see `Refusals`).
+         * Optional for snapshots built by other `metrics()` implementations; read as `0` if absent.
+         */
+        refusals?: number
     }[]
     /**
      * The last judged starvation window of the active source, while the stream is behind; see
@@ -267,7 +270,12 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * (liveness fails are noisy until they trip the threshold). The bounded `reason`/`code`/`check`
      * also reach {@link metrics}; the full `detail` (incl. the request) is logged, never a label.
      */
-    private failSource(i: number, cause: SourceErrorInfo): void {
+    /**
+     * Feed a failure to source `i`'s health. `fromProbe` marks a capability probe's failure: one it
+     * gave up on after retries is filed as a liveness failure, but it was still a data request the
+     * source refused, so it counts towards its refusals, unlike a failed head poll.
+     */
+    private failSource(i: number, cause: SourceErrorInfo, fromProbe = false): void {
         let {health} = this.slots[i]
         let name = this.slots[i].ranked.name
         let before = health.state
@@ -282,7 +290,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 health.onCapability(false, cause)
                 break
         }
-        if (this.slots[i].refusals.onFailure(cause)) {
+        let refusal = fromProbe && cause.check === 'liveness' ? {...cause, check: 'capability' as const} : cause
+        if (this.slots[i].refusals.onFailure(refusal)) {
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
                 `fallback source "${name}" refused the stream's requests ${REFUSAL_WARN_AFTER} times in a row ` +
@@ -649,7 +658,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      */
     #probeFailed(i: number, cause: SourceErrorInfo): void {
         if (cause.check === 'liveness') this.slots[i].probe.holdUntil(this.policy.clock() + this.policy.cooldownMs)
-        this.failSource(i, cause)
+        this.failSource(i, cause, true)
     }
 
     private setActive(i: number): void {

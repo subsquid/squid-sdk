@@ -25,7 +25,7 @@ const snapshot: FallbackMetrics = {
             },
             refusals: 4,
         },
-        {name: 'rpc', health: 'unknown', active: true, servedHeight: 90, claimedHeight: 97, refusals: 0},
+        {name: 'rpc', health: 'unknown', active: true, servedHeight: 90, claimedHeight: 97}, // no refusals: read as 0
     ],
     pace: {
         verdict: 'slowdown_allowed',

@@ -12,7 +12,9 @@ export const REFUSAL_WARN_AFTER = 3
  * Whether a failure is the source refusing a request the stream needs: a data request (the
  * stream) or a capability probe, answered with a rate limit, an authorisation refusal, a
  * JSON-RPC limit or a missing method. Head polls are left out: an endpoint can answer its head and
- * still refuse every data request, which is the case this is for.
+ * still refuse every data request, which is the case this is for. A capability probe the
+ * fallback gave up on after retries is filed as a liveness failure; the fallback passes it here as
+ * a capability one, so it counts.
  */
 export function isRefusal(cause: SourceErrorInfo): boolean {
     if (cause.check === 'liveness' || cause.code == null) return false

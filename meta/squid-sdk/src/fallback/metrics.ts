@@ -108,7 +108,7 @@ export function fallbackMetricsSink(source: FallbackMetricsSource, prefix = 'sqd
                 registers: [registry],
                 collect() {
                     this.reset()
-                    for (let s of source.metrics().sources) this.set({source: s.name}, s.refusals)
+                    for (let s of source.metrics().sources) this.set({source: s.name}, s.refusals ?? 0)
                 },
             })
 
