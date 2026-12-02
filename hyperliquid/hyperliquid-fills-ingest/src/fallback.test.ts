@@ -265,6 +265,14 @@ describe('FallbackArchive', () => {
         })
     }
 
+    it('fails in serve mode on a gap that nothing precedes', async () => {
+        let t = truth(DAY)
+        let gateway = await fakeGateway(t)
+        let {read} = await setup({upstream: upstreamFs(t, n => n < 1010), gateway})
+        await expect(read(1005, 1015)).rejects.toThrow('1010 == 1005')
+        expect(gateway.subscriptions).toEqual([])
+    })
+
     it('serves an earlier repair from the raw bucket without the gateway', async () => {
         let t = truth(DAY)
         let raw = upstreamFs(t, n => n < H8[0] || n > H8[1])

@@ -31,15 +31,20 @@ export class PatchStore {
         return this.fs.readFile(path)
     }
 
-    async put(path: string, content: Buffer): Promise<StoredObject> {
+    /**
+     * @param previous what the object held before, when this upload replaces it: restored if the
+     * upload does not read back intact
+     */
+    async put(path: string, content: Buffer, previous?: Uint8Array): Promise<StoredObject> {
         let digest = sha256(content)
         await this.fs.write(path, content)
         let back = await this.fs.readFile(path)
         let backDigest = sha256(back)
         if (backDigest !== digest) {
             // a corrupt object must not be served or merged into later
-            await this.fs.delete(path).catch(err => {
-                this.log.error({err, path: this.fs.abs(path)}, 'fallback: could not delete a corrupt upload')
+            let restore = previous ? this.fs.write(path, Buffer.from(previous)) : this.fs.delete(path)
+            await restore.catch(err => {
+                this.log.error({err, path: this.fs.abs(path)}, 'fallback: could not remove a corrupt upload')
             })
             throw new RecoveryValidationError(
                 `read-back of ${this.fs.abs(path)} hashes to ${backDigest}, uploaded ${digest}`
