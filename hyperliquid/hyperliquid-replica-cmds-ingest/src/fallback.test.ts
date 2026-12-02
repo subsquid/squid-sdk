@@ -157,6 +157,20 @@ describe('replica FallbackArchive', () => {
         expect(out).toEqual(range(41, 70))
     })
 
+    it('rescues a one-block hole between files', async () => {
+        // file 20 holds 21..39 only; file 40 starts at 41: block 40 is lost
+        let gateway = await fakeGateway()
+        let {read, settle, rawFs} = await setup({
+            upstream: replicaFs([['s1', 'd1', 1, 20], ['s1', 'd1', 21, 39], ['s1', 'd1', 41, 60]]),
+            gateway
+        })
+        expect(await read(30, 50)).toEqual(range(30, 39))
+        await settle()
+        expect(await read(40, 50)).toEqual(range(40, 50))
+        expect(await read(30, 50)).toEqual(range(30, 50))
+        expect([...rawFs.files.keys()]).toEqual(['s1/d1/39.lz4'])
+    })
+
     it('rescues a file that ends early inside a session', async () => {
         let gateway = await fakeGateway()
         let {read, settle, rawFs} = await setup({
