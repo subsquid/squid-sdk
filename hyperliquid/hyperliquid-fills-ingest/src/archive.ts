@@ -60,16 +60,20 @@ export class HyperliquidArchive {
     async *getRawBlocks(range?: Range): AsyncIterable<Block[]> {
         let {from, to} = getRange(range)
         let reader = this.read(from, to)
-        while (true) {
-            let res = await reader.next()
-            if (res.done) {
-                let stop = res.value
-                if (stop?.kind === 'gap') {
-                    assert.equal(stop.until + 1, stop.next)
+        try {
+            while (true) {
+                let res = await reader.next()
+                if (res.done) {
+                    let stop = res.value
+                    if (stop?.kind === 'gap') {
+                        assert.equal(stop.until + 1, stop.next)
+                    }
+                    return
                 }
-                return
+                yield res.value.map(line => line.block)
             }
-            yield res.value.map(line => line.block)
+        } finally {
+            await reader.return(undefined)
         }
     }
 
