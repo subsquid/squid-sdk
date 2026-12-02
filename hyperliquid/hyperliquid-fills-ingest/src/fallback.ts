@@ -190,8 +190,10 @@ export class FillsRescue {
         let {store, upstream, raw, log} = this.options
         let path = `${key.date}/${key.hour}.lz4`
         let base: string[] = []
+        let previous: Uint8Array | undefined
         if (await store.exists(path)) {
-            base = decodeLines(await store.read(path))
+            previous = await store.read(path)
+            base = decodeLines(previous)
         } else if (compareKeys(key, toKey(before)) == 0) {
             base = (await upstream.readChunkLines(before)).map(l => l.raw)
         } else if (after && compareKeys(key, toKey(after)) == 0) {
@@ -199,7 +201,7 @@ export class FillsRescue {
         }
         let lines = merge(base, rescued, first, path)
         log.info({path, first, last: first + rescued.length - 1, base: base.length}, 'fallback: storing rescued blocks')
-        await store.put(path, encodeLines(lines))
+        await store.put(path, encodeLines(lines), previous)
         raw.invalidate()
     }
 }

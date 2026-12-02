@@ -92,7 +92,9 @@ export class LayeredReader<L, C> {
             log.debug({kind: stop.kind, next: stop.next, state}, 'upstream lacks the next block')
         }
 
-        if (stop.kind === 'gap' && mode !== 'serve') {
+        // in serve mode a gap ends the request quietly while its rescue runs; one that nothing
+        // precedes cannot be rescued, so it fails as in the other modes
+        if (stop.kind === 'gap' && (mode !== 'serve' || stop.before == null)) {
             assert.equal(stop.until + 1, stop.next)
         }
     }

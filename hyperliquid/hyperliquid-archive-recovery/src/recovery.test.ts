@@ -197,4 +197,18 @@ describe('PatchStore', () => {
         await expect(store.put('a/1.lz4', Buffer.from('abc'))).rejects.toThrow(RecoveryValidationError)
         expect(files.size).toBe(0)
     })
+
+    it('restores the object it replaced when the read-back differs', async () => {
+        let {fs, files} = fakeFs(true)
+        let store = new PatchStore(fs, createLogger('test'))
+        let write = fs.write
+        let writes = 0
+        fs.write = async (p: string, c: Buffer) => {
+            // the upload is corrupted, the restore is not
+            if (writes++ == 0) return write(p, c)
+            files.set(p, c)
+        }
+        await expect(store.put('a/1.lz4', Buffer.from('abcd'), Buffer.from('abc'))).rejects.toThrow(RecoveryValidationError)
+        expect(files.get('a/1.lz4')!.toString()).toBe('abc')
+    })
 })
