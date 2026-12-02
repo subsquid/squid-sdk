@@ -208,6 +208,10 @@ export class HyperliquidArchive {
         for await (let line of this.readFile(path)) {
             let raw = line.toString('utf-8')
             let block = JSON.parse(raw)
+            // blocks are numbered by position; a line that says otherwise is misplaced
+            if ('height' in block && block.height !== height) {
+                throw new Error(`${path}: line ${height - rawChunk.block} says height ${block.height}, its position is ${height}`)
+            }
             assertValidity(ReplicaBlock, block)
             yield {
                 block: {

@@ -3,7 +3,7 @@ import * as lz4 from 'lz4'
 import {PassThrough, Readable} from 'stream'
 import {describe, expect, it} from 'vitest'
 import {HyperliquidArchive} from './archive'
-import {replicaFs} from './testing/fixtures'
+import {replicaFile, replicaFs} from './testing/fixtures'
 import assert from 'assert'
 
 
@@ -128,6 +128,13 @@ describe('HyperliquidArchive gaps and the end of the data', () => {
         // file 10 holds 11..20; file 15 starts at 16
         let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20], ['s2', 'd1', 16, 30]])
         await expect(read(fs, 12, 25)).rejects.toThrow(assert.AssertionError)
+    })
+
+    it('fails on a line whose height is not its position', async () => {
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20]])
+        // file 10 holds 12..21 by its heights: one line short at the start
+        fs.files.set('s1/d1/10.lz4', replicaFile(12, 21))
+        await expect(read(fs, 5, 15)).rejects.toThrow('says height 12, its position is 11')
     })
 
     it('ends without an error after the last file', async () => {
