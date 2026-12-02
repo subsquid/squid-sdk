@@ -75,16 +75,8 @@ export class LayeredReader<L, C> {
 
     async *read(from: number, to: number): AsyncIterable<L[]> {
         let {mode, recovery, rescue, log} = this.options
-        let reader = this.readKnown(from, to, mode === 'serve')
-        let stop: Stop<C> | undefined
-        while (true) {
-            let res = await reader.next()
-            if (res.done) {
-                stop = res.value
-                break
-            }
-            yield res.value
-        }
+        // yield* hands a consumer's early return down to the bucket readers, which close their downloads
+        let stop = yield* this.readKnown(from, to, mode === 'serve')
         if (stop == null) return
 
         if (mode !== 'off' && stop.before != null) {
@@ -107,36 +99,45 @@ export class LayeredReader<L, C> {
         let {upstream, raw, recovery, metrics, numberOf, rawMayContinue} = this.options
         let next = from
         while (next <= to) {
-            let reader = upstream.read(next, to)
-            let stop: Stop<C> | undefined
-            while (true) {
-                let res = await reader.next()
-                if (res.done) {
-                    stop = res.value
-                    break
-                }
-                let batch = res.value
+            let stop = yield* observe(upstream.read(next, to), batch => {
                 let last = numberOf(batch[batch.length - 1])
                 recovery?.noteUpstreamBlock(last)
                 next = last + 1
-                yield batch
-            }
+            })
             if (stop == null) return
             if (!useRaw || raw == null) return stop
             if (stop.kind === 'end' && rawMayContinue && !await rawMayContinue(stop)) return stop
 
             let limit = stop.kind === 'gap' ? Math.min(to, stop.until) : to
-            let rawReader = raw.read(stop.next, limit)
             let served = 0
-            while (true) {
-                let res = await rawReader.next()
-                if (res.done) break
-                served += res.value.length
-                yield res.value
-            }
+            yield* observe(raw.read(stop.next, limit), batch => {
+                served += batch.length
+            })
             if (served == 0) return stop
             metrics?.addBlocks('raw', served)
             next = stop.next + served
         }
+    }
+}
+
+
+/**
+ * `gen`'s items and return value, with `fn` called on each item; an early return of the
+ * consumer is passed on to `gen`
+ */
+async function* observe<T, R>(gen: AsyncGenerator<T, R>, fn: (item: T) => void): AsyncGenerator<T, R> {
+    let done = false
+    try {
+        while (true) {
+            let res = await gen.next()
+            if (res.done) {
+                done = true
+                return res.value
+            }
+            fn(res.value)
+            yield res.value
+        }
+    } finally {
+        if (!done) await gen.return(undefined as any)
     }
 }

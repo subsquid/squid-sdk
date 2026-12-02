@@ -5,6 +5,7 @@ import {RecoveryValidationError} from './errors'
 import {RecoveryMetrics} from './metrics'
 import {PatchStore} from './patches'
 import {Recovery, RecoveryJobSpec} from './recovery'
+import {LayeredReader} from './layered'
 
 
 const MIN = 60_000
@@ -210,5 +211,37 @@ describe('PatchStore', () => {
         }
         await expect(store.put('a/1.lz4', Buffer.from('abcd'), Buffer.from('abc'))).rejects.toThrow(RecoveryValidationError)
         expect(files.get('a/1.lz4')!.toString()).toBe('abc')
+    })
+})
+
+
+describe('LayeredReader', () => {
+    it('closes the bucket readers when the consumer stops early', async () => {
+        let closed: string[] = []
+        function source(name: string, from: number, until: number) {
+            return {
+                async *read(start: number, to: number): AsyncGenerator<number[], any> {
+                    try {
+                        for (let n = Math.max(start, from); n <= Math.min(to, until); n++) yield [n]
+                        return until < to ? {kind: 'gap', next: until + 1, until: until + 5, before: name, after: name} : undefined
+                    } finally {
+                        closed.push(name)
+                    }
+                }
+            }
+        }
+        let reader = new LayeredReader<number, string>({
+            mode: 'serve',
+            upstream: source('upstream', 0, 10),
+            raw: source('raw', 11, 15),
+            rescue: () => { throw new Error('not reached') },
+            recovery: {noteUpstreamBlock() {}} as any,
+            numberOf: n => n,
+            log: createLogger('test')
+        })
+        for await (let batch of reader.read(0, 100)) {
+            if (batch[0] == 12) break
+        }
+        expect(closed).toEqual(['upstream', 'raw'])
     })
 })
