@@ -141,6 +141,24 @@ describe('Recovery, several invalid ranges', () => {
         expect(() => recovery.request(b.spec)).toThrow('B differs')
         expect(recovery.request(c.spec)).toBe('waiting')
     })
+
+    it('holds back every range whose rescue failed, not just the latest', async () => {
+        let {clock, recovery} = setup({retryDelayMs: 5 * MIN})
+        let a = job({from: 100, to: 199, result: async () => { throw new Error('gateway down') }})
+        recovery.request(a.spec)
+        a.release()
+        await tick()
+        clock.t = 1 * MIN
+        let b = job({from: 300, to: 399, result: async () => { throw new Error('gateway down') }})
+        recovery.request(b.spec)
+        b.release()
+        await tick()
+        clock.t = 2 * MIN
+        expect(recovery.request(a.spec)).toBe('waiting')
+        expect(recovery.request(b.spec)).toBe('waiting')
+        clock.t = 5 * MIN
+        expect(recovery.request(a.spec)).toBe('started')
+    })
 })
 
 

@@ -253,6 +253,18 @@ describe('FallbackArchive', () => {
         expect(lines[3]).toBe(line(1023, ['20261128', 8], 'gateway'))
     })
 
+    for (let [where, missing] of [['at the start of an hour', 1020], ['inside an hour', 1025]] as const) {
+        it(`rescues a one-block hole ${where}`, async () => {
+            let t = truth(DAY)
+            let gateway = await fakeGateway(t)
+            let {read, settle} = await setup({upstream: upstreamFs(t, n => n == missing), gateway})
+            expect(await read(1015, 1035)).toEqual(range(1015, missing - 1))
+            await settle()
+            expect(await read(missing, 1035)).toEqual(range(missing, 1035))
+            expect(await read(1015, 1035)).toEqual(range(1015, 1035))
+        })
+    }
+
     it('serves an earlier repair from the raw bucket without the gateway', async () => {
         let t = truth(DAY)
         let raw = upstreamFs(t, n => n < H8[0] || n > H8[1])
