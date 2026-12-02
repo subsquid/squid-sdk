@@ -104,6 +104,15 @@ validation and pick the right trace/state-diff method. Without either — an unk
 and no overrides — validation is off and dataset parity with the Portal is **not guaranteed**; the
 source logs a warning in that case rather than failing silently.
 
+**An `rpc` source needs headroom.** In a fallback, an RPC source is what carries the stream when the
+Portal is down, so it must be able to serve the indexer's full request rate on its own, with room to
+catch up from where the Portal stopped. An endpoint that rate-limits the stream's requests, as free
+public endpoints do, or refuses a method the query needs (some refuse `eth_getLogs`) cannot carry the
+stream: it is failed over again after every refusal, and the stream makes little or no progress until
+the Portal is back. A source that refuses the stream's requests 3 times in a row without delivering a
+block is reported in a warning and in the `sqd_fallback_source_refusals` gauge. Use an endpoint with a
+rate limit well above what the indexer needs, and set `rateLimit` below it.
+
 Hung endpoints (connection accepted, no response) are bounded at two layers, so they fail over instead
 of stalling the processor:
 
@@ -139,11 +148,13 @@ of stalling the processor:
 **Switching back up.** With `preferPrimary: 'eager'` (the default) the stream moves back to a
 more-preferred source once it has recovered, at a batch boundary. A candidate must be `healthy` and its
 last answered head must be within `maxLagBlocks` of the last delivered block, and it must stay so for
-`switchUpProbationMs` (default `180_000`; `0` switches at once). A source that only just caught up,
-such as a dataset that advances in steps or an endpoint that recovers and fails again, is watched
-first, so one that falls back soon after costs no switch. A new stream (the processor opens one after
-every chain reorganisation) also stays on the source the last stream drove while the more-preferred one
-is on probation. Failover is never delayed.
+`switchUpProbationMs` (default `180_000`; `0` switches at once). A candidate whose cached head (up to
+`headTtlMs` old) reads too far behind is asked for its head afresh, at most once per `headTtlMs`, so a
+source that keeps up on a fast chain (Base makes about 25 blocks in the default 5 s) still qualifies. A
+source that only just caught up, such as a dataset that advances in steps or an endpoint that recovers
+and fails again, is watched first, so one that falls back soon after costs no switch. A new stream (the
+processor opens one after every chain reorganisation) also stays on the source the last stream drove
+while the more-preferred one is on probation. Failover is never delayed.
 
 **Capability probe.** A standby with a capability probe (`setCapabilityProbe`, on by default) is
 `healthy` only once a one-block query at the stream's position succeeds on it. A probe that is rate
@@ -199,6 +210,9 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
 - `sqd_fallback_source_lag_blocks` — source lag: the best height another source claims, minus the
   height the active source claims or, if higher, the last block it delivered. It is for observation
   only: the lag failover compares the claims themselves (see `maxLagBlocks`).
+- `sqd_fallback_source_refusals{source}` — requests each source refused in a row (rate limit,
+  authorisation, JSON-RPC limit or missing method) since it last delivered a batch. A source that keeps
+  refusing may not be able to serve this indexer at all; see "An `rpc` source needs headroom" above.
 - `sqd_fallback_source_served_height{source}` — the highest block each source delivered on the
   current stream (verified by the data), and `sqd_fallback_source_claimed_height{source}` — the
   height each source last claimed it can serve, for the current stream kind (its latest head on an

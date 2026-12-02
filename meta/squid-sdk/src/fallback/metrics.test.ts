@@ -23,8 +23,9 @@ const snapshot: FallbackMetrics = {
                 code: 400,
                 detail: 'capability check failed: http 400, request: …',
             },
+            refusals: 4,
         },
-        {name: 'rpc', health: 'unknown', active: true, servedHeight: 90, claimedHeight: 97},
+        {name: 'rpc', health: 'unknown', active: true, servedHeight: 90, claimedHeight: 97, refusals: 0},
     ],
     pace: {
         verdict: 'slowdown_allowed',
@@ -54,6 +55,8 @@ describe('fallbackMetricsSink', () => {
         expect(text).toContain('sqd_fallback_source_served_height{source="rpc"} 90')
         expect(text).toContain('sqd_fallback_source_claimed_height{source="rpc"} 97')
         expect(text).not.toContain('sqd_fallback_source_served_height{source="portal"}') // unknown: no series
+        expect(text).toContain('sqd_fallback_source_refusals{source="portal"} 4')
+        expect(text).toContain('sqd_fallback_source_refusals{source="rpc"} 0')
         expect(text).toContain('sqd_fallback_staleness_ms 1500')
         expect(text).toContain('sqd_fallback_chain_stalled 1')
         expect(text).toContain('sqd_fallback_switches 2')

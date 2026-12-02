@@ -99,6 +99,20 @@ export function fallbackMetricsSink(source: FallbackMetricsSource, prefix = 'sqd
             })
 
             new Gauge({
+                name: `${prefix}_source_refusals`,
+                help:
+                    'Requests each source refused in a row (rate limit, authorisation, JSON-RPC limit or ' +
+                    'missing method) since it last delivered a batch; a source that keeps refusing may not ' +
+                    'be able to serve this indexer at all',
+                labelNames: ['source'],
+                registers: [registry],
+                collect() {
+                    this.reset()
+                    for (let s of source.metrics().sources) this.set({source: s.name}, s.refusals)
+                },
+            })
+
+            new Gauge({
                 name: `${prefix}_source_served_height`,
                 help: 'Highest block each source delivered on the current stream (verified by the data)',
                 labelNames: ['source'],

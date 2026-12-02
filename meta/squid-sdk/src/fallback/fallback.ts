@@ -16,6 +16,7 @@ import {Selector, Sweep, passedOver} from './selector'
 import {HeadDelegation} from './heads'
 import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
+import {REFUSAL_WARN_AFTER, Refusals} from './refusals'
 import {eligibleOthers, exhaust} from './slots'
 import {FallbackStream, type SelectingStream, type StreamGauges, type StreamHost} from './stream'
 
@@ -43,6 +44,8 @@ export interface FallbackMetrics {
         servedHeight?: number
         /** Height this source last claimed for the current stream kind (latest or finalized). */
         claimedHeight?: number
+        /** Refusals of the stream's requests in a row since it last delivered (see `Refusals`). */
+        refusals: number
     }[]
     /**
      * The last judged starvation window of the active source, while the stream is behind; see
@@ -86,6 +89,8 @@ export interface SourceSlot<B> {
     reclaim: ReclaimBackoff
     /** Its switch-up probation, see {@link SwitchUpProbation}. */
     probation: SwitchUpProbation
+    /** Its refusals of the stream's requests in a row, see {@link Refusals}. */
+    refusals: Refusals
 }
 
 export interface RankedSource<B> {
@@ -190,6 +195,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             health: new SourceHealth(this.policy, !!s.probeCapability),
             probe: new ProbeSchedule(),
             probation: new SwitchUpProbation(),
+            refusals: new Refusals(),
             reclaim: new ReclaimBackoff(this.policy.reclaimBackoffMs, this.policy.maxReclaimBackoffMs),
         }))
         this.health = this.slots.map((s) => s.health)
@@ -275,6 +281,15 @@ export class FallbackDataSource<B> implements DataSource<B> {
             case 'capability':
                 health.onCapability(false, cause)
                 break
+        }
+        if (this.slots[i].refusals.onFailure(cause)) {
+            this.logger.warn(
+                {source: name, check: cause.check, reason: cause.reason, code: cause.code},
+                `fallback source "${name}" refused the stream's requests ${REFUSAL_WARN_AFTER} times in a row ` +
+                    `(${cause.reason} ${cause.code}) without delivering a block. It may not be able to serve ` +
+                    `this indexer at all: an RPC source in a fallback needs the headroom to serve the indexer's ` +
+                    `full request rate on its own, including catch-up after a failover. Last refusal: ${cause.detail}`,
+            )
         }
         if (before !== 'unhealthy' && health.state === 'unhealthy') {
             this.slots[i].probation.reset() // fell back: its probation starts over
@@ -523,6 +538,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
                 cause: s.health.cause,
                 servedHeight: s.served,
                 claimedHeight: this.claims.last(i, kind)?.height,
+                refusals: s.refusals.count,
             })),
             pace: this.#gauges.pace,
         }
