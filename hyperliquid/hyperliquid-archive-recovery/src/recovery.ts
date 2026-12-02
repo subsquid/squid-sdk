@@ -65,7 +65,8 @@ function covers(range: Range, block: number): boolean {
  */
 export class Recovery {
     private job?: Range & {trigger: Trigger}
-    private lastFailure?: Range & {error: Error, at: number}
+    // transient failures per range, each holding its range back for retryDelayMs
+    private failures: (Range & {error: Error, at: number})[] = []
     // every range whose rescue failed validation stays failed until a restart
     private invalid: (Range & {error: RecoveryValidationError})[] = []
     private done: Range[] = []
@@ -102,13 +103,13 @@ export class Recovery {
         let block = spec.from
         let invalid = this.invalid.find(r => covers(r, block))
         if (invalid) throw invalid.error
-        let failure = this.lastFailure
+        let now = this.now()
+        this.failures = this.failures.filter(f => now - f.at < this.options.retryDelayMs)
+        let failure = this.failures.find(f => covers(f, block))
         if (this.job) return 'running'
         if (this.done.some(r => covers(r, block))) return 'done'
-        if (failure && covers(failure, block) && this.now() - failure.at < this.options.retryDelayMs) {
-            return 'waiting'
-        }
-        if (spec.trigger === 'end' && this.now() - this.lastUpstreamProgress < this.options.endDelayMs) {
+        if (failure) return 'waiting'
+        if (spec.trigger === 'end' && now - this.lastUpstreamProgress < this.options.endDelayMs) {
             return 'waiting'
         }
         this.start(spec)
@@ -134,7 +135,7 @@ export class Recovery {
         spec.run(this.abort.signal).then(
             last => {
                 if (last != null) this.done.push({from, to: last})
-                if (this.lastFailure && covers(this.lastFailure, from)) this.lastFailure = undefined
+                this.failures = this.failures.filter(f => !covers(f, from))
                 metrics.job(trigger, 'succeeded')
                 log.info({trigger, from, to, last}, 'fallback: rescue job finished')
             },
@@ -144,7 +145,7 @@ export class Recovery {
                     metrics.job(trigger, 'invalid')
                     log.error({err: error, trigger, from, to}, 'fallback: rescued data failed validation, not serving this range')
                 } else {
-                    this.lastFailure = {from, to, error, at: this.now()}
+                    this.failures.push({from, to, error, at: this.now()})
                     metrics.job(trigger, 'failed')
                     log.error({err: error, trigger, from, to}, 'fallback: rescue job failed, will retry')
                 }
