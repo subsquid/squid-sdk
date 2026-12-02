@@ -15,6 +15,11 @@ export interface FallbackPolicy {
      * that recovers and drops again) is watched first rather than taken at once, so a source that
      * falls back soon after costs no switch.
      *
+     * A candidate's last answer is up to `headTtlMs` old, which on a fast chain can put it more than
+     * `maxLagBlocks` below the frontier while the source keeps up. A candidate that fails on its
+     * cached answer is therefore asked afresh, at most once per `headTtlMs`, and that verdict stands
+     * until the next re-check.
+     *
      * The same applies when a new stream starts (the batch processor opens one after every chain
      * reorganisation): a more-preferred source still on probation is passed over in favour of the
      * source the last stream drove, as long as that one is eligible. Failover is not delayed: a
