@@ -200,6 +200,16 @@ describe('replica FallbackArchive', () => {
         await expect(read(30, 80)).rejects.toThrow('block 41: parent_round 7 does not follow round 80')
     })
 
+    it('checks the chain onto a raw-bucket file when the next request starts on it', async () => {
+        let raw = replicaFs([['s1', 'd1', 41, 70]])
+        let lines = decodeLines(raw.files.get('s1/d1/40.lz4')!)
+        lines[0] = lines[0].replace(`"parent_round":${2 * 41 - 2}`, '"parent_round":7')
+        raw.files.set('s1/d1/40.lz4', lz4.encode(Buffer.from(lines.join('\n') + '\n')))
+        let {read} = await setup({upstream: replicaFs(SESSIONS), raw})
+        expect(await read(30, 40)).toEqual(range(30, 40))
+        await expect(read(41, 80)).rejects.toThrow('block 41: parent_round 7 does not follow round 80')
+    })
+
     it('fails where upstream after a raw-bucket file does not chain onto it', async () => {
         // the repair's last block has another round than the one upstream's next block names
         let raw = replicaFs([['s1', 'd1', 41, 70]])

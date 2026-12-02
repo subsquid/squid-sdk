@@ -37,6 +37,7 @@ export interface FallbackArchiveOptions {
  */
 export class FallbackArchive {
     private reader: LayeredReader<Line, RawChunk>
+    private lastServed?: {height: number, round: number}
 
     constructor(options: FallbackArchiveOptions) {
         let {raw, rescue} = options
@@ -51,8 +52,11 @@ export class FallbackArchive {
 
     async *getRawBlocks(range?: Range): AsyncIterable<Block[]> {
         let {from, to} = getRange(range)
-        // the parent_round chain across sources, as one file checks it within itself
-        let prevRound: number | undefined
+        // The parent_round chain across sources, as one file checks it within itself. A writer
+        // asks for the block after the last one it got, often across a source boundary (a request
+        // ends at a gap, the next starts in the raw bucket), so the chain carries over requests.
+        let last = this.lastServed
+        let prevRound = last && last.height === from - 1 ? last.round : undefined
         for await (let batch of this.reader.read(from, to)) {
             for (let {block} of batch) {
                 let abci = block.block.abci_block
@@ -62,6 +66,7 @@ export class FallbackArchive {
                     )
                 }
                 prevRound = abci.round
+                this.lastServed = {height: block.height, round: abci.round}
             }
             yield batch.map(line => line.block)
         }
