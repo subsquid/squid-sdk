@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: eager switch-up re-checks a candidate whose cached head reads more than `maxLagBlocks` behind, at most once per `headTtlMs`, so a recovered source that keeps up on a fast chain (Base) is reclaimed; a source that refuses the stream's requests (rate limit, authorisation, JSON-RPC limit, missing method) 3 times in a row without delivering is reported in a warning and the new `sqd_fallback_source_refusals` gauge (`metrics().sources[i].refusals`); an `rpc` source in a fallback is documented to need headroom",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

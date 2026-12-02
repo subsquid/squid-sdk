@@ -171,4 +171,77 @@ describe('FallbackDataSource — switch-up', () => {
             expect(s0.calls[1].from).toBe(3)
         })
     })
+
+    describe('on a fast chain', () => {
+        /**
+         * Base-like: 5 blocks a second. s0 recovered and its head trails the chain by 3 blocks, but
+         * a claim cached for `headTtlMs` (5 s) is ~25 blocks old, more than `maxLagBlocks` (10)
+         * below the frontier. s1 serves one block per batch, 200 ms apart, at the chain tip.
+         */
+        function setup(probationMs: number) {
+            let now = 0
+            let tip = () => 1000 + Math.floor(now / 200)
+            let reclaimedAt: number | undefined
+            let s0Heads = 0
+            let s0 = new MockSource(
+                async function* (req, call): AsyncGenerator<BlockBatch<TestBlock>> {
+                    if (call === 0) throw new Error('s0 down')
+                    reclaimedAt ??= now
+                    for (let n = req.from; n <= req.to!; n++) yield batch([blk(n)])
+                },
+                {
+                    head: async () => {
+                        s0Heads += 1
+                        return {number: tip() - 3, hash: '0x'}
+                    },
+                },
+            )
+            let s1 = new MockSource(
+                async function* (req) {
+                    for (let n = req.from; n <= req.to!; n++) {
+                        now += 200
+                        yield batch([blk(n)])
+                    }
+                },
+                {head: async () => ({number: tip(), hash: '0x'})},
+            )
+            let fb = fallback([s0, s1], {
+                switchUpProbationMs: probationMs,
+                maxLagBlocks: 10,
+                maxStalenessMs: null,
+                paceWindowMs: null,
+                headTtlMs: 5000,
+                cooldownMs: 1000,
+                livenessRecoverThreshold: 1,
+                clock: () => now,
+            })
+            return {fb, reclaimedAt: () => reclaimedAt, s0Heads: () => s0Heads}
+        }
+
+        it('re-checks a candidate whose cached claim is too old to qualify, and reclaims it', async () => {
+            let {fb, reclaimedAt} = setup(0)
+            for await (let _ of fb.getStream({from: 1001, to: 1200})) {
+            }
+            expect(reclaimedAt()).toBeDefined()
+            expect(reclaimedAt()!).toBeLessThan(10_000)
+            expect(fb.activeIndex).toBe(0)
+        })
+
+        it('keeps a re-check verdict until the next one is due, so probation runs through', async () => {
+            // 12 s of probation spans more than two re-check intervals (headTtlMs).
+            let {fb, reclaimedAt} = setup(12_000)
+            for await (let _ of fb.getStream({from: 1001, to: 1200})) {
+            }
+            expect(reclaimedAt()).toBeDefined()
+            expect(reclaimedAt()!).toBeLessThan(25_000)
+        })
+
+        it('re-checks at most once per headTtlMs', async () => {
+            let {fb, s0Heads} = setup(600_000) // never reclaimed in this run
+            for await (let _ of fb.getStream({from: 1001, to: 1200})) {
+            }
+            // 200 boundaries in 40 s: cached polls and re-checks, each at most once per 5 s.
+            expect(s0Heads()).toBeLessThanOrEqual(2 * (40_000 / 5000) + 2)
+        })
+    })
 })

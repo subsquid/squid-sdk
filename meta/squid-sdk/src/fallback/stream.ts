@@ -186,6 +186,12 @@ export class FallbackStream<B> implements SelectingStream {
 
     /** The stream of the source being driven, while it is. */
     #source: AsyncIterator<BlockBatch<B>> | undefined
+    /**
+     * Per switch-up candidate, the last fresh re-check of its claim (see
+     * {@link recheckSwitchUpCandidates}): when it was made and whether the candidate could continue
+     * the stream then. It stands for `headTtlMs`.
+     */
+    #rechecks = new Map<number, {at: number; ok: boolean}>()
 
     /**
      * A head request made through the fallback took `ms`. Counted only while the consumer holds a
@@ -243,6 +249,7 @@ export class FallbackStream<B> implements SelectingStream {
                         // runs for the active source, so without this a cold-start primary would serve
                         // forever yet never leave `unknown` for `healthy`.
                         slot.health.onBatch()
+                        slot.refusals.onDelivered()
                         this.delivered = true
                         slot.health.onCapability(true)
                         sweep.end() // a delivered batch ends the failover sweep
@@ -333,6 +340,7 @@ export class FallbackStream<B> implements SelectingStream {
         // depend on that machinery.
         if (this.host.policy.preferPrimary === 'eager') {
             await this.alive(this.probeHigherPreference(active))
+            await this.alive(this.recheckSwitchUpCandidates(active))
             let up = this.pickSwitchUpTarget(active)
             if (up != null) return {kind: 'switch_up', to: up}
         }
@@ -478,8 +486,50 @@ export class FallbackStream<B> implements SelectingStream {
      * of the frontier, or it never answered (see {@link pickSwitchUpTarget}).
      */
     private canContinue(i: number): boolean {
+        if (this.claimCanContinue(i)) return true
+        let recheck = this.#rechecks.get(i)
+        return recheck != null && recheck.ok && this.host.policy.clock() - recheck.at < this.host.policy.headTtlMs
+    }
+
+    /** Whether source `i`'s last answered claim alone says it can continue the stream. */
+    private claimCanContinue(i: number): boolean {
         let claimed = this.host.claims.known(i, this.kind)
         return claimed == null || claimed + (this.host.policy.maxLagBlocks ?? 0) >= this.frontier
+    }
+
+    /**
+     * Ask a switch-up candidate for its head afresh when its cached claim alone says it cannot
+     * continue the stream, at most once per `headTtlMs` per candidate, and record the verdict for
+     * {@link canContinue}.
+     *
+     * A cached claim is up to `headTtlMs` old, and on a chain that makes more than `maxLagBlocks`
+     * blocks in that time (Base makes about 25 in the default 5 s) it reads further below the served
+     * frontier than the source really is, so a source that keeps up would never qualify. The verdict
+     * stands until the next re-check is due, so a candidate that qualified then is not taken for one
+     * that fell back at every boundary in between: probation can run through. One that is really
+     * behind (a dataset without real-time data) costs one head request per `headTtlMs`, as a cached
+     * poll does.
+     */
+    private async recheckSwitchUpCandidates(active: number): Promise<void> {
+        let host = this.host
+        let now = host.policy.clock()
+        let away = keptAway(host.slots, now)
+        let due: number[] = []
+        for (let i = 0; i < active; i++) {
+            if (host.slots[i].health.state !== 'healthy' || away.has(i)) continue
+            if (this.claimCanContinue(i)) continue
+            let last = this.#rechecks.get(i)
+            if (last != null && now - last.at < host.policy.headTtlMs) continue
+            due.push(i)
+        }
+        if (due.length === 0) return
+        // A claim requested at or after `now`: fresh, not the cached one.
+        let heights = await this.alive(this.pollStandbys(due, now))
+        let maxLag = host.policy.maxLagBlocks ?? 0
+        due.forEach((i, k) => {
+            let h = heights[k]
+            this.#rechecks.set(i, {at: now, ok: h != null && h + maxLag >= this.frontier})
+        })
     }
 
     /**

@@ -86,6 +86,12 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
      *   enable block validation + trace/debug method tuning ({@link EvmRpcSourceConfig}). Requests
      *   time out after 30 s by default (`requestTimeout`; `0` disables), so a hung endpoint errors and
      *   fails over instead of stalling.
+     *
+     *   **An `rpc` source needs headroom:** it must serve the indexer's full request rate on its own,
+     *   with room to catch up after a failover. An endpoint that rate-limits the stream's requests
+     *   (as free public endpoints do) or refuses a method the query needs keeps being failed over
+     *   instead of carrying the stream; such a source is reported in a warning and in the
+     *   `sqd_fallback_source_refusals` gauge.
      * - `{type: 'custom', buildSource}` — the escape hatch ({@link EvmCustomSourceConfig}).
      *
      * `name` is optional on each entry and defaults to `` `${type}-${index}` `` in metrics/logs.
