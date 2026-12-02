@@ -7,6 +7,7 @@ import {
     decodeLines
 } from '@subsquid/hyperliquid-archive-recovery'
 import {createLogger} from '@subsquid/logger'
+import * as lz4 from 'lz4'
 import {Registry} from 'prom-client'
 import {afterEach, describe, expect, it} from 'vitest'
 import {WebSocketServer} from 'ws'
@@ -188,6 +189,25 @@ describe('replica FallbackArchive', () => {
         let {read, counter} = await setup({upstream: replicaFs(SESSIONS), raw})
         expect(await read(30, 80)).toEqual(range(30, 80))
         expect(await counter('sqd_hl_fallback_blocks_total')).toEqual({raw: 30})
+    })
+
+    it('fails where a raw-bucket file does not chain onto upstream before it', async () => {
+        let raw = replicaFs([['s1', 'd1', 41, 70]])
+        let lines = decodeLines(raw.files.get('s1/d1/40.lz4')!)
+        lines[0] = lines[0].replace(`"parent_round":${2 * 41 - 2}`, '"parent_round":7')
+        raw.files.set('s1/d1/40.lz4', lz4.encode(Buffer.from(lines.join('\n') + '\n')))
+        let {read} = await setup({upstream: replicaFs(SESSIONS), raw})
+        await expect(read(30, 80)).rejects.toThrow('block 41: parent_round 7 does not follow round 80')
+    })
+
+    it('fails where upstream after a raw-bucket file does not chain onto it', async () => {
+        // the repair's last block has another round than the one upstream's next block names
+        let raw = replicaFs([['s1', 'd1', 41, 70]])
+        let lines = decodeLines(raw.files.get('s1/d1/40.lz4')!)
+        lines[29] = lines[29].replace(`"round":${2 * 70},`, '"round":9,')
+        raw.files.set('s1/d1/40.lz4', lz4.encode(Buffer.from(lines.join('\n') + '\n')))
+        let {read} = await setup({upstream: replicaFs(SESSIONS), raw})
+        await expect(read(30, 80)).rejects.toThrow('block 71: parent_round 140 does not follow round 9')
     })
 
     it('stores nothing when a gateway block differs from upstream', async () => {
