@@ -815,7 +815,10 @@ function encodeReceipt(receipt: Receipt, options?: ReceiptEncodingOptions): Buff
     let type = receipt.type == '0x0' ? Buffer.alloc(0) : RLP.encode(qty2Int(receipt.type))
     let payload: Uint8Array
     let gasField = options?.useGasUsed ? receipt.gasUsed : receipt.cumulativeGasUsed
-    if (receipt.type == '0x7e') {
+    if (receipt.type == '0x7e' && receipt.depositReceiptVersion != null) {
+        // A deposit receipt hashes its nonce and version only from Canyon on, when it
+        // carries `depositReceiptVersion`. Before Canyon it is hashed like any other
+        // typed receipt, even when it has a nonce (op-geth `Receipts.EncodeIndex`).
         // https://github.com/ethereum-optimism/specs/blob/main/specs/protocol/deposits.md#deposit-receipt
         payload = RLP.encode([
             qty2Int(assertNotNull(receipt.status, 'receipt.status is missing')),
@@ -823,7 +826,7 @@ function encodeReceipt(receipt: Receipt, options?: ReceiptEncodingOptions): Buff
             decodeHex(receipt.logsBloom),
             decodeLogs(receipt.logs),
             BigInt(assertNotNull(receipt.depositNonce, 'receipt.depositNonce is missing')),
-            Number('depositReceiptVersion' in receipt),
+            BigInt(receipt.depositReceiptVersion),
         ])
     } else {
         payload = RLP.encode([
