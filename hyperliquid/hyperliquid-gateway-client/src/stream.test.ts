@@ -301,11 +301,12 @@ describe('GatewayStream', () => {
 describe('GatewayStream staleness watchdog', () => {
     const THRESHOLD = 60_000
     const TIMEOUT = 60_000
-    // high enough that the silence timer never fires during these tests
-    const SILENCE = 120_000
+    // high enough that the silence timer never fires during these tests, the replay loop included
+    const SILENCE = 300_000
     const RETRY = 2_000
 
     let subs: Sub[]
+    let resubscribes: ResubscribeReason[]
     let seen: number[]
     let streamError: Error | undefined
     let consumerGate: Promise<void> | undefined
@@ -317,12 +318,14 @@ describe('GatewayStream staleness watchdog', () => {
         consumerGate = undefined
         let fake = fakeClient()
         subs = fake.subs
-        let {stream} = gateway(fake.client, {
+        let g = gateway(fake.client, {
             staleness: {threshold: THRESHOLD, timeout: TIMEOUT, blockTime: b => b.time!},
             subscriptionTimeout: SILENCE,
             retryDelay: RETRY,
             blockBufferSize: 1000
         })
+        let stream = g.stream
+        resubscribes = g.resubscribes
         void (async () => {
             try {
                 for await (let batch of stream.stream(100)) {
@@ -414,6 +417,7 @@ describe('GatewayStream staleness watchdog', () => {
         expect(subs.length).toBe(2)
         expect(subs[1].from).toBe(101)
         expect(seen).toEqual([100])
+        expect(resubscribes).toEqual(['stale'])
     })
 
     it('ignores blocks carrying an unparsable timestamp', async () => {
