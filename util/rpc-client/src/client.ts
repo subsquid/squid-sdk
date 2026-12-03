@@ -12,6 +12,9 @@ import {HttpConnection} from './transport/http'
 import {WsConnection} from './transport/ws'
 
 
+export type NotificationListener = (msg: RpcNotification, text?: string) => void
+
+
 export interface RpcClientOptions {
     /**
      * RPC endpoint URL (either http(s) or ws(s))
@@ -160,7 +163,7 @@ export class RpcClient {
     private totalResponseTime = 0
     private backoffEpoch = 0
     private backoffTime?: number
-    private notificationListeners: ((msg: RpcNotification) => void)[] = []
+    private notificationListeners: NotificationListener[] = []
     private resetListeners: ((reason: Error) => void)[] = []
     private closed = false
 
@@ -199,7 +202,7 @@ export class RpcClient {
                 return new WsConnection({
                     url,
                     headers,
-                    onNotificationMessage: msg => this.onNotification(msg),
+                    onNotificationMessage: (msg, text) => this.onNotification(msg, text),
                     onReset: reason => {
                         if (this.closed) return
                         for (let cb of this.resetListeners) {
@@ -238,11 +241,15 @@ export class RpcClient {
         }
     }
 
-    private onNotification(msg: RpcNotification): void {
+    private onNotification(msg: RpcNotification, text?: string): void {
         this.notificationsReceived += 1
         this.log?.debug({rpcMsg: msg}, 'rpc notification')
         for (let cb of this.notificationListeners) {
-            this.safeCallback(cb, msg)
+            try {
+                cb(msg, text)
+            } catch(err: any) {
+                this.log?.error(err, 'callback error')
+            }
         }
     }
 
@@ -254,11 +261,15 @@ export class RpcClient {
         }
     }
 
-    addNotificationListener(cb: (msg: RpcNotification) => void): void {
+    /**
+     * `cb` gets the notification and, over WebSocket, the frame's text as received when the
+     * notification came on its own (not in a batch)
+     */
+    addNotificationListener(cb: NotificationListener): void {
         this.notificationListeners.push(cb)
     }
 
-    removeNotificationListener(cb: (msg: RpcNotification) => void): void {
+    removeNotificationListener(cb: NotificationListener): void {
         removeArrayItem(this.notificationListeners, cb)
     }
 
