@@ -49,7 +49,8 @@ export interface GatewayStreamOptions<T> {
      */
     blockBufferSize?: number
     /**
-     * A subscription that delivers nothing for this long is reopened. Default: 10 s.
+     * A subscription that delivers no new block for this long is reopened; replays of blocks
+     * already delivered do not count. Default: 10 s.
      */
     subscriptionTimeout?: number
     /**
@@ -157,6 +158,8 @@ export class GatewayStream<T> {
         }
 
         let open = () => {
+            // an onResubscribe hook may have aborted
+            signal?.throwIfAborted()
             let closed = false
             let handle: SubscriptionHandle | undefined
             let silence = new Timer(this.subscriptionTimeout, () => fail(new GatewayError(
@@ -184,7 +187,6 @@ export class GatewayStream<T> {
 
             let onMessage = (result: unknown, raw?: string) => {
                 if (closed) return
-                silence.reset()
 
                 if (result == null) {
                     return fail(new GatewayError('unexpected end of subscription'))
@@ -225,7 +227,9 @@ export class GatewayStream<T> {
                     }
                 }
 
-                if (next != null && number < next) return // replayed after a reopen
+                // replayed after a reopen; only progress counts against silence
+                if (next != null && number < next) return
+                silence.reset()
                 if (next != null && number > next) {
                     return fail(new GatewayError(`gateway skipped blocks ${next}..${number - 1}`))
                 }
