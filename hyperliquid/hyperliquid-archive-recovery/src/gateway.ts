@@ -49,25 +49,33 @@ export interface RawGatewayOptions {
 /**
  * The gateway's blocks with their raw text, for rescues: the shared lossless gateway stream,
  * bounded and with a limited number of retries.
+ *
+ * Each stream has its own connection, closed when the stream ends, so nothing of a failed
+ * rescue (a subscribe call still waiting on an unreachable gateway) outlives it. Only the
+ * number and the raw text of a block are kept.
  */
 export class RawGateway {
-    private client: RpcClient
-    private gateway: GatewayStream<any>
+    constructor(private options: RawGatewayOptions) {}
 
-    constructor(options: RawGatewayOptions) {
-        this.client = new RpcClient({
+    /**
+     * Blocks `from..to` in order, each exactly once. Without `to` the stream follows the head
+     * until the reader stops.
+     */
+    async *stream(from: number, to?: number, signal?: AbortSignal): AsyncIterable<RawBlock[]> {
+        let {options} = this
+        let client = new RpcClient({
             url: options.url,
             requestTimeout: 30_000,
             retryAttempts: 3,
             log: options.log ?? null
         })
-        this.gateway = new GatewayStream<any>({
-            client: this.client,
+        let gateway = new GatewayStream<number>({
+            client,
             subscribe: options.subscribe,
             notification: options.notification,
             unsubscribe: options.unsubscribe,
-            parse: result => result,
-            blockNumber: options.blockNumber,
+            parse: result => options.blockNumber(result),
+            blockNumber: number => number,
             raw: true,
             subscriptionTimeout: options.silenceTimeoutMs ?? 120_000,
             maxFailures: options.maxFailures ?? 5,
@@ -75,19 +83,12 @@ export class RawGateway {
             blockBufferSize: options.bufferSize ?? 1000,
             log: options.log
         })
-    }
-
-    /**
-     * Blocks `from..to` in order, each exactly once. Without `to` the stream follows the head
-     * until the reader stops.
-     */
-    async *stream(from: number, to?: number, signal?: AbortSignal): AsyncIterable<RawBlock[]> {
-        for await (let batch of this.gateway.stream(from, to, signal)) {
-            yield batch.map(b => ({number: b.number, raw: b.raw!}))
+        try {
+            for await (let batch of gateway.stream(from, to, signal)) {
+                yield batch.map(b => ({number: b.number, raw: b.raw!}))
+            }
+        } finally {
+            client.close()
         }
-    }
-
-    close(): void {
-        this.client.close()
     }
 }

@@ -29,6 +29,11 @@ async function fakeGateway(behave: (from: number, ws: WebSocket, attempt: number
     await new Promise(resolve => server.once('listening', resolve))
     let subscriptions: number[] = []
     let unsubscribed = 0
+    let connections = 0
+    server.on('connection', ws => {
+        connections += 1
+        ws.on('close', () => connections -= 1)
+    })
     server.on('connection', ws => ws.on('message', data => {
         let req = JSON.parse(data.toString())
         if (req.method === UNSUBSCRIBE) {
@@ -55,7 +60,8 @@ async function fakeGateway(behave: (from: number, ws: WebSocket, attempt: number
     return {
         url: `ws://127.0.0.1:${(server.address() as any).port}`,
         subscriptions,
-        unsubscribed: () => unsubscribed
+        unsubscribed: () => unsubscribed,
+        connections: () => connections
     }
 }
 
@@ -70,7 +76,6 @@ function gateway(url: string) {
         retryDelayMs: 10,
         silenceTimeoutMs: 500
     })
-    cleanup.unshift(() => g.close())
     return g
 }
 
@@ -118,6 +123,15 @@ describe('RawGateway', () => {
             if (out.length >= 20) break
         }
         expect(out.slice(0, 20)).toEqual(Array.from({length: 20}, (_, i) => 100 + i))
+    })
+
+    it('leaves no connection open after a stream ends', async () => {
+        let g = await fakeGateway((from, ws) => {
+            for (let n = from; n < from + 5; n++) ws.send(line(n))
+        })
+        expect(await collect(gateway(g.url).stream(0, 4))).toHaveLength(5)
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(g.connections()).toBe(0)
     })
 
     it('fails when the gateway rejects the subscription', async () => {
