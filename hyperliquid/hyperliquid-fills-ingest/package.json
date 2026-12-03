@@ -30,12 +30,16 @@
     "@subsquid/util-internal-validation": "^0.9.0",
     "@subsquid/util-internal-fs": "^0.2.2",
     "@subsquid/util-internal-range": "^0.3.0",
-    "lz4": "^0.6.5"
+    "lz4": "^0.6.5",
+    "@subsquid/hyperliquid-archive-recovery": "^0.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",
     "@types/lz4": "^0.6.4",
     "typescript": "5.5.4",
-    "vitest": "4.1.5"
+    "vitest": "4.1.5",
+    "ws": "^8.21.3",
+    "@types/ws": "^8.18.1",
+    "prom-client": "^14.2.0"
   }
 }

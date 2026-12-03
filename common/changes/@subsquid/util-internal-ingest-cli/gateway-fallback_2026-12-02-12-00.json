@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/util-internal-ingest-cli",
+      "comment": "the Prometheus registry is exposed to subclasses for their own metrics",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/util-internal-ingest-cli"
+}

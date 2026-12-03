@@ -12,15 +12,19 @@ const BLOCKS_PER_FILE = 10
  * order, BLOCKS_PER_FILE per file, starting at 1000. Listings come back in lexicographic
  * order, as S3 returns them, so `10.lz4` precedes `7.lz4`.
  */
-function fakeFs(tree: Record<string, number[]>) {
+function fakeFs(tree: Record<string, number[]>, holes: Record<string, {skip?: number, inside?: [number, number]}> = {}) {
     let files = new Map<string, Buffer>()
+    let reads: string[] = []
     let ranges = new Map<string, [number, number]>()
     let next = 1000
     for (let date of Object.keys(tree).sort()) {
         for (let hour of [...tree[date]].sort((a, b) => a - b)) {
+            let hole = holes[`${date}/${hour}.lz4`] ?? {}
+            next += hole.skip ?? 0
             let first = next
             let lines = []
             for (let i = 0; i < BLOCKS_PER_FILE; i++) {
+                if (hole.inside && i == hole.inside[0]) next += hole.inside[1]
                 lines.push(JSON.stringify({
                     local_time: '2026-11-28T00:00:00.000000000',
                     block_time: '2026-11-28T00:00:00.000000000',
@@ -38,13 +42,17 @@ function fakeFs(tree: Record<string, number[]>) {
             if (date == null) return Object.keys(tree).sort()
             return tree[date].map(h => `${h}.lz4`).sort()
         },
+        abs(path: string) {
+            return `s3://bucket/hourly/${path}`
+        },
         async readFile(path: string) {
+            reads.push(path)
             let content = files.get(path)
             if (content == null) throw new Error(`NoSuchKey: ${path}`)
             return content
         }
     }
-    return {fs, range: (path: string) => ranges.get(path)!}
+    return {fs, reads, range: (path: string) => ranges.get(path)!}
 }
 
 
@@ -99,9 +107,45 @@ describe('HyperliquidArchive cold start', () => {
         expect(await read(fs, first + 2, last)).toEqual(blocks(first + 2, last))
     })
 
+    it('finds a block in a middle date folder that lacks an hour', async () => {
+        // the number of files in the last folder moves the search path; some paths probe 20261128/8.lz4
+        let noEight = DAY.filter(h => h != 8)
+        for (let lastHours = 1; lastHours <= 24; lastHours++) {
+            let {fs, range, reads} = fakeFs({'20261127': DAY, '20261128': noEight, '20261129': DAY, '20261130': DAY.slice(0, lastHours)})
+            for (let path of [...noEight.map(h => `20261128/${h}.lz4`), ...DAY.map(h => `20261129/${h}.lz4`)]) {
+                let [first] = range(path)
+                expect(await read(fs, first + 1, first + 3)).toEqual(blocks(first + 1, first + 3))
+            }
+            expect(reads).not.toContain('20261128/8.lz4')
+        }
+    })
+
     it('yields nothing for a block past the last file', async () => {
         let {fs, range} = fakeFs({'20261127': DAY, '20261128': [0, 1, 2]})
         let [, last] = range('20261128/2.lz4')
         expect(await read(fs, last + 1, last + 5)).toEqual([])
+    })
+})
+
+
+describe('HyperliquidArchive gaps and the end of the data', () => {
+    it('fails when the next hour starts past the expected block', async () => {
+        let {fs, range} = fakeFs({'20261128': [6, 7, 9, 10]}, {'20261128/9.lz4': {skip: 25}})
+        let [first] = range('20261128/7.lz4')
+        let [resume] = range('20261128/9.lz4')
+        await expect(read(fs, first, resume + 3)).rejects.toThrow(`${resume} == ${resume - 25}`)
+    })
+
+    it('fails on a jump inside an hourly file', async () => {
+        let {fs, range} = fakeFs({'20261105': [8, 9, 10]}, {'20261105/9.lz4': {inside: [4, 7]}})
+        let [first, last] = range('20261105/9.lz4')
+        await expect(read(fs, first, last)).rejects.toThrow(`${first + 4 + 7} == ${first + 4}`)
+    })
+
+    it('ends without an error after the last file', async () => {
+        let {fs, range} = fakeFs({'20261128': [6, 7]})
+        let [first] = range('20261128/6.lz4')
+        let [, last] = range('20261128/7.lz4')
+        expect(await read(fs, first, last + 100)).toEqual(blocks(first, last))
     })
 })

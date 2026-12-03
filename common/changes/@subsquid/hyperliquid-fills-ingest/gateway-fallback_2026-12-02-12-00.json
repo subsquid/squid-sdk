@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-fills-ingest",
+      "comment": "opt-in fallback (--fallback persist|serve): blocks upstream lacks are read from our raw bucket and, when it lacks them too, rescued from the gateway into it; the cold-start search uses real listings, so a middle date folder missing an hour no longer fails it with NoSuchKey",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-fills-ingest"
+}
