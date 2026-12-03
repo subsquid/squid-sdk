@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-replica-cmds-data-service",
+      "comment": "reads the gateway through @subsquid/hyperliquid-gateway-client: blocks are numbered by their height, a replay or a skipped height no longer misnumbers blocks, and a lagging consumer costs a resubscribe instead of dropped blocks; --gateway-block-queue-size (default now 1000) is the lag before the resubscribe",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-replica-cmds-data-service"
+}

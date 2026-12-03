@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-gateway-client",
+      "comment": "new: lossless reader of hyperliquid-gateway-proxy block subscriptions, shared by the Hyperliquid data services and ingests",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-gateway-client"
+}

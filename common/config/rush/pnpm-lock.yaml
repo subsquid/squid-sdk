@@ -178,6 +178,9 @@ importers:
       '@rush-temp/hyperliquid-fills-normalization':
         specifier: file:./projects/hyperliquid-fills-normalization.tgz
         version: file:projects/hyperliquid-fills-normalization.tgz
+      '@rush-temp/hyperliquid-gateway-client':
+        specifier: file:./projects/hyperliquid-gateway-client.tgz
+        version: file:projects/hyperliquid-gateway-client.tgz(esbuild@0.28.2)(tsx@4.23.15)
       '@rush-temp/hyperliquid-ingest':
         specifier: file:./projects/hyperliquid-ingest.tgz
         version: file:projects/hyperliquid-ingest.tgz
@@ -1469,6 +1472,10 @@ packages:
 
   '@rush-temp/hyperliquid-fills-normalization@file:projects/hyperliquid-fills-normalization.tgz':
     resolution: {integrity: sha512-mKBZfy6ed6tjJL7AtFdtafwKE5T9jPJ3AAX8KPVTdqQH8wqJ7ubWomqF4mgEyBmJSey68o2D4uz1H9KiPIsnxQ==, tarball: file:projects/hyperliquid-fills-normalization.tgz}
+    version: 0.0.0
+
+  '@rush-temp/hyperliquid-gateway-client@file:projects/hyperliquid-gateway-client.tgz':
+    resolution: {integrity: sha512-+qxS2CcCwZFYayHP0/zBtdiIlrWxr7eaHTUCn21xGnkqexBkxDxdKFkoplYj/hw1sfvjM7Ykt7Rt+a4poeYlcQ==, tarball: file:projects/hyperliquid-gateway-client.tgz}
     version: 0.0.0
 
   '@rush-temp/hyperliquid-ingest-fills@file:projects/hyperliquid-ingest-fills.tgz':
@@ -5891,6 +5898,35 @@ snapshots:
     dependencies:
       '@types/node': 24.13.6
       typescript: 5.5.4
+
+  '@rush-temp/hyperliquid-gateway-client@file:projects/hyperliquid-gateway-client.tgz(esbuild@0.28.2)(tsx@4.23.15)':
+    dependencies:
+      '@types/node': 24.13.6
+      typescript: 5.5.4
+      vitest: 4.1.5(@types/node@24.13.6)(esbuild@0.28.2)(tsx@4.23.15)
+    transitivePeerDependencies:
+      - '@edge-runtime/vm'
+      - '@opentelemetry/api'
+      - '@vitejs/devtools'
+      - '@vitest/browser-playwright'
+      - '@vitest/browser-preview'
+      - '@vitest/browser-webdriverio'
+      - '@vitest/coverage-istanbul'
+      - '@vitest/coverage-v8'
+      - '@vitest/ui'
+      - esbuild
+      - happy-dom
+      - jiti
+      - jsdom
+      - less
+      - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - terser
+      - tsx
+      - yaml
 
   '@rush-temp/hyperliquid-ingest-fills@file:projects/hyperliquid-ingest-fills.tgz':
     dependencies:

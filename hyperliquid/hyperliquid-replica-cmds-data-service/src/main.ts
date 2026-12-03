@@ -15,7 +15,7 @@ runProgram(async () => {
     let program = new Command()
     program.description('Hot block data service for Hyperliquid replica cmds')
     program.requiredOption('--gateway-proxy <url>', 'Hyperliquid gateway proxy URL')
-    program.option('--gateway-block-queue-size <number>', 'Max queue size of gateway subscription', positiveInt, 10)
+    program.option('--gateway-block-queue-size <number>', 'Blocks buffered for a lagging consumer before the gateway subscription is reopened after them', positiveInt, 1000)
     program.option('--gateway-subscription-timeout <ms>', 'Max timeout of gateway subscription', positiveInt, 10000)
     program.option('--block-cache-size <number>', 'Max number of blocks to buffer', positiveInt, 1000)
     program.option('-p, --port <number>', 'Port to listen on', positiveInt, 3000)

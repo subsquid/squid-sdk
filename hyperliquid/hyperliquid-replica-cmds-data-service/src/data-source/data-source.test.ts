@@ -2,7 +2,7 @@ import type {Block} from '@subsquid/hyperliquid-replica-cmds-data'
 import type {RpcClient} from '@subsquid/rpc-client'
 import {afterEach, describe, expect, it} from 'vitest'
 import {HyperliquidGatewayDataSource} from './data-source'
-import {HyperliquidGateway} from './gateway'
+import {createGatewayStream} from './setup'
 
 
 /**
@@ -84,7 +84,8 @@ async function take(source: HyperliquidGatewayDataSource, from: number, count: n
 
 
 function source(client: RpcClient) {
-    return new HyperliquidGatewayDataSource(new HyperliquidGateway(client, 1000, 1000))
+    let gateway = createGatewayStream(client, {gatewayBlockQueueSize: 1000, gatewaySubscriptionTimeout: 1000})
+    return new HyperliquidGatewayDataSource(client, gateway)
 }
 
 
@@ -117,11 +118,40 @@ describe('replica data source', () => {
             sub.send(replica(10))
             sub.send(replica(11, 7))
         })
-        await expect(take(source(client), 10, 2)).rejects.toThrow()
+        await expect(take(source(client), 10, 2)).rejects.toThrow('parent_round 7 does not follow round 20')
     })
 
     it('fails on an invalid notification before the first block', async () => {
         let {client} = fakeClient(sub => sub.send({abci_block: {}, height: 10}))
+        await expect(take(source(client), 10, 1)).rejects.toThrow('invalid block notification')
+    })
+
+    it('numbers blocks by height, skipping what a subscription replays before the requested block', async () => {
+        let {client} = fakeClient(sub => {
+            for (let h = sub.from - 2; h < sub.from + 3; h++) sub.send(replica(h))
+        })
+        let blocks = await take(source(client), 10, 3)
+        expect(blocks.map(b => b.height)).toEqual([10, 11, 12])
+        expect(blocks.map(b => b.block.abci_block.round)).toEqual([20, 22, 24])
+        expect('height' in blocks[0].block).toBe(false)
+    })
+
+    it('reopens the subscription at a skipped height instead of serving past it', async () => {
+        let {client, subs} = fakeClient((sub, attempt) => {
+            sub.send(replica(sub.from))
+            if (attempt === 1) sub.send(replica(sub.from + 2))
+            for (let h = sub.from + 1; h < sub.from + 4; h++) sub.send(replica(h))
+        })
+        let blocks = await take(source(client), 10, 4)
+        expect(blocks.map(b => b.height)).toEqual([10, 11, 12, 13])
+        expect(subs.map(s => s.from)).toEqual([10, 11])
+    })
+
+    it('rejects a notification without a height', async () => {
+        let {client} = fakeClient(sub => {
+            let {height, ...block} = replica(sub.from)
+            sub.send(block)
+        })
         await expect(take(source(client), 10, 1)).rejects.toThrow('invalid block notification')
     })
 })
