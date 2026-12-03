@@ -3,6 +3,7 @@ import assert from 'assert'
 import type {RpcClient} from './client'
 import {RpcConnectionError, RpcError} from './errors'
 import {RpcErrorInfo, RpcNotification, RpcRequest} from './interfaces'
+import {extractNotificationResult} from './raw'
 
 
 export interface Subscription<T> {
@@ -10,8 +11,17 @@ export interface Subscription<T> {
     params?: unknown[]
     notification: string
     unsubscribe: string
-    onMessage: (msg: T) => void
+    /**
+     * `raw` is the notification's `result` as received, when the subscription asked for it
+     */
+    onMessage: (msg: T, raw?: string) => void
     onError: (err: Error) => void
+    /**
+     * Pass each `result` to `onMessage` also as the exact text received (WebSocket only).
+     * A notification whose text is not available (one inside a batch frame) goes to
+     * `onError` instead.
+     */
+    raw?: boolean
     resubscribeOnConnectionLoss?: boolean
     retryAttempts?: number
 }
@@ -33,7 +43,7 @@ export class Subscriptions {
     private active = new Map<SubKey, Handle>()
 
     constructor(private client: RpcClient) {
-        this.client.addNotificationListener(msg => this.onNotification(msg))
+        this.client.addNotificationListener((msg, text) => this.onNotification(msg, text))
         this.client.addResetListener(err => this.onReset(err))
     }
 
@@ -41,7 +51,7 @@ export class Subscriptions {
         return new Handle(sub, this.client, this.active)
     }
 
-    private onNotification(msg: RpcNotification): void {
+    private onNotification(msg: RpcNotification, text?: string): void {
         let subscription: unknown = msg.params?.subscription
         switch(typeof subscription) {
             case 'number':
@@ -65,6 +75,17 @@ export class Subscriptions {
         if (params.error) {
             let err = new RpcError(params.error)
             handle.sub.onError(err)
+        } else if (handle.sub.raw) {
+            let raw = text == null ? undefined : extractNotificationResult(text)
+            if (raw == null) {
+                handle.sub.onError(new Error(
+                    text == null
+                        ? 'raw text of a notification received in a batch frame is not available'
+                        : 'could not find the result in the notification text'
+                ))
+            } else {
+                handle.sub.onMessage(params.result, raw)
+            }
         } else {
             handle.sub.onMessage(params.result)
         }
