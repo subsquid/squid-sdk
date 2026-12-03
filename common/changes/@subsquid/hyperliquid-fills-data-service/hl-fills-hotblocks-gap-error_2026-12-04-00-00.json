@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-fills-data-service",
+      "comment": "a block missing from the gateway stream fails the stream, which then restarts from the head, instead of being served as an empty block timestamped 1970",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-fills-data-service"
+}

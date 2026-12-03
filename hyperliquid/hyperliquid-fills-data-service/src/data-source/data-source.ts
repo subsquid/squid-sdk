@@ -1,7 +1,6 @@
 import {Block} from '@subsquid/hyperliquid-fills-data'
 import {last} from '@subsquid/util-internal'
 import {BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-service'
-import assert from 'assert'
 import {HyperliquidGateway, IngestBatch} from './gateway'
 
 
@@ -58,34 +57,23 @@ async function* limitUpperBoundary(stream: AsyncIterable<IngestBatch>, to: numbe
 }
 
 
+/**
+ * Fails on a gap: a block the stream skipped is not known to be empty, so it is never made up.
+ * The data service restarts a failed stream from its head.
+ */
 async function* ensureContinuity(stream: AsyncIterable<IngestBatch>, from: number): BlockStream<Block> {
     let expected = from
     for await (let batch of stream) {
-        let blocks: Block[] = []
-
         for (let block of batch.blocks) {
-            assert(block.block_number >= expected)
-
-            while (block.block_number > expected) {
-                blocks.push(emptyBlock(expected))
-                expected += 1
+            let n = block.block_number
+            if (n < expected) {
+                throw new Error(`gateway sent block ${n} after ${expected - 1}`)
             }
-
-            blocks.push(block)
+            if (n > expected) {
+                throw new Error(`gateway stream is missing blocks ${expected}..${n - 1}`)
+            }
             expected += 1
         }
-
-        batch.blocks = blocks
         yield batch
-    }
-}
-
-
-function emptyBlock(blockNumber: number) {
-    return {
-        block_number: blockNumber,
-        block_time: '1970-01-01T00:00:00.000Z',
-        local_time: '1970-01-01T00:00:00.000Z',
-        events: []
     }
 }
