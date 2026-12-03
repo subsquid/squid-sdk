@@ -95,6 +95,13 @@ describe('HyperliquidGatewayDataSource', () => {
         expect(await take(source(client), 10, 100, 12)).toEqual([10, 11, 12])
     })
 
+    it('ignores a gap past the requested end', async () => {
+        let {client} = fakeClient(sub => {
+            for (let n of [10, 11, 14]) sub.send(block(n))
+        })
+        expect(await take(source(client), 10, 100, 11)).toEqual([10, 11])
+    })
+
     it('reopens the subscription at a gap instead of filling it in', async () => {
         let {client, subs} = fakeClient((sub, attempt) => {
             sub.send(block(sub.from!))
@@ -103,6 +110,16 @@ describe('HyperliquidGatewayDataSource', () => {
         })
         expect(await take(source(client), 10, 4)).toEqual([10, 11, 12, 13])
         expect(subs.map(s => s.from)).toEqual([10, 11])
+    })
+
+    it('ignores a gap past the requested end', async () => {
+        let source = new HyperliquidGatewayDataSource(gateway([[10, 11, 14]]))
+        expect(await collect(source, 10, 11)).toEqual([10, 11])
+    })
+
+    it('fails when the stream skips past the requested end', async () => {
+        let source = new HyperliquidGatewayDataSource(gateway([[10], [13]]))
+        await expect(collect(source, 10, 11)).rejects.toThrow('missing blocks 11..12')
     })
 
     it('fails when the stream starts past the requested block', async () => {
