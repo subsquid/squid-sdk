@@ -13,5 +13,4 @@
   `retryDelay`, up to `maxFailures` in a row (default: no limit).
 - `stream(from?, to?, signal?)`: without `from` the stream starts at the gateway's head; without
   `to` it goes on until the reader stops.
-- `raw`: each block also carries its notification's `result` as the exact text received.
 - `onResubscribe(reason)`: `overflow`, `silence`, `stale` or `error`.
