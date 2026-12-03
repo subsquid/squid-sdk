@@ -207,16 +207,8 @@ export class GatewayStream<T> {
                     ))
                 }
 
-                if (next != null && number < next) return // replayed after a reopen
-                if (next != null && number > next) {
-                    return fail(new GatewayError(`gateway skipped blocks ${next}..${number - 1}`))
-                }
-
-                if (log.isDebug()) {
-                    log.debug({blockNumber: number}, 'received')
-                }
-
-                // Reset only on a new low: a reopened subscription replays its backlog,
+                // Every notification counts, replays included: a subscription stuck replaying an old block
+                // is stale. Reset only on a new low: a reopened subscription replays its backlog,
                 // and that catch-up must not read as the stall it is curing.
                 if (staleness) {
                     let blockAge = Date.now() - staleness.blockTime(value)
@@ -231,6 +223,23 @@ export class GatewayStream<T> {
                             stale!.start()
                         }
                     }
+                }
+
+                if (next != null && number < next) return // replayed after a reopen
+                if (next != null && number > next) {
+                    return fail(new GatewayError(`gateway skipped blocks ${next}..${number - 1}`))
+                }
+
+                if (log.isDebug()) {
+                    log.debug({blockNumber: number}, 'received')
+                }
+
+                if (to != null && number > to) {
+                    // following the head, which is already past the end
+                    done = true
+                    closeCurrent()
+                    notify()
+                    return
                 }
 
                 buffer.push(this.options.raw ? {number, value, raw} : {number, value})
@@ -262,7 +271,12 @@ export class GatewayStream<T> {
             })
         }
 
-        let onAbort = () => notify()
+        // the reader may be busy with a batch: stop receiving now, it fails on its next pull
+        let onAbort = () => {
+            closeCurrent()
+            notify()
+        }
+        signal?.throwIfAborted()
         signal?.addEventListener('abort', onAbort)
 
         try {
