@@ -126,6 +126,12 @@ describe('GatewayStream', () => {
         expect(subs[0].closed).toBe(true)
     })
 
+    it('returns nothing when the head is already past the end', async () => {
+        let {client, subs} = fakeClient(sub => sub.send({n: 500}))
+        expect(await collect(gateway(client).stream.stream(undefined, 100))).toEqual([])
+        expect(subs[0].closed).toBe(true)
+    })
+
     it('reopens a failed subscription after the last block and skips the replay', async () => {
         let {client, subs} = fakeClient((sub, attempt) => {
             if (attempt === 1) {
@@ -221,6 +227,26 @@ describe('GatewayStream', () => {
         setTimeout(() => abort.abort(new Error('stop')), 20)
         await expect(collect(gateway(client).stream.stream(0, 5, abort.signal))).rejects.toThrow('stop')
         expect(subs[0].closed).toBe(true)
+    })
+
+    it('closes the subscription on abort while the reader is busy', async () => {
+        let {client, subs} = fakeClient(sub => {
+            for (let n = sub.from!; n < sub.from! + 3; n++) sub.send({n})
+        })
+        let abort = new AbortController()
+        let it = gateway(client).stream.stream(0, 100, abort.signal)[Symbol.asyncIterator]()
+        await it.next()
+        abort.abort(new Error('stop'))
+        expect(subs[0].closed).toBe(true)
+        await expect(it.next()).rejects.toThrow('stop')
+    })
+
+    it('does not subscribe when already aborted', async () => {
+        let {client, subs} = fakeClient()
+        let abort = new AbortController()
+        abort.abort(new Error('stop'))
+        await expect(collect(gateway(client).stream.stream(0, 5, abort.signal))).rejects.toThrow('stop')
+        expect(subs).toEqual([])
     })
 
     it('stops on abort while waiting to reopen', async () => {
@@ -341,6 +367,19 @@ describe('GatewayStream staleness watchdog', () => {
         await vi.advanceTimersByTimeAsync(SILENCE + RETRY)
         expect(subs.length).toBe(2)
         expect(subs[1].from).toBe(101)
+    })
+
+    it('reopens a subscription that keeps replaying a block as it grows stale', async () => {
+        await deliver(100, 0)
+        // the same block over and over: the silence timer is satisfied, only its age is not
+        let time = Date.now()
+        for (let i = 0; i < 20; i++) {
+            subs[0].sendNow({n: 100, time})
+            await vi.advanceTimersByTimeAsync(10_000)
+        }
+        expect(subs.length).toBe(2)
+        expect(subs[1].from).toBe(101)
+        expect(seen).toEqual([100])
     })
 
     it('ignores blocks carrying an unparsable timestamp', async () => {
