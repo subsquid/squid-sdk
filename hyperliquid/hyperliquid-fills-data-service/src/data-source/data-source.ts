@@ -54,7 +54,7 @@ async function* ensureContinuity(stream: AsyncIterable<IngestBatch>, from: numbe
         let end = false
         for (let block of batch.blocks) {
             let n = block.block_number
-            if (to != null && n > to && expected > to) {
+            if (to != null && expected > to) {
                 end = true
                 break
             }
