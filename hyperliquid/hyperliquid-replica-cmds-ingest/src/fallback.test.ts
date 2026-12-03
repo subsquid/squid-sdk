@@ -1,5 +1,5 @@
 import {
-    GatewayRangeStream,
+    RawGateway,
     PatchStore,
     Recovery,
     RecoveryMetrics,
@@ -39,12 +39,17 @@ async function fakeGateway(tamper: (n: number, raw: string) => string = (_, raw)
     let subscriptions: number[] = []
     server.on('connection', ws => ws.on('message', data => {
         let req = JSON.parse(data.toString())
+        if (req.method.endsWith('Unsubscribe')) {
+            ws.send(JSON.stringify({jsonrpc: '2.0', id: req.id, result: true}))
+            return
+        }
         let from = req.params[0]
         subscriptions.push(from)
-        ws.send(JSON.stringify({jsonrpc: '2.0', id: req.id, result: 'sub'}))
+        let id = `sub${subscriptions.length}`
+        ws.send(JSON.stringify({jsonrpc: '2.0', id: req.id, result: id}))
         for (let n = from; n <= LAST; n++) {
             let raw = tamper(n, replicaLine(n))
-            ws.send(`{"jsonrpc":"2.0","method":"gateway_blockReplicaCmdsNotification","params":{"subscription":"sub","result":${raw}}}`)
+            ws.send(`{"jsonrpc":"2.0","method":"gateway_blockReplicaCmdsNotification","params":{"subscription":"${id}","result":${raw}}}`)
         }
     }))
     let g = {
@@ -75,10 +80,11 @@ async function setup(options: {
     let rawFs = options.raw ?? new MemFs()
     let raw = new HyperliquidArchive(rawFs as any, log)
     let recovery = new Recovery({endDelayMs: options.endDelayMs ?? 0, retryDelayMs: 60_000, metrics, log})
-    let gateway = new GatewayRangeStream({
+    let gateway = new RawGateway({
         url: options.gateway?.url ?? 'ws://127.0.0.1:1',
         subscribe: 'gateway_blockReplicaCmdsSubscribe',
         notification: 'gateway_blockReplicaCmdsNotification',
+        unsubscribe: 'gateway_blockReplicaCmdsUnsubscribe',
         blockNumber: r => r.height,
         silenceTimeoutMs: 500,
         maxFailures: 2,

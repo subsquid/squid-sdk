@@ -1,6 +1,6 @@
 import {S3Client} from '@aws-sdk/client-s3'
 import {
-    GatewayRangeStream,
+    RawGateway,
     parseFallbackMode,
     PatchStore,
     Recovery,
@@ -95,10 +95,11 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
             metrics,
             log: fallbackLog
         })
-        let gateway = new GatewayRangeStream({
+        let gateway = new RawGateway({
             url: assertNotNull(options.gateway, '--gateway is required'),
             subscribe: 'gateway_blockFillsSubscribe',
             notification: 'gateway_blockFillsNotification',
+            unsubscribe: 'gateway_blockFillsUnsubscribe',
             blockNumber: result => result.block_number,
             log: fallbackLog.child('gateway')
         })

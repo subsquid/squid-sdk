@@ -1,6 +1,6 @@
 import {
     FallbackMode,
-    GatewayRangeStream,
+    RawGateway,
     LayeredReader,
     PatchStore,
     Recovery,
@@ -82,7 +82,7 @@ export interface ReplicaRescueOptions {
     upstream: HyperliquidArchive
     raw: HyperliquidArchive
     store: PatchStore
-    gateway: GatewayRangeStream
+    gateway: RawGateway
     /**
      * Blocks compared byte for byte with upstream on each side of the hole
      */
