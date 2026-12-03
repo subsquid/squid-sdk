@@ -10,13 +10,17 @@ setLogLevelCallback((ns) => (ns.startsWith('sqd:') ? LogLevel.ERROR : undefined)
 /** A TCP endpoint that reads requests and never answers; it can drop the first `drop` instead. */
 class HungEndpoint {
     requests = 0
+    /** When each request arrived (ms). */
+    arrivals: number[] = []
     drop = 0
     private sockets = new Set<Socket>()
     private server: Server = createServer((socket) => {
         this.sockets.add(socket)
         socket.on('close', () => this.sockets.delete(socket))
         socket.on('data', (chunk) => {
-            this.requests += chunk.toString('latin1').match(/^POST /gm)?.length ?? 0
+            let posts = chunk.toString('latin1').match(/^POST /gm)?.length ?? 0
+            for (let k = 0; k < posts; k++) this.arrivals.push(Date.now())
+            this.requests += posts
             if (this.requests <= this.drop) socket.destroy()
         })
         socket.on('error', () => {})
@@ -43,7 +47,15 @@ function settleWithin<T>(p: Promise<T>, ms: number): Promise<T | typeof PENDING 
     return Promise.race([settled, new Promise<typeof PENDING>((r) => setTimeout(() => r(PENDING), ms))])
 }
 
-function rpcSource(url: string, opts: {requestTimeout?: number; retryAttempts?: number; retryTimeouts?: boolean}) {
+async function until(cond: () => boolean, ms: number): Promise<void> {
+    let deadline = Date.now() + ms
+    while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10))
+}
+
+function rpcSource(
+    url: string,
+    opts: {requestTimeout?: number; retryAttempts?: number; retryTimeouts?: boolean; retrySchedule?: number[]},
+) {
     return solanaRpcStream({url, fields: {}, requests: [{range: {from: 0}, request: {}}], ...opts})
 }
 
@@ -60,6 +72,15 @@ describe('Solana RPC source against an endpoint that never responds', () => {
         await endpoint.close()
     })
 
+
+    it('waits the retrySchedule step before retrying a dropped request', async () => {
+        endpoint.drop = 1
+        let src = rpcSource(url, {requestTimeout: 3000, retryAttempts: 1, retrySchedule: [600]})
+        void settleWithin(src.getHead(), 2500)
+        await until(() => endpoint.requests >= 2, 2500)
+        expect(endpoint.arrivals).toHaveLength(2)
+        expect(endpoint.arrivals[1] - endpoint.arrivals[0]).toBeGreaterThanOrEqual(550)
+    })
     it('requestTimeout turns a hung head request into an error', async () => {
         let src = rpcSource(url, {requestTimeout: 100})
         expect(await settleWithin(src.getHead(), 2000)).toMatchObject({error: expect.anything()})

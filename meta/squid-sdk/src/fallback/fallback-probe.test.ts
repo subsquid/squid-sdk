@@ -53,6 +53,15 @@ describe('FallbackDataSource — a standby whose capability probe fails', () => 
         for (let k = 1; k < probes.length; k++) expect(probes[k] - probes[k - 1]).toBeGreaterThanOrEqual(5000)
     })
 
+    it("counts a rate-limited probe as a refusal of the stream's requests, unlike a head poll", async () => {
+        let rateLimited = Object.assign(new Error('Got 429'), {name: 'HttpError', response: {status: 429}})
+        let {fb, probes, run} = scenario(async () => ({ok: false, cause: classifyError('liveness', rateLimited)}))
+        await run(20)
+
+        expect(probes.length).toBeGreaterThanOrEqual(3)
+        expect(fb.metrics().sources[1].refusals).toBe(probes.length)
+    })
+
     it('condemns a standby whose probe says it cannot serve the query', async () => {
         let {probes, run} = scenario(async () => ({ok: false, cause: capabilityFailure('trace_block not supported')}))
         let states = await run(3)

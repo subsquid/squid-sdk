@@ -16,10 +16,11 @@ import {type CapabilityProbeOptions, makeCapabilityProbe} from '../../fallback/c
 import {FallbackDataSource, type RankedSource} from '../../fallback/fallback'
 import type {FallbackPolicy} from '../../fallback/policy'
 import {loadRpcStream} from './load-rpc-stream'
+import {DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE, withFallbackPortalRetries} from '../../rpc-retries'
 
 /**
  * Default retries for `rpc` fallback members: a dropped connection, a rate limit or a failing
- * gateway is retried twice (on the client's backoff schedule, from 10 ms) before the source is
+ * gateway is retried twice (1 s, then 3 s later: DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE) before the source is
  * failed over, while a timeout is not retried (`retryTimeouts: false`). A single dropped connection
  * would otherwise mark the source unhealthy for the whole cooldown.
  */
@@ -89,6 +90,12 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
      *
      * - `{type: 'portal', url}` — a SQD Network Portal dataset (same options as `DataSourceBuilder#setPortal`).
      * - `{type: 'rpc', url}` — a JSON-RPC endpoint ({@link SolanaRpcSourceConfig}).
+     *
+     *   **An `rpc` source needs headroom:** it must serve the indexer's full request rate on its own,
+     *   with room to catch up after a failover. An endpoint that rate-limits the stream's requests
+     *   (as free public endpoints do) or refuses a method the query needs keeps being failed over
+     *   instead of carrying the stream; such a source is reported in a warning and in the
+     *   `sqd_fallback_source_refusals` gauge.
      * - `{type: 'custom', buildSource}` — the escape hatch ({@link SolanaCustomSourceConfig}).
      *
      * `name` is optional on each entry and defaults to `` `${type}-${index}` `` in metrics/logs.
@@ -141,7 +148,9 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
                 // Drive a fresh canonical Portal builder — never wrap it. The requests are already merged
                 // (by getRequests()); re-adding them via addQuery is safe because DataSourceBuilder merges
                 // again internally and the ranges are disjoint, so that re-merge is a no-op.
-                let builder = new DataSourceBuilder().setPortal(portal).setFields(fields)
+                // A fallback must hear of a lost Portal within seconds, not minutes: see
+                // DEFAULT_FALLBACK_PORTAL_RETRY_ATTEMPTS.
+                let builder = new DataSourceBuilder().setPortal(withFallbackPortalRetries(portal)).setFields(fields)
                 for (let req of requests) builder.addQuery(req)
                 return builder.build()
             }
@@ -157,11 +166,14 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
                 // timeout, which already cost `requestTimeout` and would delay the failover as much again.
                 let retryAttempts = options.retryAttempts ?? DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS
                 let retryTimeouts = options.retryTimeouts ?? false
+                // Pause long enough for a rate limit to clear: see DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE.
+                let retrySchedule = options.retrySchedule ?? [...DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE]
                 return loadRpcStream().solanaRpcStream({
                     ...options,
                     requestTimeout,
                     retryAttempts,
                     retryTimeouts,
+                    retrySchedule,
                     fields,
                     requests,
                 })

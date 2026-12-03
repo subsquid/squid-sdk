@@ -104,19 +104,37 @@ validation and pick the right trace/state-diff method. Without either — an unk
 and no overrides — validation is off and dataset parity with the Portal is **not guaranteed**; the
 source logs a warning in that case rather than failing silently.
 
+**An `rpc` source needs headroom.** In a fallback, an RPC source is what carries the stream when the
+Portal is down, so it must be able to serve the indexer's full request rate on its own, with room to
+catch up from where the Portal stopped. An endpoint that rate-limits the stream's requests, as free
+public endpoints do, or refuses a method the query needs (some refuse `eth_getLogs`) cannot carry the
+stream: it is failed over again after every refusal, and the stream makes little or no progress until
+the Portal is back. A source that refuses the stream's requests 3 times in a row without delivering a
+block is reported in a warning and in the `sqd_fallback_source_refusals` gauge. Use an endpoint with a
+rate limit well above what the indexer needs, and set `rateLimit` below it.
+
 Hung endpoints (connection accepted, no response) are bounded at two layers, so they fail over instead
 of stalling the processor:
 
 - **Per request:** `rpc` sources in a fallback default to `requestTimeout: 30_000` (ms; `0` disables).
   A timed-out request errors and frees its client `capacity` slot.
-- **Retries:** `rpc` sources in a fallback default to `retryAttempts: 2` with `retryTimeouts: false`.
-  A dropped connection, a rate limit (429) or a failing gateway (such as 502 or 503) is retried twice on
-  the client's backoff schedule, which starts at 10 ms, before the source is failed over, so one dropped
-  connection does not cost a failover. A timeout is not retried: it already cost `requestTimeout`
-  (408, 504 and 524 count as timeouts too). Keep `retryAttempts` small: a large value turns a failing
-  endpoint into a long wait inside the client. Standalone RPC sources accept the same options but
-  default to no timeout and no retries. `SolanaFallbackDataSourceBuilder` gives its `rpc` sources the
-  same request timeout and retry defaults.
+- **Retries:** `rpc` sources in a fallback default to `retryAttempts: 2` with `retryTimeouts: false`
+  and `retrySchedule: [1000, 3000]`. A dropped connection, a rate limit (429) or a failing gateway (such
+  as 502 or 503) is retried 1 s and then 3 s later before the source is failed over, so one dropped
+  connection or a brief burst over a rate limit does not cost a failover. A 429 or 503 with a
+  `Retry-After` header waits that long instead, up to the schedule's longest step. A timeout is not
+  retried: it already cost `requestTimeout` (408, 504 and 524 count as timeouts too). Keep
+  `retryAttempts` small: a large value turns a failing endpoint into a long wait inside the client.
+  Standalone RPC sources accept the same options but default to no timeout, no retries and the
+  client's schedule (from 10 ms). `SolanaFallbackDataSourceBuilder` gives its `rpc` sources the same
+  defaults.
+- **Portal retries:** `portal` sources in a fallback default to `http: {retryAttempts: 5}` (the Portal
+  client's own default is 20, on a schedule that grows to 20 s). A Portal whose connections fail, or
+  whose gateway does, reports the error after about 13 s and is failed over, instead of only after
+  `maxStalenessMs`. A rate limit that sends `Retry-After` is waited out on each retry. An explicit
+  `http.retryAttempts`, or an `HttpClient` passed as `http`, is used as given; note that the Portal
+  client reads a client-wide `retryAttempts: 0` as its own default of 20, so the fewest retries a
+  fallback's Portal source can be given this way is 1.
 - **Active head:** the policy's `activeHeadTimeoutMs` (default `60_000`; `null` disables) bounds the
   active source's `getHead()`/`getFinalizedHead()`, which the processor awaits before every batch. It
   also covers `portal` and `custom` sources. A timeout counts as a liveness failure, so the source fails
@@ -130,11 +148,13 @@ of stalling the processor:
 **Switching back up.** With `preferPrimary: 'eager'` (the default) the stream moves back to a
 more-preferred source once it has recovered, at a batch boundary. A candidate must be `healthy` and its
 last answered head must be within `maxLagBlocks` of the last delivered block, and it must stay so for
-`switchUpProbationMs` (default `180_000`; `0` switches at once). A source that only just caught up,
-such as a dataset that advances in steps or an endpoint that recovers and fails again, is watched
-first, so one that falls back soon after costs no switch. A new stream (the processor opens one after
-every chain reorganisation) also stays on the source the last stream drove while the more-preferred one
-is on probation. Failover is never delayed.
+`switchUpProbationMs` (default `180_000`; `0` switches at once). A candidate whose cached head (up to
+`headTtlMs` old) reads too far behind is asked for its head afresh, at most once per `headTtlMs`, so a
+source that keeps up on a fast chain (Base makes about 25 blocks in the default 5 s) still qualifies. A
+source that only just caught up, such as a dataset that advances in steps or an endpoint that recovers
+and fails again, is watched first, so one that falls back soon after costs no switch. A new stream (the
+processor opens one after every chain reorganisation) also stays on the source the last stream drove
+while the more-preferred one is on probation. Failover is never delayed.
 
 **Capability probe.** A standby with a capability probe (`setCapabilityProbe`, on by default) is
 `healthy` only once a one-block query at the stream's position succeeds on it. A probe that is rate
@@ -190,6 +210,9 @@ When a fallback source is run through the processor (`run(src, db, handler, {pro
 - `sqd_fallback_source_lag_blocks` — source lag: the best height another source claims, minus the
   height the active source claims or, if higher, the last block it delivered. It is for observation
   only: the lag failover compares the claims themselves (see `maxLagBlocks`).
+- `sqd_fallback_source_refusals{source}` — requests each source refused in a row (rate limit,
+  authorisation, JSON-RPC limit or missing method) since it last delivered a batch. A source that keeps
+  refusing may not be able to serve this indexer at all; see "An `rpc` source needs headroom" above.
 - `sqd_fallback_source_served_height{source}` — the highest block each source delivered on the
   current stream (verified by the data), and `sqd_fallback_source_claimed_height{source}` — the
   height each source last claimed it can serve, for the current stream kind (its latest head on an

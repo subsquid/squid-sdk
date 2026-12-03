@@ -1,6 +1,13 @@
 # Change Log - @subsquid/rpc-client
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 11:59:07 GMT and should not be manually modified.
+
+## 4.20.0
+Wed, 02 Dec 2026 11:59:07 GMT
+
+### Minor changes
+
+- a 429 or 503 response with a `Retry-After` header is retried after that long, up to the longest step of `retrySchedule`, instead of on the schedule's next step
 
 ## 4.19.0
 Tue, 01 Dec 2026 16:59:53 GMT

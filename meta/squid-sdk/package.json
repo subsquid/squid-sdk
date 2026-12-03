@@ -1,6 +1,6 @@
 {
   "name": "@subsquid/squid-sdk",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Umbrella package for the Squid SDK: data sources and utilities exposed as subpaths",
   "license": "GPL-3.0-or-later",
   "repository": "git@github.com:subsquid/squid-sdk.git",
@@ -232,7 +232,7 @@
     "@subsquid/http-client": "^1.10.0",
     "@subsquid/logger": "^1.6.0",
     "@subsquid/portal-client": "^0.10.0",
-    "@subsquid/rpc-client": "^4.19.0",
+    "@subsquid/rpc-client": "^4.20.0",
     "@subsquid/solana-stream": "^1.3.2",
     "@subsquid/typeorm-store": "^1.9.3",
     "@subsquid/util-internal": "^3.3.1",

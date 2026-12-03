@@ -1,6 +1,18 @@
 # Change Log - @subsquid/squid-sdk
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 11:59:07 GMT and should not be manually modified.
+
+## 0.9.0
+Wed, 02 Dec 2026 11:59:07 GMT
+
+### Minor changes
+
+- fallback: `portal` sources default to `http: {retryAttempts: 5}`, so a Portal whose connections fail is failed over after about 13 s instead of after `maxStalenessMs`; `rpc` sources default to `retrySchedule: [1000, 3000]`, so a rate-limited standby is retried a second later rather than 10 ms later; EVM and Solana RPC sources take a `retrySchedule` option
+- fallback: eager switch-up re-checks a candidate whose cached head reads more than `maxLagBlocks` behind, at most once per `headTtlMs`, so a recovered source that keeps up on a fast chain (Base) is reclaimed; a source that refuses the stream's requests (rate limit, authorisation, JSON-RPC limit, missing method) 3 times in a row without delivering is reported in a warning and the new `sqd_fallback_source_refusals` gauge (`metrics().sources[i].refusals`); an `rpc` source in a fallback is documented to need headroom
+
+### Patches
+
+- fallback: the reported source lag (`metrics().sourceLag`, `sqd_fallback_source_lag_blocks`) bounds the active source's claim by the last block it delivered, so a healthy source at the chain tip no longer reads as tens of blocks behind; failover decisions are unchanged
 
 ## 0.8.0
 Tue, 01 Dec 2026 16:59:53 GMT
