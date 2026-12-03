@@ -24,10 +24,7 @@ export class HyperliquidGatewayDataSource implements DataSource<Block> {
     }
 
     async *getStream(req: StreamRequest): BlockStream<Block> {
-        let stream = ensureContinuity(this.gateway.getStream(req.from), req.from)
-        if (req.to) {
-            stream = limitUpperBoundary(stream, req.to)
-        }
+        let stream = ensureContinuity(this.gateway.getStream(req.from), req.from, req.to || undefined)
         for await (let batch of stream) {
             let lastBlock = last(batch.blocks)
             batch.finalizedHead = getBlockRef(lastBlock)
@@ -45,35 +42,35 @@ function getBlockRef(block: Block): BlockRef {
 }
 
 
-async function* limitUpperBoundary(stream: AsyncIterable<IngestBatch>, to: number): BlockStream<Block> {
-    for await (let batch of stream) {
-        if (last(batch.blocks).block_number >= to) {
-            batch.blocks = batch.blocks.filter(block => block.block_number <= to)
-            yield batch
-            return
-        }
-        yield batch
-    }
-}
-
-
 /**
- * Fails on a gap: a block the stream skipped is not known to be empty, so it is never made up.
- * The data service restarts a failed stream from its head.
+ * Blocks `from..to`. Fails on a gap: a block the stream skipped is not known to be empty, so it
+ * is never made up. What comes after `to` is not looked at. The data service restarts a failed
+ * stream from its head.
  */
-async function* ensureContinuity(stream: AsyncIterable<IngestBatch>, from: number): BlockStream<Block> {
+async function* ensureContinuity(stream: AsyncIterable<IngestBatch>, from: number, to?: number): BlockStream<Block> {
     let expected = from
     for await (let batch of stream) {
+        let blocks: Block[] = []
+        let end = false
         for (let block of batch.blocks) {
             let n = block.block_number
+            if (to != null && n > to && expected > to) {
+                end = true
+                break
+            }
             if (n < expected) {
                 throw new Error(`gateway sent block ${n} after ${expected - 1}`)
             }
             if (n > expected) {
                 throw new Error(`gateway stream is missing blocks ${expected}..${n - 1}`)
             }
+            blocks.push(block)
             expected += 1
         }
-        yield batch
+        if (blocks.length > 0) {
+            batch.blocks = blocks
+            yield batch
+        }
+        if (end || to != null && expected > to) return
     }
 }

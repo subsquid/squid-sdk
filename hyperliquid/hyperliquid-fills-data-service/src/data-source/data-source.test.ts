@@ -44,6 +44,16 @@ describe('HyperliquidGatewayDataSource', () => {
         await expect(collect(source, 10)).rejects.toThrow('missing blocks 12..13')
     })
 
+    it('ignores a gap past the requested end', async () => {
+        let source = new HyperliquidGatewayDataSource(gateway([[10, 11, 14]]))
+        expect(await collect(source, 10, 11)).toEqual([10, 11])
+    })
+
+    it('fails when the stream skips past the requested end', async () => {
+        let source = new HyperliquidGatewayDataSource(gateway([[10], [13]]))
+        await expect(collect(source, 10, 11)).rejects.toThrow('missing blocks 11..12')
+    })
+
     it('fails when the stream starts past the requested block', async () => {
         let source = new HyperliquidGatewayDataSource(gateway([[12]]))
         await expect(collect(source, 10)).rejects.toThrow('missing blocks 10..11')
