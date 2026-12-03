@@ -3,6 +3,8 @@ import * as lz4 from 'lz4'
 import {PassThrough, Readable} from 'stream'
 import {describe, expect, it} from 'vitest'
 import {HyperliquidArchive} from './archive'
+import {replicaFile, replicaFs} from './testing/fixtures'
+import assert from 'assert'
 
 
 const LINES = Array.from({length: 2000}, (_, i) => `{"line":${i}}`)
@@ -92,5 +94,51 @@ describe('HyperliquidArchive.getRawChunks', () => {
     it('runs to the last file of an open range', async () => {
         let {out} = await chunks(85, Infinity)
         expect(out).toEqual(['s2/d5/80.lz4', 's2/d5/90.lz4'])
+    })
+})
+
+
+describe('HyperliquidArchive gaps and the end of the data', () => {
+    async function read(fs: any, from: number, to: number) {
+        let a = new HyperliquidArchive(fs, createLogger('test'))
+        let out: number[] = []
+        for await (let batch of a.getRawBlocks({from, to})) out.push(...batch.map(b => b.height))
+        return out
+    }
+
+    const range = (from: number, to: number) => Array.from({length: to - from + 1}, (_, i) => from + i)
+
+    it('reads across files and sessions', async () => {
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20], ['s2', 'd1', 21, 30]])
+        expect(await read(fs, 5, 25)).toEqual(range(5, 25))
+    })
+
+    it('fails when the next session starts past the expected block', async () => {
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20], ['s2', 'd1', 41, 50]])
+        await expect(read(fs, 15, 45)).rejects.toThrow(assert.AssertionError)
+    })
+
+    it('fails when a file ends before the next one starts', async () => {
+        // file 10 holds 11..15 only; file 20 starts at 21
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 15], ['s1', 'd1', 21, 30]])
+        await expect(read(fs, 12, 25)).rejects.toThrow(assert.AssertionError)
+    })
+
+    it('fails when the next file overlaps blocks already read', async () => {
+        // file 10 holds 11..20; file 15 starts at 16
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20], ['s2', 'd1', 16, 30]])
+        await expect(read(fs, 12, 25)).rejects.toThrow(assert.AssertionError)
+    })
+
+    it('fails on a line whose height is not its position', async () => {
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20]])
+        // file 10 holds 12..21 by its heights: one line short at the start
+        fs.files.set('s1/d1/10.lz4', replicaFile(12, 21))
+        await expect(read(fs, 5, 15)).rejects.toThrow('says height 12, its position is 11')
+    })
+
+    it('ends without an error after the last file', async () => {
+        let fs = replicaFs([['s1', 'd1', 1, 10], ['s1', 'd1', 11, 20]])
+        expect(await read(fs, 5, 100)).toEqual(range(5, 20))
     })
 })

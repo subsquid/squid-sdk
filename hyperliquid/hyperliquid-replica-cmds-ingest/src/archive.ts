@@ -6,10 +6,11 @@ import {assertNotNull} from '@subsquid/util-internal'
 import {Block, ReplicaBlock} from '@subsquid/hyperliquid-replica-cmds-data'
 import * as lz4 from 'lz4'
 import assert from 'assert'
+import type {Stop as GenericStop} from '@subsquid/hyperliquid-archive-recovery'
 import {Readable, pipeline} from 'stream'
 
 
-interface RawChunk {
+export interface RawChunk {
     top: string
     subfolder: string
     filename: string
@@ -17,11 +18,35 @@ interface RawChunk {
 }
 
 
+/**
+ * A block with the exact line it came from
+ */
+export interface Line {
+    block: Block
+    raw: string
+}
+
+
+export type Stop = GenericStop<RawChunk>
+
+
 export type ReadStream = (path: string) => Promise<Readable>
 
 
+export function getChunkPath(chunk: RawChunk): string {
+    return `${chunk.top}/${chunk.subfolder}/${chunk.filename}`
+}
+
+
+/**
+ * `<session>/<YYYYMMDD>/<N>.lz4`, file N holding blocks N+1 onward. Blocks are numbered by
+ * file name and line index. Both upstream (`replica_cmds`) and our raw bucket use this layout.
+ */
 export class HyperliquidArchive {
     private readStream: ReadStream
+    // last block of files read to the end: a request that starts past a file's end (inside a
+    // hole) skips it instead of downloading it again
+    private lastBlocks = new Map<string, number>()
 
     /**
      * @param readStream reads a file under the archive root; defaults to `fs.readStream`
@@ -30,22 +55,73 @@ export class HyperliquidArchive {
         this.readStream = readStream ?? (path => this.fs.readStream(path))
     }
 
+    /**
+     * Blocks of `range`, contiguous. Stops at the end of the data and fails on a gap.
+     */
     async *getRawBlocks(range?: Range): AsyncIterable<Block[]> {
         let {from, to} = getRange(range)
+        let reader = this.read(from, to)
+        try {
+            while (true) {
+                let res = await reader.next()
+                if (res.done) {
+                    let stop = res.value
+                    if (stop?.kind === 'gap') {
+                        assert.equal(stop.until + 1, stop.next)
+                    }
+                    return
+                }
+                yield res.value.map(line => line.block)
+            }
+        } finally {
+            // an early return of the consumer must close the file download
+            await reader.return(undefined)
+        }
+    }
+
+    /**
+     * Blocks `from..to` while they are contiguous, in batches of at most 5, with the
+     * `parent_round` chain checked. Returns why it stopped early, or nothing when it reached `to`.
+     */
+    async *read(from: number, to: number): AsyncGenerator<Line[], Stop | undefined> {
+        let chunks = await this.listChunks()
+        let start = -1
+        for (let i = 0; i < chunks.length; i++) {
+            if (chunks[i].block <= from) start = i
+        }
+        if (start < 0) {
+            if (chunks.length == 0) return {kind: 'end', next: from}
+            return {kind: 'gap', next: from, until: chunks[0].block - 1, after: chunks[0]}
+        }
 
         let nextBlock = from
-        let prevRound = null
-        for await (let rawChunk of this.getRawChunks({from, to})) {
+        let prevRound: number | undefined
+        for (let i = start; i < chunks.length; i++) {
+            let rawChunk = chunks[i]
+            if (rawChunk.block > nextBlock) {
+                return {kind: 'gap', next: nextBlock, until: rawChunk.block - 1, before: chunks[i - 1], after: rawChunk}
+            }
+            if (nextBlock > from) {
+                // once blocks were served, the next file must continue them, not overlap them
+                assert.equal(rawChunk.block, nextBlock)
+            }
+            let path = getChunkPath(rawChunk)
+            let known = this.lastBlocks.get(path)
+            if (known != null && known < nextBlock) continue
+
             this.log.debug(`processing chunk ${rawChunk.filename}`)
-            let batch = []
-            for await (let block of this.getRawChunkBlocks(rawChunk)) {
-                if (block.height < from) continue
-                if (block.height > to) break
+            let batch: Line[] = []
+            let last: number | undefined
+            for await (let line of this.getRawChunkBlocks(rawChunk)) {
+                let block = line.block
+                last = block.height
+                if (block.height < nextBlock) continue
                 if (prevRound != null) {
                     assert.equal(block.block.abci_block.parent_round, prevRound)
                 }
-                assert.equal(block.height, nextBlock++)
-                batch.push(block)
+                prevRound = block.block.abci_block.round
+                nextBlock += 1
+                batch.push(line)
                 if (block.height == to) {
                     yield batch
                     return
@@ -53,16 +129,54 @@ export class HyperliquidArchive {
                     yield batch
                     batch = []
                 }
-                prevRound = block.block.abci_block.round
             }
+            if (last != null) this.lastBlocks.set(path, last)
 
             if (batch.length > 0) {
                 yield batch
             }
         }
+        return {kind: 'end', next: nextBlock, before: chunks[chunks.length - 1]}
+    }
+
+    /**
+     * Whether a file starting after `chunk` exists; listings only
+     */
+    async hasChunkAfter(chunk: RawChunk): Promise<boolean> {
+        let chunks = await this.listChunks()
+        return chunks.some(c => c.block > chunk.block)
+    }
+
+    /**
+     * Drops what was learned about file ends, after files of this bucket were written
+     */
+    invalidate(): void {
+        this.lastBlocks.clear()
     }
 
     private async *getRawChunks(range: FiniteRange): AsyncIterable<RawChunk> {
+        let chunks = await this.listChunks()
+        let prevChunk: RawChunk | undefined
+        for (let rawChunk of chunks) {
+            let block = rawChunk.block
+            if (block == range.from) {
+                yield rawChunk
+            } else if (block > range.from) {
+                let lastChunk = assertNotNull(prevChunk, `block ${range.from} is not supported`)
+                if (lastChunk.block < range.from) {
+                    yield lastChunk
+                }
+                if (block > range.to) return
+                yield rawChunk
+            }
+            prevChunk = rawChunk
+        }
+    }
+
+    /**
+     * Every file, in walk order: sessions, then date folders, by name; files by number
+     */
+    private async listChunks(): Promise<RawChunk[]> {
         this.log.debug('listing root folder')
         let tops = await this.fs.ls()
 
@@ -77,7 +191,7 @@ export class HyperliquidArchive {
             folders.push(...subfolders.list.map(subfolder => ({top: subfolders.item, subfolder})))
         }
 
-        let prevChunk: RawChunk | undefined
+        let chunks: RawChunk[] = []
         for await (let listing of orderedMap(folders, LIST_CONCURRENCY, async ({top, subfolder}) => {
             this.log.debug(`listing ${top}/${subfolder} folder`)
             return await this.fs.ls(top, subfolder)
@@ -87,32 +201,29 @@ export class HyperliquidArchive {
             files.sort((a, b) => parseFile(a) - parseFile(b))
             for (let filename of files) {
                 let block = parseFile(filename) + 1 // first block in each file it is filename + 1
-                let rawChunk = { filename, subfolder, top, block }
-                if (block == range.from) {
-                    yield rawChunk
-                } else if (block > range.from) {
-                    let lastChunk = assertNotNull(prevChunk, `block ${range.from} is not supported`)
-                    if (lastChunk.block < range.from) {
-                        yield lastChunk
-                    }
-                    if (block > range.to) return
-                    yield rawChunk
-                }
-
-                prevChunk = rawChunk
+                chunks.push({filename, subfolder, top, block})
             }
         }
+        return chunks
     }
 
-    private async *getRawChunkBlocks(rawChunk: RawChunk): AsyncIterable<Block> {
-        let path = `${rawChunk.top}/${rawChunk.subfolder}/${rawChunk.filename}`
+    private async *getRawChunkBlocks(rawChunk: RawChunk): AsyncIterable<Line> {
+        let path = getChunkPath(rawChunk)
         let height = rawChunk.block
         for await (let line of this.readFile(path)) {
-            let block = JSON.parse(line.toString('utf-8'))
+            let raw = line.toString('utf-8')
+            let block = JSON.parse(raw)
+            // blocks are numbered by position; a line that says otherwise is misplaced
+            if ('height' in block && block.height !== height) {
+                throw new Error(`${path}: line ${height - rawChunk.block} says height ${block.height}, its position is ${height}`)
+            }
             assertValidity(ReplicaBlock, block)
             yield {
-                height: height++,
-                block
+                block: {
+                    height: height++,
+                    block
+                },
+                raw
             }
         }
 
@@ -186,7 +297,7 @@ async function* orderedMap<T, R>(
 }
 
 
-function getRange(range?: Range): FiniteRange {
+export function getRange(range?: Range): FiniteRange {
     let from = 0
     let to = Infinity
     if (range) {
