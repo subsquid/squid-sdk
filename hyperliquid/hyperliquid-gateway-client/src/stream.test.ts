@@ -249,6 +249,40 @@ describe('GatewayStream', () => {
         expect(subs).toEqual([])
     })
 
+    it('does not reopen after a resubscribe hook aborts', async () => {
+        let {client, subs} = fakeClient(sub => {
+            for (let n = sub.from!; n < sub.from! + 50; n++) sub.send({n})
+        })
+        let abort = new AbortController()
+        let g = gateway(client, {blockBufferSize: 5, onResubscribe: () => abort.abort(new Error('stop'))})
+        let got: number[] = []
+        let pull = async () => {
+            for await (let batch of g.stream.stream(0, 100, abort.signal)) {
+                got.push(...batch.map(b => b.number))
+                // a slow reader, so the buffer overflows
+                await new Promise(resolve => setTimeout(resolve, 20))
+            }
+        }
+        await expect(pull()).rejects.toThrow('stop')
+        expect(subs.length).toBe(1)
+        expect(got.length).toBeLessThanOrEqual(5)
+    })
+
+    it('reopens a subscription that only replays old blocks', async () => {
+        let {client, subs} = fakeClient((sub, attempt) => {
+            if (attempt === 1) {
+                sub.send({n: 0})
+                let timer = setInterval(() => sub.closed ? clearInterval(timer) : sub.sendNow({n: 0}), 10)
+            } else {
+                for (let n = sub.from!; n < sub.from! + 3; n++) sub.send({n})
+            }
+        })
+        let g = gateway(client, {subscriptionTimeout: 100})
+        expect(await collect(g.stream.stream(0, 2))).toEqual([0, 1, 2])
+        expect(subs.map(s => s.from)).toEqual([0, 1])
+        expect(g.resubscribes).toEqual(['silence'])
+    })
+
     it('stops on abort while waiting to reopen', async () => {
         let {client} = fakeClient((sub, attempt) => {
             if (attempt === 1) {
