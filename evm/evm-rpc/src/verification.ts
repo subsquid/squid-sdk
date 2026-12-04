@@ -2052,9 +2052,9 @@ interface Movement {
     to: string
     value: string
     /**
-     * Whether the value reaches `to`. A DELEGATECALL frame reports its caller's
-     * value and a CALLCODE frame keeps it in the caller, so neither credits the
-     * account it names.
+     * Whether the value reaches `to` from another account. A DELEGATECALL frame
+     * reports its caller's value, a CALLCODE frame keeps it in the caller, and a
+     * call an account makes to itself changes no balance and records no entry.
      */
     credits: boolean
 }
@@ -2086,11 +2086,13 @@ function recordMovement(frame: CallFrame, moved: Movement[]): void {
     let zeroValue = frame.value === '0x0' || frame.value === '0x'
     if (!recordsEntry && zeroValue) return
 
+    let from = frame.from.toLowerCase()
+    let to = frame.to.toLowerCase()
     moved.push({
-        from: frame.from.toLowerCase(),
-        to: frame.to.toLowerCase(),
+        from,
+        to,
         value: frame.value,
-        credits: !zeroValue && !isContextPreserving(frame.type)
+        credits: !zeroValue && from !== to && !isContextPreserving(frame.type)
     })
 }
 

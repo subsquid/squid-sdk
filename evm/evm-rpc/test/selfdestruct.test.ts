@@ -316,6 +316,11 @@ describe('findDefectiveSelfdestructs', () => {
             }
         })
 
+        // A transfer to itself changes no balance and records no journal entry.
+        it('keeps a repeat suspect after a call the account makes to itself', () => {
+            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', account, account, '0x1')]))).toEqual(staleAt([0, 2]))
+        })
+
         it('keeps a repeat suspect after a credit that a failed frame undid', () => {
             let failed = frame('CALL', account, other, '0x0', {
                 error: 'execution reverted',
