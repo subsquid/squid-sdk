@@ -1,6 +1,6 @@
 {
   "name": "@subsquid/hyperliquid-archive-recovery",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fills Hyperliquid upstream archive holes from the gateway and persists them in upstream layout",
   "license": "GPL-3.0-or-later",
   "repository": "git@github.com:subsquid/squid.git",
@@ -22,8 +22,8 @@
     "@subsquid/util-internal-fs": "^0.2.2",
     "lz4": "^0.6.5",
     "prom-client": "^14.2.0",
-    "@subsquid/hyperliquid-gateway-client": "^0.0.0",
-    "@subsquid/rpc-client": "^4.20.0"
+    "@subsquid/hyperliquid-gateway-client": "^0.1.0",
+    "@subsquid/rpc-client": "^4.21.0"
   },
   "devDependencies": {
     "@types/lz4": "^0.6.4",

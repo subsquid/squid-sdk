@@ -1,6 +1,6 @@
 {
   "name": "@subsquid/hyperliquid-fills-ingest",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Data fetcher and normalizer for Hyperliquid fills",
   "license": "GPL-3.0-or-later",
   "repository": "git@github.com:subsquid/squid.git",
@@ -31,7 +31,7 @@
     "@subsquid/util-internal-fs": "^0.2.2",
     "@subsquid/util-internal-range": "^0.3.0",
     "lz4": "^0.6.5",
-    "@subsquid/hyperliquid-archive-recovery": "^0.1.0"
+    "@subsquid/hyperliquid-archive-recovery": "^0.2.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",

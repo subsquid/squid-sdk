@@ -1,6 +1,6 @@
 {
   "name": "@subsquid/hyperliquid-gateway-client",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Lossless reader of Hyperliquid gateway block subscriptions",
   "license": "GPL-3.0-or-later",
   "repository": "git@github.com:subsquid/squid.git",
@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@subsquid/logger": "^1.6.0",
-    "@subsquid/rpc-client": "^4.20.0"
+    "@subsquid/rpc-client": "^4.21.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",
