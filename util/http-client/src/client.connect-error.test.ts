@@ -21,7 +21,8 @@ describe('HttpClient: a connection that fails on every address', () => {
         let client = new HttpClient({
             baseUrl: 'http://closed.test:1',
             retryAttempts: 0,
-            agent: new HttpAgent({lookup} as any),
+            // Explicit: the option is off by default before Node 20, and the test needs it.
+            agent: new HttpAgent({lookup, autoSelectFamily: true} as any),
             log: null,
         })
         let err: any = await client.get('/x').then(
