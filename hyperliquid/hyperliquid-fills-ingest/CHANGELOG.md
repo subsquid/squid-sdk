@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-fills-ingest
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+
+## 0.1.0
+Fri, 04 Dec 2026 12:09:43 GMT
+
+### Minor changes
+
+- opt-in fallback (--fallback persist|serve): blocks upstream lacks are read from our raw bucket and, when it lacks them too, rescued from the gateway into it; the cold-start search uses real listings, so a middle date folder missing an hour no longer fails it with NoSuchKey
 
 ## 0.0.5
 Tue, 01 Dec 2026 16:59:53 GMT

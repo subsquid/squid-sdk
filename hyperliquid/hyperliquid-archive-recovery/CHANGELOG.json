@@ -1,0 +1,17 @@
+{
+  "name": "@subsquid/hyperliquid-archive-recovery",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "tag": "@subsquid/hyperliquid-archive-recovery_v0.1.0",
+      "date": "Fri, 04 Dec 2026 12:09:43 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "new: rescues blocks missing from Hyperliquid's upstream bucket from the gateway into our raw bucket in upstream layout, with byte-level validation against upstream"
+          }
+        ]
+      }
+    }
+  ]
+}

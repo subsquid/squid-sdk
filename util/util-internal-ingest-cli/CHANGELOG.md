@@ -1,6 +1,13 @@
 # Change Log - @subsquid/util-internal-ingest-cli
 
-This log was last generated on Mon, 11 May 2026 05:34:26 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+
+## 0.2.2
+Fri, 04 Dec 2026 12:09:43 GMT
+
+### Patches
+
+- the Prometheus registry is exposed to subclasses for their own metrics
 
 ## 0.2.1
 Mon, 11 May 2026 05:34:26 GMT

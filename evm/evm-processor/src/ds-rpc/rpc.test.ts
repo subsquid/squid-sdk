@@ -4,7 +4,7 @@ import {BlockConsistencyError} from '@subsquid/util-internal-ingest-tools'
 import assert from 'assert'
 import { describe, it } from 'vitest'
 import {Rpc} from './rpc'
-import {toQty} from './util'
+import {qty2Int, toQty} from './util'
 
 
 interface MockResponse {
@@ -136,7 +136,115 @@ describe('getLogs', () => {
         }))
         await assert.rejects(rpc.getLogs(100, 100), RpcError)
     })
+
+    it('splits the range in halves when the response is too big', async () => {
+        let ranges: number[][] = []
+        let rpc = new Rpc(mockClient({
+            eth_getLogs: params => {
+                let from = qty2Int(params[0].fromBlock)
+                let to = qty2Int(params[0].toBlock)
+                ranges.push([from, to])
+                if (to - from + 1 > 3) return {error: {code: -32005, message: 'query returned more than 10000 results'}}
+                return {result: [logAt(from)]}
+            }
+        }))
+        let logs = await rpc.getLogs(1, 10)
+        assert.deepStrictEqual(logs.map(l => qty2Int(l.blockNumber)), [1, 4, 6, 9])
+        assert.deepStrictEqual(ranges.filter(([f, t]) => t - f + 1 <= 3).sort((a, b) => a[0] - b[0]), [
+            [1, 3], [4, 5], [6, 8], [9, 10]
+        ])
+    })
+
+    it('follows the range the server suggests', async () => {
+        let ranges: number[][] = []
+        let rpc = new Rpc(mockClient({
+            eth_getLogs: params => {
+                let from = qty2Int(params[0].fromBlock)
+                let to = qty2Int(params[0].toBlock)
+                ranges.push([from, to])
+                if (to - from + 1 > 4) return {error: {
+                    code: -32005,
+                    message: `query returned more than 10000 results. Try with this block range [${toQty(from)}, ${toQty(from + 3)}].`
+                }}
+                return {result: [logAt(from)]}
+            }
+        }))
+        let logs = await rpc.getLogs(1, 10)
+        assert.deepStrictEqual(logs.map(l => qty2Int(l.blockNumber)), [1, 5, 9])
+        assert.deepStrictEqual(ranges, [[1, 10], [1, 4], [5, 10], [5, 8], [9, 10]])
+    })
+
+    it('follows the range Alchemy suggests', async () => {
+        let ranges: number[][] = []
+        let rpc = new Rpc(mockClient({
+            eth_getLogs: params => {
+                let from = qty2Int(params[0].fromBlock)
+                let to = qty2Int(params[0].toBlock)
+                ranges.push([from, to])
+                if (to - from + 1 > 4) return {error: {
+                    code: -32602,
+                    message: 'Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range '
+                        + 'and no limit on the response size, or you can request any block range with a cap of 10K logs '
+                        + `in the response. Based on your parameters, this block range should work: [${toQty(from)}, ${toQty(from + 3)}]`
+                }}
+                return {result: [logAt(from)]}
+            }
+        }))
+        let logs = await rpc.getLogs(1, 10)
+        assert.deepStrictEqual(logs.map(l => qty2Int(l.blockNumber)), [1, 5, 9])
+        assert.deepStrictEqual(ranges, [[1, 10], [1, 4], [5, 10], [5, 8], [9, 10]])
+    })
+
+    for (let message of [
+        'query exceeds max block range 100000',
+        'exceed maximum block range: 5000',
+        'block range is too wide',
+        'block range too large',
+        'eth_getLogs is limited to a 10,000 range',
+        'Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range.'
+    ]) {
+        it(`splits the range on "${message}"`, async () => {
+            let rpc = new Rpc(mockClient({
+                eth_getLogs: params => {
+                    let from = qty2Int(params[0].fromBlock)
+                    let to = qty2Int(params[0].toBlock)
+                    if (to > from) return {error: {code: -32000, message}}
+                    return {result: [logAt(from)]}
+                }
+            }))
+            let logs = await rpc.getLogs(1, 4)
+            assert.deepStrictEqual(logs.map(l => qty2Int(l.blockNumber)), [1, 2, 3, 4])
+        })
+    }
+
+    it('passes the filter on, through splits', async () => {
+        let filters: any[] = []
+        let rpc = new Rpc(mockClient({
+            eth_getLogs: params => {
+                let {fromBlock, toBlock, ...filter} = params[0]
+                filters.push(filter)
+                if (toBlock != fromBlock) return {error: {code: -32005, message: 'query returned more than 10000 results'}}
+                return {result: []}
+            }
+        }))
+        let filter = {address: ['0x' + 'aa'.repeat(20)], topics: [null, ['0x' + '01'.repeat(32)]]}
+        await rpc.getLogs(1, 2, filter)
+        assert.strictEqual(filters.length, 3)
+        for (let f of filters) {
+            assert.deepStrictEqual(f, filter)
+        }
+    })
 })
+
+
+function logAt(height: number) {
+    return {
+        blockNumber: toQty(height),
+        blockHash: '0x' + height.toString(16).padStart(64, '0'),
+        logIndex: '0x0',
+        transactionIndex: '0x0'
+    }
+}
 
 
 // ---------------------------------------------------------------------------
