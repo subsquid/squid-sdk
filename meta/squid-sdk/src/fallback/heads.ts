@@ -1,29 +1,17 @@
-import type {Logger} from '@subsquid/logger'
 import type {BlockRef} from '@subsquid/util-internal-data-source'
 
-import type {Claims, HeightKind} from './claims'
-import type {SourceSlot} from './fallback'
-import {AllSourcesDownError, type ResolvedPolicy} from './policy'
-import {Sweep} from './selector'
-import {eligibleOthers, exhaust, keptAway} from './slots'
-import type {FallbackStream} from './stream'
+import type {HeightKind} from './claims'
+import {AllSourcesDownError} from './policy'
+import type {SourcePool} from './pool'
+import {Sweep, eligibleOthers, exhaust, keptAway} from './selection'
+import type {StreamView} from './stream'
 
-/** What head delegation needs from the supervisor that owns it. */
-export interface HeadHost<B> {
-    readonly policy: ResolvedPolicy
-    readonly slots: readonly SourceSlot<B>[]
-    readonly claims: Claims
-    readonly logger: Logger
-    /** The source the stream is driving, if any. */
-    readonly activeIndex: number | undefined
+/** The fallback's streams, as head delegation sees them. */
+export interface Streams {
+    /** The stream being read, if any. */
+    current(): StreamView | undefined
     /** The most recently started stream, ended or not. */
-    lastStream(): FallbackStream<B> | undefined
-    /** Whether a stream is being read. */
-    streaming(): boolean
-    /** The sources to drive in turn, see `FallbackDataSource.selectActive`. */
-    selectActive(sweep: Sweep): AsyncGenerator<number>
-    /** Wait one `allDownPollMs`; false once `allDownTimeoutMs` has passed since `since`. */
-    waitAllDown(since: number): Promise<boolean>
+    last(): StreamView | undefined
 }
 
 /**
@@ -31,7 +19,10 @@ export interface HeadHost<B> {
  * `getFinalizedHead()`), which the processor compares with what it has processed.
  */
 export class HeadDelegation<B> {
-    constructor(private host: HeadHost<B>) {}
+    constructor(
+        private pool: SourcePool<B>,
+        private streams: Streams,
+    ) {}
 
     /**
      * The *claimed* head the processor gets (`getHead()` / `getFinalizedHead()`). The source the
@@ -50,17 +41,17 @@ export class HeadDelegation<B> {
     async head(kind: HeightKind): Promise<BlockRef> {
         // The consumer of the stream being read calls this between batches: the time it takes is
         // spent waiting on the sources, not in the consumer, and the pace check has to see it so.
-        let stream = this.host.streaming() ? this.host.lastStream() : undefined
-        let started = this.host.policy.clock()
+        let stream = this.streams.current()
+        let started = this.pool.policy.clock()
         try {
             return await this.#head(kind)
         } finally {
-            stream?.onHeadWait(this.host.policy.clock() - started)
+            stream?.onHeadWait(this.pool.policy.clock() - started)
         }
     }
 
     async #head(kind: HeightKind): Promise<BlockRef> {
-        let streaming = this.host.activeIndex
+        let streaming = this.pool.activeIndex
         if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
 
         let sweep = new Sweep()
@@ -70,12 +61,12 @@ export class HeadDelegation<B> {
                 // source's head request queues behind its own batch requests, so the tight standby
                 // bound would fail over a healthy-but-busy source. Success and failure are liveness
                 // signals (see `ClaimRole`), and the answer is recorded as the source's claim.
-                return await this.host.claims.request(source, kind, 'delegated')
+                return await this.pool.claims.request(source, kind, 'delegated')
             } catch {
                 // The failure counted toward the liveness-fail threshold. Head and stream share one
                 // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
                 // retries it (transient-friendly) before failing over.
-                exhaust(this.host.slots, source, sweep)
+                exhaust(this.pool.slots, source, sweep)
             }
         }
         throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
@@ -88,11 +79,11 @@ export class HeadDelegation<B> {
      * With the staleness trigger disabled, having delivered is enough.
      */
     private delivering(i: number): boolean {
-        let stream = this.host.lastStream()
+        let stream = this.streams.current()
         // A stream that has ended reads nothing: its source is not delivering any more.
-        if (!this.host.streaming() || this.host.activeIndex !== i || stream == null || !stream.delivered) return false
-        let window = this.host.policy.maxStalenessMs
-        return window == null || stream.awaitingSince == null || this.host.policy.clock() - stream.awaitingSince < window
+        if (stream == null || this.pool.activeIndex !== i || !stream.delivered) return false
+        let window = this.pool.policy.maxStalenessMs
+        return window == null || stream.awaitingSince == null || this.pool.policy.clock() - stream.awaitingSince < window
     }
 
     /**
@@ -109,13 +100,12 @@ export class HeadDelegation<B> {
      *   {@link highestKnownHead}). The source is not failed for it.
      */
     private async headOfDelivering(i: number, kind: HeightKind): Promise<BlockRef> {
-        let last = this.host.claims.last(i, kind)
-        if (last != null && last.height == null) {
-            this.host.claims.refresh(i, kind)
+        if (this.pool.claims.lastFailed(i, kind)) {
+            this.pool.claims.refresh(i, kind)
         } else {
-            for (let k = 0; k < this.host.policy.livenessFailThreshold; k++) {
+            for (let k = 0; k < this.pool.policy.livenessFailThreshold; k++) {
                 try {
-                    let head = await this.host.claims.request(i, kind, 'active')
+                    let head = await this.pool.claims.request(i, kind, 'active')
                     // Its own answer, too, has to cover what its stream has delivered: a stale or
                     // rolled-back head below the batch the processor holds would make that batch
                     // look like the tip. Then the others answer, as for a failure.
@@ -128,13 +118,13 @@ export class HeadDelegation<B> {
             }
         }
 
-        let since = this.host.policy.clock()
+        let since = this.pool.policy.clock()
         let floor = this.servedFloor(kind)
-        let away = keptAway(this.host.slots, this.host.policy.clock())
-        let others = eligibleOthers(this.host.slots, i).sort((a, b) => Number(away.has(a)) - Number(away.has(b)) || a - b)
+        let away = keptAway(this.pool.slots, this.pool.policy.clock())
+        let others = eligibleOthers(this.pool.slots, i).sort((a, b) => Number(away.has(a)) - Number(away.has(b)) || a - b)
         for (let j of others) {
             try {
-                let head = await this.host.claims.request(j, kind, 'delegated')
+                let head = await this.pool.claims.request(j, kind, 'delegated')
                 if (floor == null || head.number >= floor.number) return head
             } catch {
                 // a liveness failure of that source; try the next one
@@ -152,7 +142,7 @@ export class HeadDelegation<B> {
      * batch the processor is holding while it asks.
      */
     private servedFloor(kind: HeightKind): BlockRef | undefined {
-        let stream = this.host.lastStream()
+        let stream = this.streams.last()
         if (stream == null || (kind === 'finalized' && stream.kind !== 'finalized')) return undefined
         if (stream.deliveredHead != null) return stream.deliveredHead
         return stream.frontierHash != null ? {number: stream.frontier, hash: stream.frontierHash} : undefined
@@ -172,8 +162,8 @@ export class HeadDelegation<B> {
         let warned = false
         while (true) {
             let best: BlockRef | undefined
-            for (let j = 0; j < this.host.slots.length; j++) {
-                let h = this.host.claims.highestHead(j, kind)
+            for (let j = 0; j < this.pool.slots.length; j++) {
+                let h = this.pool.claims.highestHead(j, kind)
                 if (h != null && (best == null || h.number > best.number)) best = h
             }
             if (best != null) {
@@ -182,20 +172,20 @@ export class HeadDelegation<B> {
             }
             if (!warned) {
                 warned = true
-                let name = this.host.activeIndex != null ? this.host.slots[this.host.activeIndex].ranked.name : undefined
-                this.host.logger.warn(
+                let name = this.pool.activeIndex != null ? this.pool.slots[this.pool.activeIndex].ranked.name : undefined
+                this.pool.logger.warn(
                     {source: name, kind},
                     `fallback: no source has answered a head request yet; waiting for one before the ` +
                         `processor gets a ${kind} head (the stream on "${name}" is delivering)`,
                 )
             }
-            if (!(await this.host.waitAllDown(since))) {
+            if (!(await this.pool.waitAllDown(since))) {
                 throw new AllSourcesDownError(
                     `no fallback data source has answered a ${kind} head request, ` +
                         `although the stream is delivering`,
                 )
             }
-            for (let j = 0; j < this.host.slots.length; j++) this.host.claims.refresh(j, kind)
+            for (let j = 0; j < this.pool.slots.length; j++) this.pool.claims.refresh(j, kind)
         }
     }
 
@@ -204,12 +194,12 @@ export class HeadDelegation<B> {
      * delivering: that source while it is not `unhealthy`, then the usual failover order.
      */
     private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
-        let streaming = this.host.activeIndex
+        let streaming = this.pool.activeIndex
         // Retry the streaming source through transient failures: only once they have marked it
         // `unhealthy` does the usual failover order (possibly the parked primary) take over.
-        while (streaming != null && this.host.slots[streaming].health.state !== 'unhealthy') {
+        while (streaming != null && this.pool.slots[streaming].health.state !== 'unhealthy') {
             yield streaming
         }
-        yield* this.host.selectActive(sweep)
+        yield* this.pool.selectActive(sweep)
     }
 }

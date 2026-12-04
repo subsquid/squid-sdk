@@ -10,8 +10,6 @@
  *  - `detail` (and the embedded, possibly large request) is for logs only — never a metric label.
  */
 
-// `redactUrl` is a generic secret-redaction util shared with the RPC source; it lives in a neutral
-// module so `evm/rpc` need not depend on `fallback`. Re-exported below to keep the public surface stable.
 import {redactUrl} from '../redact'
 import type {PaceShortfall} from './pace'
 
@@ -45,9 +43,6 @@ export interface SourceErrorInfo {
     /** Full human-readable cause, incl. the request when available — logs only. */
     detail: string
 }
-
-// Re-export the shared redaction util so consumers importing it from this module keep working.
-export {redactUrl}
 
 /**
  * Redact every URL embedded in free text — error messages routinely quote the failing URL. Matches
@@ -203,18 +198,24 @@ function isJsonRpcBody(body: unknown): boolean {
 /** Build a {@link SourceErrorInfo} for an internal freshness trip that has no thrown error. */
 export function freshnessFailure(
     check: FailedCheck,
-    reason: 'stale' | 'lag' | PaceShortfall,
+    reason: FreshnessReason,
     detail: string,
 ): SourceErrorInfo {
     return {check, reason, detail: `${check} check failed: ${detail}`}
 }
 
+/** The reasons a stream fails for freshness: it stalled, lagged or supplied blocks too slowly. */
+export type FreshnessReason = 'stale' | 'lag' | PaceShortfall
+
 /**
  * Build a {@link SourceErrorInfo} for a capability probe that reported not-capable without a thrown,
- * classifiable error. The reason is never `stale`: a probe fails for non-freshness reasons — pruned
- * state, disabled `trace_`/`debug_` APIs (`unknown`), or a slice that outran the probe timeout
- * (`timeout`) — so a `stale` label would misreport it in logs and metrics.
+ * classifiable error. The reason is never a freshness one: a probe fails for non-freshness reasons —
+ * pruned state, disabled `trace_`/`debug_` APIs (`unknown`), or a slice that outran the probe
+ * timeout (`timeout`) — so a `stale` label would misreport it in logs and metrics.
  */
-export function capabilityFailure(detail: string, reason: FailureReason = 'unknown'): SourceErrorInfo {
+export function capabilityFailure(
+    detail: string,
+    reason: Exclude<FailureReason, FreshnessReason> = 'unknown',
+): SourceErrorInfo {
     return {check: 'capability', reason, detail: `capability check failed: ${detail}`}
 }

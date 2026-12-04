@@ -263,8 +263,9 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         })
         let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null, cooldownMs: 600_000, allDownPollMs: 60_000})
         let waits: Promise<boolean>[] = []
-        let original = (fb as any).waitAllDown.bind(fb)
-        ;(fb as any).waitAllDown = (...args: unknown[]) => {
+        let pool = (fb as any).pool
+        let original = pool.waitAllDown.bind(pool)
+        pool.waitAllDown = (...args: unknown[]) => {
             let w = original(...args)
             waits.push(w)
             return w
@@ -331,8 +332,16 @@ describe('FallbackStream — every wait goes through alive()', () => {
             return code.split('\n')[line - 1].trim()
         })
         expect(others).toEqual([
+            'let r = await this.#releaseSignal.race(pending)', // next(): the release ends its wait
             'let r = await this.#releaseSignal.race(promise)', // alive() itself
-            'for await (let active of host.selectActive(sweep, this)) {', // stops once released, see selectActive
+            'for await (let active of pool.selectActive(sweep, this)) {', // stops once released, see selectActive
         ])
+    })
+
+    // What the stream decides with at a boundary is synchronous, so all its waits stay in stream.ts.
+    it.each(['pace-monitor.ts', 'switch-up.ts', 'selection.ts', 'gauges.ts'])('has no await in %s', (file) => {
+        let source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), 'utf8')
+        let code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+        expect(code).not.toMatch(/\bawait\b/)
     })
 })

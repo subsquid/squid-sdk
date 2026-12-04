@@ -398,7 +398,7 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         )
         let fb = fallback([s0], {allDownPollMs: 10, headTtlMs: 20, livenessFailThreshold: 2})
         let warn = vi.fn()
-        ;(fb as any).logger.warn = warn
+        ;(fb as any).pool.logger.warn = warn
         let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
         for (let i = 0; i < 3; i++) await it.next()
 

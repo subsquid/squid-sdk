@@ -48,7 +48,7 @@ const DEFAULT_RETRY_SCHEDULE = [1000, 5000]
  *
  * A timeout, the probe's own `timeoutMs` or a request's, is not retried: it has already cost the
  * whole wait, and a source that cannot serve the slice in that time is not capable of it for the
- * stream either. It reports not-capable, as before.
+ * stream either. It reports not-capable.
  */
 export function makeCapabilityProbe<B>(
     source: DataSource<B>,
@@ -61,16 +61,14 @@ export function makeCapabilityProbe<B>(
         let iterator = source.getStream({from: atBlock, to: atBlock})[Symbol.asyncIterator]()
         try {
             // One batch (or a clean stream end) is enough: it proves the source served the slice.
-            // The timeout rejects with a ready-made cause (a `SourceErrorInfo`, not a bare Error).
-            await withTimeout(iterator.next(), timeoutMs, () =>
-                capabilityFailure(`probe timed out after ${timeoutMs}ms`, 'timeout'),
-            )
+            await withTimeout(iterator.next(), timeoutMs, () => new ProbeTimeout())
 
             return {ok: true}
         } catch (e) {
             if (isForkException(e)) return {ok: true}
-            // The timeout rejects with a ready-made cause; a thrown error gets classified.
-            if (isErrorInfo(e)) return {ok: false, cause: e}
+            if (e instanceof ProbeTimeout) {
+                return {ok: false, cause: capabilityFailure(`probe timed out after ${timeoutMs}ms`, 'timeout')}
+            }
             if (isTransientError(e)) return {transient: e}
             return {ok: false, cause: classifyError('capability', e)}
         } finally {
@@ -88,6 +86,5 @@ export function makeCapabilityProbe<B>(
     }
 }
 
-function isErrorInfo(e: unknown): e is SourceErrorInfo {
-    return typeof e === 'object' && e != null && 'reason' in e && 'check' in e
-}
+/** The probe's own `timeoutMs` ran out (as opposed to a request timing out inside the source). */
+class ProbeTimeout extends Error {}

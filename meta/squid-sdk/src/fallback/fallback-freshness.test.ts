@@ -195,7 +195,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
 
         expect(numbers(await collect(fb.getStream({from: 90, to: 93})))).toEqual([90, 91])
         expect(fb.activeIndex).toBe(1)
-        // The switch (setActive) must clear ALL freshness gauges the old source populated, not just
+        // The switch (SourcePool.activate) must clear ALL freshness gauges the old source populated, not just
         // lag: the lag trigger also recorded chainHead (~110). None may survive onto the new source.
         expect(fb.lag).toBe(0) // not the stale 19 the lag trigger recorded against s0
         expect(fb.sourceLag).toBe(0)

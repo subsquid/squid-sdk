@@ -8,28 +8,14 @@ import {
 } from '@subsquid/solana-stream'
 import type {BlockRef} from '@subsquid/util-internal-data-source'
 import type {RangeRequestList} from '@subsquid/util-internal-range'
-import assert from 'assert'
 
 import {SolanaQueryBuilder} from '../query-builder'
 import type {SolanaRpcOptions} from '../rpc'
-import {type CapabilityProbeOptions, makeCapabilityProbe} from '../../fallback/capability'
-import {FallbackDataSource, type RankedSource} from '../../fallback/fallback'
+import type {CapabilityProbeOptions} from '../../fallback/capability'
+import {portalOptions, rankSources, rpcOptions} from '../../fallback/downstream'
+import {FallbackDataSource} from '../../fallback/fallback'
 import type {FallbackPolicy} from '../../fallback/policy'
 import {loadRpcStream} from './load-rpc-stream'
-import {DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE, withFallbackPortalRetries} from '../../rpc-retries'
-
-/**
- * Default retries for `rpc` fallback members: a dropped connection, a rate limit or a failing
- * gateway is retried twice (1 s, then 3 s later: DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE) before the source is
- * failed over, while a timeout is not retried (`retryTimeouts: false`). A single dropped connection
- * would otherwise mark the source unhealthy for the whole cooldown.
- */
-const DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS = 2
-/**
- * Default per-request timeout for `rpc` fallback members, as for EVM ones. Stays below the
- * fallback's `activeHeadTimeoutMs` default, so the client's own error fires first.
- */
-const DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS = 30_000
 
 const solanaBlockRef = (b: Block<any>): BlockRef => ({number: b.header.number, hash: b.header.hash})
 
@@ -143,41 +129,16 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
     ): SolanaDataSource<F> {
         switch (cfg.type) {
             case 'portal': {
-                let {type, name, ...portal} = cfg
-                assert(portal.url, "portal fallback source requires a 'url' (the portal dataset endpoint)")
                 // Drive a fresh canonical Portal builder — never wrap it. The requests are already merged
                 // (by getRequests()); re-adding them via addQuery is safe because DataSourceBuilder merges
                 // again internally and the ranges are disjoint, so that re-merge is a no-op.
-                // A fallback must hear of a lost Portal within seconds, not minutes: see
-                // DEFAULT_FALLBACK_PORTAL_RETRY_ATTEMPTS.
-                let builder = new DataSourceBuilder().setPortal(withFallbackPortalRetries(portal)).setFields(fields)
+                let builder = new DataSourceBuilder().setPortal(portalOptions(cfg)).setFields(fields)
                 for (let req of requests) builder.addQuery(req)
                 return builder.build()
             }
-            case 'rpc': {
-                let {type, name, ...options} = cfg
-                assert(options.url, "rpc fallback source requires a 'url' (the JSON-RPC endpoint)")
+            case 'rpc':
                 // Lazy: this is the only point that touches the optional @subsquid/solana-rpc peer.
-                // Unlike a standalone RPC source, a fallback member must never wait forever on a
-                // request: a hung request would never error (so never fail over) and would hold one of
-                // the client's capacity slots for good. Default a request timeout unless set explicitly.
-                let requestTimeout = options.requestTimeout ?? DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS
-                // Retry what fails fast, so a dropped connection does not cost a failover; never a
-                // timeout, which already cost `requestTimeout` and would delay the failover as much again.
-                let retryAttempts = options.retryAttempts ?? DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS
-                let retryTimeouts = options.retryTimeouts ?? false
-                // Pause long enough for a rate limit to clear: see DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE.
-                let retrySchedule = options.retrySchedule ?? [...DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE]
-                return loadRpcStream().solanaRpcStream({
-                    ...options,
-                    requestTimeout,
-                    retryAttempts,
-                    retryTimeouts,
-                    retrySchedule,
-                    fields,
-                    requests,
-                })
-            }
+                return loadRpcStream().solanaRpcStream({...rpcOptions(cfg), fields, requests})
             case 'custom':
                 return cfg.buildSource(fields, requests)
         }
@@ -185,20 +146,9 @@ export class SolanaFallbackDataSourceBuilder<F extends FieldSelection = {}> exte
 
     /** Build the fallback data source. Requires at least one downstream source. */
     build(): FallbackDataSource<Block<F>> {
-        assert(this.downstream.length > 0, 'No downstream sources — call setDownstreamSources([...])')
-
         let fields = this.fields as F
         let requests = this.getRequests()
-
-        let ranked: RankedSource<Block<F>>[] = this.downstream.map((cfg, i) => {
-            let source = this.buildDownstream(cfg, fields, requests)
-            let probeCapability =
-                this.capabilityProbe === false
-                    ? undefined
-                    : makeCapabilityProbe(source, this.capabilityProbe === true ? undefined : this.capabilityProbe)
-            return {name: cfg.name ?? `${cfg.type}-${i}`, source, probeCapability}
-        })
-
-        return new FallbackDataSource<Block<F>>({sources: ranked, getBlockRef: solanaBlockRef, policy: this.policy})
+        let sources = rankSources(this.downstream, (cfg) => this.buildDownstream(cfg, fields, requests), this.capabilityProbe)
+        return new FallbackDataSource<Block<F>>({sources, getBlockRef: solanaBlockRef, policy: this.policy})
     }
 }
