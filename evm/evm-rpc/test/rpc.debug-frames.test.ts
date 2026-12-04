@@ -417,6 +417,33 @@ describe('selfdestruct frames from revm-based tracers', () => {
         }
     })
 
+    // Ethereum mainnet 26486365 (squid-sdk#681): selfdestructs that repeat an
+    // earlier one after the account was funded again are genuine, and the block
+    // must pass even when the upstream serves no opcode trace at all. Reject mode
+    // needs the whole block for its transaction root, so it is left out.
+    it('accepts a repeat after a credit without an opcode trace', async () => {
+        let recorded = readSelfdestructFixture('complete/mainnet-refilled-repeat.json')
+        let block = recorded.block
+        let number = parseInt(block.number)
+
+        for (let mode of ['off', 'observe'] as const) {
+            let client = new MockRpcClient()
+            client.setFixture('eth_chainId', undefined, getChainId('ethereum'))
+            client.setFixture('eth_getBlockByNumber', [toQty(number), true], block)
+            client.setFixture(
+                'debug_traceBlockByNumber',
+                [toQty(number), TRACE_CONFIG],
+                [{txHash: recorded.transactionHash, result: recorded.trace}]
+            )
+
+            let blocks = await fetchRecordedBlock(client, number, mode)
+
+            expect(blocks[0]._isInvalid, `${mode}: ${blocks[0]._errorMessage}`).toBeFalsy()
+            expect(blocks[0].debugFrames?.[0]?.result, mode).toEqual(recorded.trace)
+            expect(logWarn, mode).not.toHaveBeenCalled()
+        }
+    })
+
     // A contract created and destroyed in one transaction burns its balance. The
     // events come from a local replay of the recorded constructor.
     it('keeps a burned balance of a contract created in the transaction in every mode', async () => {
