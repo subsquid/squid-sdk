@@ -1,6 +1,13 @@
 # Change Log - @subsquid/evm-processor
 
-This log was last generated on Wed, 11 Nov 2026 17:34:29 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+
+## 1.31.0
+Fri, 04 Dec 2026 12:09:43 GMT
+
+### Minor changes
+
+- add `filterLogsOnNode` RPC ingestion setting: fetch finalized blocks of logs-only requests with filtered `eth_getLogs`, skipping blocks without matching logs; split `eth_getLogs` ranges on common provider block-range limit errors
 
 ## 1.30.3
 Wed, 11 Nov 2026 17:34:29 GMT

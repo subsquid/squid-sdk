@@ -2,6 +2,18 @@
   "name": "@subsquid/util-internal-ingest-cli",
   "entries": [
     {
+      "version": "0.2.2",
+      "tag": "@subsquid/util-internal-ingest-cli_v0.2.2",
+      "date": "Fri, 04 Dec 2026 12:09:43 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "the Prometheus registry is exposed to subclasses for their own metrics"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.1",
       "tag": "@subsquid/util-internal-ingest-cli_v0.2.1",
       "date": "Mon, 11 May 2026 05:34:26 GMT",

@@ -1,13 +1,14 @@
 import {Logger} from '@subsquid/logger'
 import {CallOptions, RpcClient, RpcError} from '@subsquid/rpc-client'
 import {RpcErrorInfo} from '@subsquid/rpc-client/lib/interfaces'
-import {groupBy, last} from '@subsquid/util-internal'
+import {assertNotNull, groupBy, last, maybeLast} from '@subsquid/util-internal'
 import {assertIsValid, BlockConsistencyError, trimInvalid} from '@subsquid/util-internal-ingest-tools'
 import {FiniteRange, rangeToArray, SplitRequest} from '@subsquid/util-internal-range'
 import {array, DataValidationError, GetSrcType, nullable, Validator} from '@subsquid/util-internal-validation'
 import assert from 'assert'
 import {Bytes, Bytes32, Qty} from '../interfaces/base'
 import {isEmpty} from '../mapping/schema'
+import {LogFilter, matchesLogFilter, NodeLogFilterPlan} from './log-filter'
 import {
     Block,
     DataRequest,
@@ -151,6 +152,74 @@ export class Rpc {
             1
         )
         return this.addColdRequestedData(blocks, req.request, 1)
+    }
+
+    /**
+     * Fetches only the blocks of a finalized range that have logs matching `plan`,
+     * found with filtered `eth_getLogs`, plus the last block of the range.
+     *
+     * Unlike {@link getColdSplit}, nothing confirms that the node returned all matching logs:
+     * the logs bloom check is impossible on filtered results.
+     *
+     * @returns the blocks with matching logs, with all requested data, and,
+     * when it has no matching logs, the last block of the range as `end`,
+     * with nothing but its header
+     */
+    async getFilteredColdSplit(
+        req: SplitRequest<DataRequest>,
+        plan: NodeLogFilterPlan
+    ): Promise<{blocks: Block[], end?: Block}> {
+        let {from, to} = req.range
+        let withTransactions = req.request.transactions ?? false
+
+        for (let attempt = 1; ; attempt++) {
+            let logs = await this.getFilteredLogs(from, to, plan.filters)
+            let logsByHeight = groupBy(logs, log => qty2Int(log.blockNumber))
+            let heights = [...logsByHeight.keys()].sort((a, b) => a - b)
+            let endHasLogs = maybeLast(heights) === to
+            let numbers = endHasLogs ? heights : heights.concat([to])
+
+            let fetched = await this.getColdBlockBatch(numbers, withTransactions, 1)
+            let end = endHasLogs ? undefined : fetched.pop()
+            let blocks = fetched
+
+            let matchingLogs = blocks.map(block => assertNotNull(logsByHeight.get(block.height)))
+            let blockLogs = matchingLogs
+            if (req.request.logs && plan.allBlockLogs) {
+                // the `transactionLogs` relation needs all logs of the block
+                blockLogs = await Promise.all(blocks.map(block => this.getLogs(block.height, block.height)))
+            }
+
+            let mismatch = blocks.find((block, i) => {
+                return matchingLogs[i].some(log => log.blockHash !== block.hash)
+                    || blockLogs[i].some(log => log.blockHash !== block.hash)
+            })
+            if (mismatch) {
+                if (attempt < 10) continue
+                throw new BlockConsistencyError(mismatch, 'eth_getLogs returned logs of another block')
+            }
+
+            if (req.request.logs) {
+                blocks.forEach((block, i) => block.logs = blockLogs[i])
+            }
+
+            if (blocks.length > 0) {
+                blocks = await this.addColdRequestedData(blocks, {...req.request, logs: false}, 1)
+            }
+
+            return {blocks, end}
+        }
+    }
+
+    private async getFilteredLogs(from: number, to: number, filters: LogFilter[]): Promise<Log[]> {
+        let results = await Promise.all(filters.map(filter => this.getLogs(from, to, filter)))
+        if (results.length == 1) return sortLogs(results[0])
+        // filters may overlap
+        let logs = new Map<string, Log>()
+        for (let log of results.flat()) {
+            logs.set(`${log.blockHash}:${qty2Int(log.logIndex)}`, log)
+        }
+        return sortLogs([...logs.values()])
     }
 
     private async addColdRequestedData(blocks: Block[], req: DataRequest, depth: number): Promise<Block[]> {
@@ -339,10 +408,14 @@ if (receipt == null || receipt.blockHash !== block.hash || receipt.transactionHa
         }
     }
 
-    getLogs(from: number, to: number): Promise<Log[]> {
+    /**
+     * Fetches the logs of a block range, all of them or only those matching `filter`
+     */
+    getLogs(from: number, to: number, filter?: LogFilter): Promise<Log[]> {
         return this.call('eth_getLogs', [{
             fromBlock: toQty(from),
-            toBlock: toQty(to)
+            toBlock: toQty(to),
+            ...filter
         }], {
             validateResult: getResultValidator(array(Log)),
             validateError: info => {
@@ -357,7 +430,10 @@ if (receipt == null || receipt.blockHash !== block.hash || receipt.transactionHa
                 }
 
                 if (range.from == from && from <= range.to && to > range.to) {
-                    let result = await Promise.all([this.getLogs(range.from, range.to), this.getLogs(range.to + 1, to)])
+                    let result = await Promise.all([
+                        this.getLogs(range.from, range.to, filter),
+                        this.getLogs(range.to + 1, to, filter)
+                    ])
                     return result[0].concat(result[1])
                 } else {
                     this.log?.warn(
@@ -366,7 +442,8 @@ if (receipt == null || receipt.blockHash !== block.hash || receipt.transactionHa
                     )
 
                     let result = await Promise.all(rangeToArray({from, to}).map(n => this.getLogsByReceipts(n)))
-                    return result.flat()
+                    let logs = result.flat()
+                    return filter ? logs.filter(log => matchesLogFilter(log, filter)) : logs
                 }
             }
             throw err
@@ -821,6 +898,12 @@ function isLogsResponseTooBigError(err: unknown) {
     if (/query returned more than/i.test(err.message)) return true
     if (/response is too big/i.test(err.message)) return true
     if (/query exceeds max results/i.test(err.message)) return true
+    if (/log response size exceeded/i.test(err.message)) return true
+    // caps on the block span of a query
+    if (/exceeds? (the )?max(imum)? block range/i.test(err.message)) return true
+    if (/block range (is )?too (large|wide)/i.test(err.message)) return true
+    if (/limited to an? [\d,]+ (blocks? )?range/i.test(err.message)) return true
+    if (/up to an? [\d,]+ block range/i.test(err.message)) return true
     return false
 }
 
@@ -828,6 +911,7 @@ function asTryAnotherRangeError(err: unknown): FiniteRange | undefined {
     if (!(err instanceof RpcError)) return
     
     let m = /try with this block range \[(0x[0-9a-f]+), (0x[0-9a-f]+)]/i.exec(err.message)
+        ?? /this block range should work: \[(0x[0-9a-f]+), (0x[0-9a-f]+)]/i.exec(err.message)
     if (m != null) {
         let from = qty2Int(m[1])
         let to = qty2Int(m[2])
@@ -842,6 +926,11 @@ function asTryAnotherRangeError(err: unknown): FiniteRange | undefined {
     }
 
     return undefined
+}
+
+
+function sortLogs(logs: Log[]): Log[] {
+    return logs.sort((a, b) => qty2Int(a.blockNumber) - qty2Int(b.blockNumber) || qty2Int(a.logIndex) - qty2Int(b.logIndex))
 }
 
 
