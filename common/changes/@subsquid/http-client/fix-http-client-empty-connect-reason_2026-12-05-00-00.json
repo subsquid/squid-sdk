@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/http-client",
+      "comment": "a connection that fails on every address the host resolves to is reported as `request to <url> failed, reason: connect <code> on every address the host resolves to` instead of with an empty reason",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/http-client"
+}
