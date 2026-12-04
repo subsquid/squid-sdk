@@ -2,6 +2,26 @@
   "name": "@subsquid/hyperliquid-archive-recovery",
   "entries": [
     {
+      "version": "0.2.0",
+      "tag": "@subsquid/hyperliquid-archive-recovery_v0.2.0",
+      "date": "Fri, 04 Dec 2026 17:01:24 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "`GatewayRangeStream` is replaced by `RawGateway`, a bounded reader over @subsquid/hyperliquid-gateway-client with raw text from rpc-client; no direct `ws` dependency"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/hyperliquid-gateway-client\" from `^0.0.0` to `0.1.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.20.0` to `4.21.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.0",
       "tag": "@subsquid/hyperliquid-archive-recovery_v0.1.0",
       "date": "Fri, 04 Dec 2026 12:09:43 GMT",

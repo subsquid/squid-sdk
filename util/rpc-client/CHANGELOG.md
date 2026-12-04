@@ -1,6 +1,13 @@
 # Change Log - @subsquid/rpc-client
 
-This log was last generated on Wed, 02 Dec 2026 11:59:07 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+
+## 4.21.0
+Fri, 04 Dec 2026 17:01:24 GMT
+
+### Minor changes
+
+- opt-in `raw` subscriptions: `onMessage` also gets each notification's `result` as the exact text received, before `fixUnsafeIntegers` (WebSocket only; a notification inside a batch frame goes to `onError`)
 
 ## 4.20.0
 Wed, 02 Dec 2026 11:59:07 GMT

@@ -2,6 +2,26 @@
   "name": "@subsquid/evm-rpc",
   "entries": [
     {
+      "version": "0.5.1",
+      "tag": "@subsquid/evm-rpc_v0.5.1",
+      "date": "Fri, 04 Dec 2026 17:01:24 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "A selfdestruct frame that repeats an earlier movement of its executing account is no longer suspected of being a stale tracer entry when that account was credited after the movement, so such blocks are accepted without an opcode trace (#681)"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.20.0` to `4.21.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.20.0` to `4.21.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.5.0",
       "tag": "@subsquid/evm-rpc_v0.5.0",
       "date": "Tue, 01 Dec 2026 16:59:53 GMT",

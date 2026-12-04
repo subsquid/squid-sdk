@@ -2,6 +2,31 @@
   "name": "@subsquid/hyperliquid-fills-data-service",
   "entries": [
     {
+      "version": "0.1.0",
+      "tag": "@subsquid/hyperliquid-fills-data-service_v0.1.0",
+      "date": "Fri, 04 Dec 2026 17:01:24 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "a block missing from the gateway stream fails the stream, which then restarts from the head, instead of being served as an empty block timestamped 1970"
+          }
+        ],
+        "minor": [
+          {
+            "comment": "reads the gateway through @subsquid/hyperliquid-gateway-client: a lagging consumer costs a resubscribe instead of dropped blocks; --gateway-block-queue-size (default now 1000) is the lag before the resubscribe"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.20.0` to `4.21.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/hyperliquid-gateway-client\" from `^0.0.0` to `0.1.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.0.4",
       "tag": "@subsquid/hyperliquid-fills-data-service_v0.0.4",
       "date": "Tue, 10 Nov 2026 07:49:45 GMT",

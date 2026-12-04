@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-fills-ingest
 
-This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+
+## 0.1.1
+Fri, 04 Dec 2026 17:01:24 GMT
+
+### Patches
+
+- gateway rescues read through the shared gateway client
 
 ## 0.1.0
 Fri, 04 Dec 2026 12:09:43 GMT

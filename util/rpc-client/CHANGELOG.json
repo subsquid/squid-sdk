@@ -2,6 +2,18 @@
   "name": "@subsquid/rpc-client",
   "entries": [
     {
+      "version": "4.21.0",
+      "tag": "@subsquid/rpc-client_v4.21.0",
+      "date": "Fri, 04 Dec 2026 17:01:24 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "opt-in `raw` subscriptions: `onMessage` also gets each notification's `result` as the exact text received, before `fixUnsafeIntegers` (WebSocket only; a notification inside a batch frame goes to `onError`)"
+          }
+        ]
+      }
+    },
+    {
       "version": "4.20.0",
       "tag": "@subsquid/rpc-client_v4.20.0",
       "date": "Wed, 02 Dec 2026 11:59:07 GMT",

@@ -1,6 +1,17 @@
 # Change Log - @subsquid/hyperliquid-fills-data-service
 
-This log was last generated on Tue, 10 Nov 2026 07:49:45 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+
+## 0.1.0
+Fri, 04 Dec 2026 17:01:24 GMT
+
+### Minor changes
+
+- reads the gateway through @subsquid/hyperliquid-gateway-client: a lagging consumer costs a resubscribe instead of dropped blocks; --gateway-block-queue-size (default now 1000) is the lag before the resubscribe
+
+### Patches
+
+- a block missing from the gateway stream fails the stream, which then restarts from the head, instead of being served as an empty block timestamped 1970
 
 ## 0.0.4
 Tue, 10 Nov 2026 07:49:45 GMT

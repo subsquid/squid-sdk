@@ -1,6 +1,13 @@
 # Change Log - @subsquid/evm-rpc
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+
+## 0.5.1
+Fri, 04 Dec 2026 17:01:24 GMT
+
+### Patches
+
+- A selfdestruct frame that repeats an earlier movement of its executing account is no longer suspected of being a stale tracer entry when that account was credited after the movement, so such blocks are accepted without an opcode trace (#681)
 
 ## 0.5.0
 Tue, 01 Dec 2026 16:59:53 GMT

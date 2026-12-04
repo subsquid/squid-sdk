@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-archive-recovery
 
-This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+
+## 0.2.0
+Fri, 04 Dec 2026 17:01:24 GMT
+
+### Minor changes
+
+- `GatewayRangeStream` is replaced by `RawGateway`, a bounded reader over @subsquid/hyperliquid-gateway-client with raw text from rpc-client; no direct `ws` dependency
 
 ## 0.1.0
 Fri, 04 Dec 2026 12:09:43 GMT

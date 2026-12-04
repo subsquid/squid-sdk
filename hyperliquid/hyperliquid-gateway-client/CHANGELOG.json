@@ -1,0 +1,25 @@
+{
+  "name": "@subsquid/hyperliquid-gateway-client",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "tag": "@subsquid/hyperliquid-gateway-client_v0.1.0",
+      "date": "Fri, 04 Dec 2026 17:01:24 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "new: lossless reader of hyperliquid-gateway-proxy block subscriptions, shared by the Hyperliquid data services and ingests"
+          },
+          {
+            "comment": "`raw` option: each block also carries its notification's `result` as the exact text received"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.20.0` to `4.21.0`"
+          }
+        ]
+      }
+    }
+  ]
+}
