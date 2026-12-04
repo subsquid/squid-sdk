@@ -1,6 +1,6 @@
 import {Logger, LogLevel} from '@subsquid/logger'
 import {RpcClient} from '@subsquid/rpc-client'
-import {AsyncQueue, ensureError, last, maybeLast, Throttler, wait} from '@subsquid/util-internal'
+import {AsyncQueue, ensureError, last, maybeLast, Throttler, wait, weakMemo} from '@subsquid/util-internal'
 import {
     BlockConsistencyError,
     BlockHeader as Head,
@@ -27,12 +27,34 @@ import assert from 'assert'
 import {Bytes32} from '../interfaces/base'
 import {DataRequest} from '../interfaces/data-request'
 import {Block} from '../mapping/entities'
+import {getNodeLogFilterPlan, NodeLogFilterPlan} from './log-filter'
 import {mapBlock} from './mapping'
 import {MappingRequest, toMappingRequest} from './request'
 import {Rpc, RpcValidationFlags} from './rpc'
 
 
 const NO_REQUEST = toMappingRequest()
+
+
+function addFinalityHint(err: unknown): never {
+    if (isDataConsistencyError(err)) {
+        err.message += '. Perhaps finality confirmation was not large enough'
+    }
+    throw err
+}
+
+
+const headerOnly = weakMemo((req: MappingRequest): MappingRequest => {
+    return {
+        ...req,
+        transactionList: false,
+        logList: false,
+        logs: false,
+        receipts: false,
+        traces: false,
+        stateDiffs: false
+    }
+})
 
 
 export interface EvmRpcDataSourceOptions {
@@ -45,7 +67,19 @@ export interface EvmRpcDataSourceOptions {
     debugTraceTimeout?: string
     log?: Logger
     validationFlags?: RpcValidationFlags
+    filterLogsOnNode?: FilterLogsOnNodeSettings
 }
+
+
+export interface FilterLogsOnNodeSettings {
+    /**
+     * Number of blocks covered by one `eth_getLogs` call
+     */
+    blockRange: number
+}
+
+
+const DEFAULT_SPLIT_SIZE = 10
 
 export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
     private rpc: Rpc
@@ -55,6 +89,7 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
     private preferTraceApi?: boolean
     private useDebugApiForStateDiffs?: boolean
     private debugTraceTimeout?: string
+    private filterLogsOnNode?: FilterLogsOnNodeSettings
     private log?: Logger
     
     constructor(options: EvmRpcDataSourceOptions) {
@@ -66,6 +101,14 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
         this.preferTraceApi = options.preferTraceApi
         this.useDebugApiForStateDiffs = options.useDebugApiForStateDiffs
         this.debugTraceTimeout = options.debugTraceTimeout
+        if (options.filterLogsOnNode) {
+            let {blockRange} = options.filterLogsOnNode
+            assert(
+                Number.isSafeInteger(blockRange) && blockRange >= 1,
+                'filterLogsOnNode.blockRange must be a positive integer'
+            )
+            this.filterLogsOnNode = options.filterLogsOnNode
+        }
     }
 
     async getFinalizedHeight(): Promise<number> {
@@ -81,11 +124,16 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
         requests: RangeRequest<DataRequest>[],
         stopOnHead?: boolean
     ): AsyncIterable<Batch<Block>> {
+        let mappingRequests = mapRangeRequestList(requests, req => this.toMappingRequest(req))
+        let splitSize = DEFAULT_SPLIT_SIZE
+        if (this.filterLogsOnNode && mappingRequests.some(req => getNodeLogFilterPlan(req.request.dataRequest))) {
+            splitSize = this.filterLogsOnNode.blockRange
+        }
         return coldIngest({
             getFinalizedHeight: () => this.getFinalizedHeight(),
             getSplit: req => this._getColdSplit(req),
-            requests: mapRangeRequestList(requests, req => this.toMappingRequest(req)),
-            splitSize: 10,
+            requests: mappingRequests,
+            splitSize,
             concurrency: Math.min(5, this.rpc.client.getConcurrency()),
             stopOnHead,
             headPollInterval: this.headPollInterval
@@ -93,14 +141,33 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
     }
 
     private async _getColdSplit(req: SplitRequest<MappingRequest>): Promise<Block[]> {
-        let rpc = this.rpc.withPriority(req.range.from)
-        let blocks = await rpc.getColdSplit(req).catch(err => {
-            if (isDataConsistencyError(err)) {
-                err.message += '. Perhaps finality confirmation was not large enough'
+        if (this.filterLogsOnNode) {
+            let plan = getNodeLogFilterPlan(req.request.dataRequest)
+            if (plan) return this.getFilteredColdSplit(req, plan)
+            // the split may be larger than usual, when other requests allow filtering
+            let blocks: Block[] = []
+            for (let range of splitRange(DEFAULT_SPLIT_SIZE, req.range)) {
+                blocks.push(...await this.getUnfilteredColdSplit({range, request: req.request}))
             }
-            throw err
-        })
+            return blocks
+        }
+        return this.getUnfilteredColdSplit(req)
+    }
+
+    private async getUnfilteredColdSplit(req: SplitRequest<MappingRequest>): Promise<Block[]> {
+        let rpc = this.rpc.withPriority(req.range.from)
+        let blocks = await rpc.getColdSplit(req).catch(addFinalityHint)
         return blocks.map(b => mapBlock(b, req.request))
+    }
+
+    private async getFilteredColdSplit(req: SplitRequest<MappingRequest>, plan: NodeLogFilterPlan): Promise<Block[]> {
+        let rpc = this.rpc.withPriority(req.range.from)
+        let {blocks, end} = await rpc.getFilteredColdSplit(req, plan).catch(addFinalityHint)
+        let result = blocks.map(b => mapBlock(b, req.request))
+        if (end) {
+            result.push(mapBlock(end, headerOnly(req.request)))
+        }
+        return result
     }
 
     private toMappingRequest(req?: DataRequest): MappingRequest {
