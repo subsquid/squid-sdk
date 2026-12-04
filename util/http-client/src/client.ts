@@ -313,7 +313,9 @@ export class HttpClient {
     }
 
     private async performRequest(req: FetchRequest): Promise<HttpResponse> {
-        let res = await nodeFetch.request(req.url, req)
+        let res = await nodeFetch.request(req.url, req).catch((err) => {
+            throw nameEmptyConnectFailure(err)
+        })
         this.afterResponseHeaders(req, res.url, res.status, res.headers)
         let httpResponse
         if (req.stream && res.ok) {
@@ -549,3 +551,25 @@ export function asRetryAfterPause(res: HttpResponse | Error): number | undefined
 }
 
 const HTTP_DATE_REGEX = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+
+
+/**
+ * Fill in the reason of a connection that failed on every address the host resolves to.
+ *
+ * With `autoSelectFamily` (Node's default since 20), such a failure is an `AggregateError` with an
+ * empty message; node-fetch keeps only its code and builds `request to <url> failed, reason: `
+ * from that empty message, so the log says nothing about what happened. The code (`ETIMEDOUT`,
+ * `ECONNREFUSED`, …) is still on the error: name it in the message.
+ */
+function nameEmptyConnectFailure(err: unknown): unknown {
+    if (
+        nodeFetch.isLoaded &&
+        err instanceof nodeFetch.FetchError &&
+        err.type == 'system' &&
+        err.message.endsWith('reason: ')
+    ) {
+        let code = err.code ?? 'error'
+        err.message += `connect ${code} on every address the host resolves to`
+    }
+    return err
+}
