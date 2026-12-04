@@ -15,7 +15,7 @@ runProgram(async () => {
     let program = new Command()
     program.description('Hot block data service for Hyperliquid fills')
     program.requiredOption('--gateway-proxy <url>', 'Hyperliquid gateway proxy URL')
-    program.option('--gateway-block-queue-size <number>', 'Max queue size of gateway subscription', positiveInt, 10)
+    program.option('--gateway-block-queue-size <number>', 'Blocks buffered for a lagging consumer before the gateway subscription is reopened after them', positiveInt, 1000)
     program.option('--gateway-subscription-timeout <ms>', 'Max timeout of gateway subscription', positiveInt, 10000)
     program.option('--gateway-staleness-threshold <ms>', 'Block age above which the gateway subscription counts as stale', positiveInt, 60000)
     program.option('--gateway-staleness-timeout <ms>', 'How long a stale subscription may fail to catch up before it is reopened', positiveInt, 60000)

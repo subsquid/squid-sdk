@@ -13,7 +13,8 @@
   ],
   "scripts": {
     "build": "rm -rf lib && tsc",
-    "start": "node lib/main.js"
+    "start": "node lib/main.js",
+    "test": "vitest --run"
   },
   "dependencies": {
     "commander": "^11.1.0",
@@ -29,10 +30,12 @@
     "@subsquid/util-internal-validation": "^0.9.0",
     "@subsquid/util-internal-data-source": "^0.0.0",
     "@subsquid/util-internal-range": "^0.3.0",
-    "@subsquid/util-internal-json": "^1.2.5"
+    "@subsquid/util-internal-json": "^1.2.5",
+    "@subsquid/hyperliquid-gateway-client": "^0.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",
-    "typescript": "5.5.4"
+    "typescript": "5.5.4",
+    "vitest": "4.1.5"
   }
 }

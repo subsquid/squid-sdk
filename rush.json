@@ -737,6 +737,12 @@
       "versionPolicyName": "docker"
     },
     {
+      "packageName": "@subsquid/hyperliquid-gateway-client",
+      "projectFolder": "hyperliquid/hyperliquid-gateway-client",
+      "shouldPublish": true,
+      "versionPolicyName": "docker"
+    },
+    {
       "packageName": "@subsquid/hyperliquid-archive-recovery",
       "projectFolder": "hyperliquid/hyperliquid-archive-recovery",
       "shouldPublish": true,
