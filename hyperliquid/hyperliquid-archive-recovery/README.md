@@ -10,9 +10,13 @@ resync from upstream finds them there.
 - `LayeredReader`: the source order above over two buckets in upstream layout, with the modes
   `off` (upstream only: a gap fails the request), `persist` (also rescue into the raw bucket in
   the background) and `serve` (also serve from the raw bucket).
-- `GatewayRangeStream`: lossless, bounded reader of a `hyperliquid-gateway-proxy` subscription.
-  Keeps each block's JSON text byte for byte; pauses the socket instead of dropping blocks;
-  reopens a failed or silent subscription after the last block delivered.
+- `RawGateway`: blocks `from..to` of a `hyperliquid-gateway-proxy` subscription (options:
+  `subscribe`, `notification`, `unsubscribe` method names and `blockNumber`), each with its JSON
+  text byte for byte. Built on `GatewayStream` of `@subsquid/hyperliquid-gateway-client`, so it
+  is lossless: a slow reader costs a resubscribe after the last buffered block, and a failed or
+  silent subscription is reopened after the last block delivered, up to `maxFailures` in a row.
+  A failure before a stream's first block fails it at once. Each stream has its own connection,
+  closed when it ends.
 - `Recovery`: runs at most one rescue job in the background and decides when one may start: a
   proven gap at once, a missing next file only after upstream has delivered nothing new for a
   delay. Requests never wait for a job. A job whose data failed validation keeps failing the

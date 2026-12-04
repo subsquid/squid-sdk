@@ -6,6 +6,10 @@ import assert from 'assert'
 export interface GatewayBlock<T> {
     number: number
     value: T
+    /**
+     * The notification's `result` exactly as received; with the `raw` option only
+     */
+    raw?: string
 }
 
 
@@ -67,6 +71,10 @@ export interface GatewayStreamOptions<T> {
      * Pause before reopening a failed subscription. Default: 2 s.
      */
     retryDelay?: number
+    /**
+     * Also deliver each block's `result` as the exact text received (`GatewayBlock.raw`)
+     */
+    raw?: boolean
     onResubscribe?: (reason: ResubscribeReason) => void
     log?: Logger
 }
@@ -177,11 +185,14 @@ export class GatewayStream<T> {
             current = sub
             silence.start()
 
-            let onMessage = (result: unknown) => {
+            let onMessage = (result: unknown, raw?: string) => {
                 if (closed) return
 
                 if (result == null) {
                     return fail(new GatewayError('unexpected end of subscription'))
+                }
+                if (this.options.raw && raw == null) {
+                    return fail(new GatewayError('notification without its raw text'))
                 }
 
                 let value: T
@@ -235,7 +246,7 @@ export class GatewayStream<T> {
                     return
                 }
 
-                buffer.push({number, value})
+                buffer.push(this.options.raw ? {number, value, raw} : {number, value})
                 next = number + 1
                 received = true
                 failures = 0
@@ -255,6 +266,7 @@ export class GatewayStream<T> {
                 params: next == null ? [] : [next],
                 notification: this.options.notification,
                 unsubscribe: this.options.unsubscribe,
+                raw: this.options.raw,
                 onMessage,
                 onError: err => {
                     if (closed) return

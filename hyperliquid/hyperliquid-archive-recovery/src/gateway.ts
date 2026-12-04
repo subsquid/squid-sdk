@@ -1,5 +1,6 @@
+import {GatewayStream} from '@subsquid/hyperliquid-gateway-client'
 import type {Logger} from '@subsquid/logger'
-import WebSocket from 'ws'
+import {RpcClient} from '@subsquid/rpc-client'
 
 
 /**
@@ -12,231 +13,82 @@ export interface RawBlock {
 }
 
 
-export interface GatewayRangeStreamOptions {
+export interface RawGatewayOptions {
     /**
      * JSON-RPC over WebSocket endpoint of `hyperliquid-gateway-proxy`
      */
     url: string
     /**
-     * e.g. `gateway_blockFillsSubscribe`
+     * e.g. `gateway_blockFillsSubscribe`, `gateway_blockFillsNotification`, `gateway_blockFillsUnsubscribe`
      */
     subscribe: string
-    /**
-     * e.g. `gateway_blockFillsNotification`
-     */
     notification: string
+    unsubscribe: string
     /**
      * Block number of a parsed `result`
      */
     blockNumber: (result: any) => number
     /**
-     * A subscription that delivers nothing for this long while the reader waits is reopened.
-     * A subscription can go silent without closing.
+     * A subscription that delivers nothing for this long is reopened
      */
     silenceTimeoutMs?: number
     /**
-     * Consecutive attempts without a new block before the stream fails
+     * Consecutive failed subscriptions, without a new block in between, before a stream fails.
+     * A failure before a stream's first block fails it at once.
      */
     maxFailures?: number
     retryDelayMs?: number
     /**
-     * Blocks buffered before the socket is paused
+     * Blocks buffered for a slow reader before the subscription is reopened after them
      */
-    highWaterMark?: number
+    bufferSize?: number
     log?: Logger
 }
 
 
-export class GatewayError extends Error {
-    get name(): string {
-        return 'GatewayError'
-    }
-}
-
-
 /**
- * Lossless, bounded reader of a gateway block subscription.
+ * The gateway's blocks with their raw text, for rescues: the shared lossless gateway stream,
+ * bounded and with a limited number of retries.
  *
- * Unlike the hotblocks client it never drops a block: a slow reader pauses the socket. A
- * subscription that fails or goes silent is reopened after the last block delivered.
+ * Each stream has its own connection, closed when the stream ends, so nothing of a failed
+ * rescue (a subscribe call still waiting on an unreachable gateway) outlives it. Only the
+ * number and the raw text of a block are kept.
  */
-export class GatewayRangeStream {
-    private silenceTimeoutMs: number
-    private maxFailures: number
-    private retryDelayMs: number
-    private highWaterMark: number
-
-    constructor(private options: GatewayRangeStreamOptions) {
-        this.silenceTimeoutMs = options.silenceTimeoutMs ?? 120_000
-        this.maxFailures = options.maxFailures ?? 5
-        this.retryDelayMs = options.retryDelayMs ?? 5_000
-        this.highWaterMark = options.highWaterMark ?? 1000
-    }
+export class RawGateway {
+    constructor(private options: RawGatewayOptions) {}
 
     /**
      * Blocks `from..to` in order, each exactly once. Without `to` the stream follows the head
      * until the reader stops.
      */
     async *stream(from: number, to?: number, signal?: AbortSignal): AsyncIterable<RawBlock[]> {
-        let next = from
-        let failures = 0
-        while (to == null || next <= to) {
-            signal?.throwIfAborted()
-            try {
-                for await (let batch of this.subscribeOnce(next, to, signal)) {
-                    next = batch[batch.length - 1].number + 1
-                    failures = 0
-                    yield batch
-                }
-                if (to != null && next > to) return
-                throw new GatewayError('subscription ended before the requested range')
-            } catch (err: any) {
-                if (signal?.aborted) throw err
-                failures += 1
-                if (failures >= this.maxFailures) throw err
-                this.options.log?.warn(
-                    {err, next, failures},
-                    `gateway subscription failed, reopening from ${next}`
-                )
-                await sleep(this.retryDelayMs, signal)
-            }
-        }
-    }
-
-    private async *subscribeOnce(from: number, to: number | undefined, signal?: AbortSignal): AsyncIterable<RawBlock[]> {
-        let ws = new WebSocket(this.options.url)
-        let queue: RawBlock[] = []
-        let error: Error | undefined
-        let done = false
-        let paused = false
-        let next = from
-        let notify: (() => void) | undefined
-        let timer: any
-
-        let wake = () => {
-            let cb = notify
-            notify = undefined
-            cb?.()
-        }
-
-        let fail = (err: Error) => {
-            if (error == null && !done) error = err
-            wake()
-        }
-
-        let onAbort = () => fail(signal!.reason ?? new Error('aborted'))
-        signal?.addEventListener('abort', onAbort)
-
-        ws.on('open', () => {
-            ws.send(JSON.stringify({
-                jsonrpc: '2.0',
-                id: 1,
-                method: this.options.subscribe,
-                params: [from]
-            }))
+        let {options} = this
+        let client = new RpcClient({
+            url: options.url,
+            requestTimeout: 30_000,
+            retryAttempts: 3,
+            log: options.log ?? null
         })
-
-        ws.on('message', (data: WebSocket.RawData) => {
-            if (done || error) return
-            let text = data.toString()
-            let msg: any
-            try {
-                msg = JSON.parse(text)
-            } catch (err: any) {
-                return fail(new GatewayError(`invalid JSON-RPC message: ${err.message}`))
-            }
-            if (msg.method !== this.options.notification) {
-                if (msg.error != null) {
-                    return fail(new GatewayError(`subscription rejected: ${JSON.stringify(msg.error)}`))
-                }
-                return // subscription id
-            }
-            let result = msg.params?.result
-            let raw = extractResult(text)
-            if (result == null || raw == null) {
-                return fail(new GatewayError('notification without a result'))
-            }
-            let number = this.options.blockNumber(result)
-            if (!Number.isSafeInteger(number)) {
-                return fail(new GatewayError(`notification without a block number: ${JSON.stringify(number)}`))
-            }
-            if (number < next) return // replayed after a reopen
-            if (number > next) {
-                return fail(new GatewayError(`gateway skipped blocks ${next}..${number - 1}`))
-            }
-            queue.push({number, raw})
-            next += 1
-            if (to != null && number >= to) {
-                done = true
-            } else if (queue.length >= this.highWaterMark && !paused) {
-                paused = true
-                ws.pause()
-            }
-            wake()
+        let gateway = new GatewayStream<number>({
+            client,
+            subscribe: options.subscribe,
+            notification: options.notification,
+            unsubscribe: options.unsubscribe,
+            parse: result => options.blockNumber(result),
+            blockNumber: number => number,
+            raw: true,
+            subscriptionTimeout: options.silenceTimeoutMs ?? 120_000,
+            maxFailures: options.maxFailures ?? 5,
+            retryDelay: options.retryDelayMs ?? 5_000,
+            blockBufferSize: options.bufferSize ?? 1000,
+            log: options.log
         })
-
-        ws.on('error', err => fail(err))
-        ws.on('close', () => fail(new GatewayError('connection closed')))
-
         try {
-            while (true) {
-                if (queue.length > 0) {
-                    let batch = queue
-                    queue = []
-                    if (paused) {
-                        paused = false
-                        ws.resume()
-                    }
-                    yield batch
-                    continue
-                }
-                if (done) return
-                if (error) throw error
-                await new Promise<void>(resolve => {
-                    notify = resolve
-                    timer = setTimeout(() => {
-                        fail(new GatewayError(`no block for ${this.silenceTimeoutMs} ms`))
-                    }, this.silenceTimeoutMs)
-                })
-                clearTimeout(timer)
+            for await (let batch of gateway.stream(from, to, signal)) {
+                yield batch.map(b => ({number: b.number, raw: b.raw!}))
             }
         } finally {
-            clearTimeout(timer)
-            signal?.removeEventListener('abort', onAbort)
-            done = true
-            ws.removeAllListeners('message')
-            ws.on('error', () => {})
-            ws.terminate()
+            client.close()
         }
     }
-}
-
-
-/**
- * The `result` of a jsonrpsee notification
- * `{"jsonrpc":"2.0","method":...,"params":{"subscription":...,"result":<RAW>}}`, as text.
- */
-export function extractResult(text: string): string | undefined {
-    let start = text.indexOf('"result":')
-    let end = text.lastIndexOf('}')
-    end = text.lastIndexOf('}', end - 1)
-    if (start < 0 || end <= start) return
-    let raw = text.slice(start + '"result":'.length, end).trim()
-    if (!raw.startsWith('{') || !raw.endsWith('}')) return
-    return raw
-}
-
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-        let timer = setTimeout(() => {
-            signal?.removeEventListener('abort', onAbort)
-            resolve()
-        }, ms)
-        let onAbort = () => {
-            clearTimeout(timer)
-            reject(signal!.reason)
-        }
-        signal?.addEventListener('abort', onAbort, {once: true})
-    })
 }

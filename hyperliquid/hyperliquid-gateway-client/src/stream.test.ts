@@ -41,7 +41,12 @@ function fakeClient(behave: (sub: Sub, attempt: number) => void = () => {}) {
                 from: req.params[0],
                 closed: false,
                 send: result => setTimeout(() => {
-                    if (!sub.closed) req.onMessage(result)
+                    if (sub.closed) return
+                    if (req.raw) {
+                        req.onMessage(result, result == null ? undefined : JSON.stringify(result))
+                    } else {
+                        req.onMessage(result)
+                    }
                 }, 0),
                 sendNow: result => req.onMessage(result),
                 error: err => setTimeout(() => {
@@ -294,6 +299,30 @@ describe('GatewayStream', () => {
         let g = gateway(client, {retryDelay: 60_000})
         setTimeout(() => abort.abort(new Error('stop')), 20)
         await expect(collect(g.stream.stream(0, 5, abort.signal))).rejects.toThrow('stop')
+    })
+})
+
+
+describe('GatewayStream raw text', () => {
+    it('delivers the raw text of each block when asked', async () => {
+        let {client} = fakeClient(sub => {
+            for (let n = sub.from!; n < sub.from! + 3; n++) sub.send({n})
+        })
+        let blocks: GatewayBlock<Block>[] = []
+        for await (let batch of gateway(client, {raw: true}).stream.stream(0, 2)) blocks.push(...batch)
+        expect(blocks.map(b => b.raw)).toEqual(['{"n":0}', '{"n":1}', '{"n":2}'])
+    })
+
+    it('leaves it out otherwise', async () => {
+        let {client} = fakeClient(sub => sub.send({n: 0}))
+        for await (let batch of gateway(client).stream.stream(0, 0)) {
+            expect('raw' in batch[0]).toBe(false)
+        }
+    })
+
+    it('fails on a notification without its raw text', async () => {
+        let {client} = fakeClient(sub => sub.sendNow({n: 0}))
+        await expect(collect(gateway(client, {raw: true}).stream.stream(0, 0))).rejects.toThrow('without its raw text')
     })
 })
 

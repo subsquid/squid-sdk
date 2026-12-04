@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-gateway-client",
+      "comment": "`raw` option: each block also carries its notification's `result` as the exact text received",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-gateway-client"
+}
