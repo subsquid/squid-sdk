@@ -2019,7 +2019,9 @@ function isSelfdestructFrameType(type: unknown): boolean {
  *
  * - `incomplete`: no entry to read, `from` is zero, `to` and `value` are unset.
  * - `stale-entry`: an earlier entry was read instead, so the frame repeats a value
- *   movement that already happened in this transaction.
+ *   movement that already happened in this transaction. A movement the executing
+ *   account made is not suspect once that account was credited after it: the
+ *   credit is a newer entry, so a stale frame would carry the credit instead.
  */
 export type SelfdestructDefect =
     | {kind: 'incomplete'}
@@ -2049,6 +2051,12 @@ interface Movement {
     from: string
     to: string
     value: string
+    /**
+     * Whether the value reaches `to`. A DELEGATECALL frame reports its caller's
+     * value and a CALLCODE frame keeps it in the caller, so neither credits the
+     * account it names.
+     */
+    credits: boolean
 }
 
 
@@ -2081,17 +2089,33 @@ function recordMovement(frame: CallFrame, moved: Movement[]): void {
     moved.push({
         from: frame.from.toLowerCase(),
         to: frame.to.toLowerCase(),
-        value: frame.value
+        value: frame.value,
+        credits: !zeroValue && !isContextPreserving(frame.type)
     })
 }
 
 
-function repeatsMovement(frame: CallFrame, moved: Movement[]): boolean {
+// A stale frame carries the newest entry, so a movement of the executing account
+// followed by a credit to it cannot be what the frame read: the bot that funds an
+// existing contract with the same amount before each sweep repeats genuinely
+// (squid-sdk#681). A movement that names another account stays suspect whatever
+// the executor received.
+function repeatsMovement(frame: CallFrame, moved: Movement[], executor: string | undefined): boolean {
     if (frame.to == null || frame.value == null) return false
 
     let from = frame.from.toLowerCase()
     let to = frame.to.toLowerCase()
-    return moved.some(m => m.from === from && m.to === to && m.value === frame.value)
+    let creditedAfter = false
+    for (let j = moved.length - 1; j >= 0; j--) {
+        let m = moved[j]
+        if (m.from === from && m.to === to && m.value === frame.value) {
+            if (!creditedAfter || executor !== from) return true
+        }
+        if (m.credits && m.to === from) {
+            creditedAfter = true
+        }
+    }
+    return false
 }
 
 
@@ -2121,7 +2145,7 @@ function collectDefectiveSelfdestructs(
         if (SELFDESTRUCT_FRAME_TYPES.has(child.type)) {
             // The frame's own payload is not evidence about itself, so it joins
             // the movements only after it has been judged.
-            let defect = selfdestructDefect(child, moved)
+            let defect = selfdestructDefect(child, moved, executor?.toLowerCase())
             if (defect) {
                 found.push({
                     traceAddress: at,
@@ -2142,12 +2166,16 @@ function collectDefectiveSelfdestructs(
 }
 
 
-function selfdestructDefect(frame: CallFrame, moved: Movement[]): SelfdestructDefect | undefined {
+function selfdestructDefect(
+    frame: CallFrame,
+    moved: Movement[],
+    executor: string | undefined
+): SelfdestructDefect | undefined {
     if (isZeroAddress(frame.from) && frame.to == null && frame.value == null) {
         return {kind: 'incomplete'}
     }
 
-    if (repeatsMovement(frame, moved)) {
+    if (repeatsMovement(frame, moved, executor)) {
         return {
             kind: 'stale-entry',
             reportedFrom: frame.from.toLowerCase(),

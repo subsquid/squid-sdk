@@ -161,6 +161,7 @@ describe('findDefectiveSelfdestructs', () => {
             'devnet-out-of-gas-geth.json',
             'devnet-staticcall-anvil.json',
             'devnet-staticcall-geth.json',
+            'mainnet-refilled-repeat.json',
         ])
 
         for (let name of names) {
@@ -243,6 +244,110 @@ describe('findDefectiveSelfdestructs', () => {
             ]
         }
         expect(findDefectiveSelfdestructs(repeatOfFailedCall)).toHaveLength(1)
+    })
+
+    // An account that sent its balance away and was credited again before it
+    // selfdestructs: a stale frame would carry that credit, the newer journal
+    // entry, not the older movement. Ethereum mainnet 26486365 (squid-sdk#681)
+    // repeats three times this way; its beneficiary gains every frame's value.
+    it('clears a repeat when the executing account was credited after the movement', () => {
+        let recorded = readJson(Path.join(FIXTURES, 'complete/mainnet-refilled-repeat.json'))
+        let trace: CallFrame = recorded.trace
+        let beneficiary = recorded.beneficiary.address
+
+        let paid = (trace.calls ?? [])
+            .flatMap(call => call.type === 'SELFDESTRUCT' ? [call] : call.calls ?? [])
+            .filter(frame => frame.type === 'SELFDESTRUCT' && frame.to === beneficiary)
+            .reduce((sum, frame) => sum + BigInt(frame.value!), 0n)
+        expect(paid).toBe(BigInt(recorded.beneficiary.balanceAfter) - BigInt(recorded.beneficiary.balanceBefore))
+        for (let traceAddress of recorded.repeatedTraceAddresses) {
+            let frame = frameAt(trace, traceAddress)
+            let original = frameAt(trace, [1, 0])
+            expect([frame.from, frame.to, frame.value]).toEqual([original.from, original.to, original.value])
+        }
+
+        expect(findDefectiveSelfdestructs(trace)).toEqual([])
+    })
+
+    describe('credits that do not clear a repeat', () => {
+        const sender = '0x' + '11'.repeat(20)
+        const caller = '0x' + '22'.repeat(20)
+        const account = '0x' + 'ee'.repeat(20)
+        const receiver = '0x' + 'bb'.repeat(20)
+        const other = '0x' + 'cc'.repeat(20)
+        const value = '0x100'
+        const frame = (type: string, from: string, to: string, value: string, extra: Partial<CallFrame> = {}): CallFrame =>
+            ({type, from, to, value, input: '0x', ...extra})
+
+        // The account sends `value`, something in between may or may not credit it,
+        // and then it selfdestructs reporting the same movement.
+        function repeatAfter(between: CallFrame[], repeat = frame('SELFDESTRUCT', account, receiver, value)): CallFrame {
+            return frame('CALL', sender, caller, '0x0', {
+                calls: [frame('CALL', caller, account, '0x0', {
+                    calls: [frame('CALL', account, receiver, value), ...between, repeat]
+                })]
+            })
+        }
+
+        function staleAt(traceAddress: number[]): DefectiveSelfdestruct[] {
+            return [{
+                traceAddress,
+                executor: account,
+                defect: {kind: 'stale-entry', reportedFrom: account, reportedTo: receiver}
+            }]
+        }
+
+        it('clears a repeat after a credit with value', () => {
+            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, account, value)]))).toEqual([])
+            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, account, '0x1')]))).toEqual([])
+        })
+
+        it('keeps a repeat with no credit in between suspect', () => {
+            expect(findDefectiveSelfdestructs(repeatAfter([]))).toEqual(staleAt([0, 1]))
+            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, account, '0x0')]))).toEqual(staleAt([0, 2]))
+        })
+
+        // DELEGATECALL frames carry the caller's value and CALLCODE keeps it in the
+        // caller: neither reaches the account the frame names.
+        it('keeps a repeat suspect after a context-preserving call into the account code', () => {
+            for (let type of ['DELEGATECALL', 'CALLCODE']) {
+                let between = frame('CALL', account, other, '0x0', {calls: [frame(type, other, account, value)]})
+                expect(findDefectiveSelfdestructs(repeatAfter([between])), type).toEqual(staleAt([0, 2]))
+            }
+        })
+
+        it('keeps a repeat suspect after a credit that a failed frame undid', () => {
+            let failed = frame('CALL', account, other, '0x0', {
+                error: 'execution reverted',
+                calls: [frame('CALL', other, account, value)]
+            })
+            expect(findDefectiveSelfdestructs(repeatAfter([failed]))).toEqual(staleAt([0, 2]))
+        })
+
+        it('keeps a repeat suspect after a credit to another account than the executor', () => {
+            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, receiver, value)]))).toEqual(staleAt([0, 2]))
+        })
+
+        // A stale frame can carry another account's movement; crediting the
+        // executor does not make that movement the executor's own.
+        it('keeps a repeat of another account movement suspect', () => {
+            let tree = frame('CALL', sender, caller, '0x0', {
+                calls: [
+                    frame('CALL', caller, receiver, value),
+                    frame('CALL', caller, account, '0x0', {
+                        calls: [
+                            frame('CALL', other, account, value),
+                            frame('SELFDESTRUCT', caller, receiver, value),
+                        ]
+                    }),
+                ]
+            })
+            expect(findDefectiveSelfdestructs(tree)).toEqual([{
+                traceAddress: [1, 1],
+                executor: account,
+                defect: {kind: 'stale-entry', reportedFrom: caller, reportedTo: receiver}
+            }])
+        })
     })
 
     // A contract created and destroyed inside one transaction records its entry
@@ -402,16 +507,23 @@ describe('repairDefectiveSelfdestruct', () => {
 
     // An existing contract sweeps two equal deposits to the same account: the second
     // sweep repeats the first. reth traced it, so the opcode events follow their frames.
+    // The deposit between the sweeps already clears the frame of suspicion, so the
+    // defect is stated here to exercise the repair.
     it('confirms a legitimate repeat that a reth opcode trace reports', () => {
         let recorded = readJson(Path.join(FIXTURES, 'complete/mainnet-legitimate-repeat-reth.json'))
         let trace: CallFrame = recorded.trace
         let before = clone(trace)
 
-        let defects = findDefectiveSelfdestructs(trace)
-        expect(defects.map(d => d.traceAddress)).toEqual([recorded.traceAddress])
+        expect(findDefectiveSelfdestructs(trace)).toEqual([])
         expect(checkDebugFrameStructure(trace)).toBeUndefined()
 
-        let outcome = repairDefectiveSelfdestruct(trace, defects[0], selfdestructEvents(recorded.events))
+        let frame = frameAt(trace, recorded.traceAddress)
+        let defect: DefectiveSelfdestruct = {
+            traceAddress: recorded.traceAddress,
+            executor: frame.from.toLowerCase(),
+            defect: {kind: 'stale-entry', reportedFrom: frame.from.toLowerCase(), reportedTo: frame.to!.toLowerCase()}
+        }
+        let outcome = repairDefectiveSelfdestruct(trace, defect, selfdestructEvents(recorded.events))
 
         expect(outcome).toEqual({repair: 'confirmed'})
         expect(trace).toEqual(before)
