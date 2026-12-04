@@ -92,6 +92,33 @@ export interface RpcDataIngestionSettings {
      * Flags to switch off the data consistency checks
      */
     validationFlags?: RpcValidationFlags 
+
+    /**
+     * Ask the node for the matching logs only, with `eth_getLogs` filtered by address and topics,
+     * and fetch only the blocks that have them.
+     *
+     * By default, every block is fetched, with all its logs, and logs are filtered locally.
+     * With this setting, the number of RPC calls grows with the number of matching logs
+     * instead of the number of blocks.
+     *
+     * Applies to finalized blocks of the ranges where the processor requests logs only
+     * (`.addLog()`, with any of its relations, and no `includeAllBlocks`).
+     * Hot blocks and the other ranges are ingested as usual.
+     *
+     * **Data consistency is not checked.** In particular, the logs bloom check is impossible:
+     * a node that misses logs (e.g. not yet indexed or pruned)
+     * is not detected and blocks are silently skipped.
+     */
+    filterLogsOnNode?: {
+        /**
+         * Number of blocks covered by one `eth_getLogs` call.
+         *
+         * Set it to the block range limit of the RPC provider.
+         * Ranges are split further when the provider rejects a range as too large
+         * or the response as too big.
+         */
+        blockRange: number
+    }
 }
 
 
@@ -503,6 +530,7 @@ export class EvmBatchProcessor<F extends FieldSelection = {}> {
             headPollInterval: this.rpcIngestSettings?.headPollInterval,
             newHeadTimeout: this.rpcIngestSettings?.newHeadTimeout,
             validationFlags: this.rpcIngestSettings?.validationFlags,
+            filterLogsOnNode: this.rpcIngestSettings?.filterLogsOnNode,
             log: this.getLogger().child('rpc', {rpcUrl: this.getChainRpcClient().url})
         })
     }

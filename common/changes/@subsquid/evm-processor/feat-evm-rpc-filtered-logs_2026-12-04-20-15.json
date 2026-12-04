@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-processor",
+      "comment": "add `filterLogsOnNode` RPC ingestion setting: fetch finalized blocks of logs-only requests with filtered `eth_getLogs`, skipping blocks without matching logs; split `eth_getLogs` ranges on common provider block-range limit errors",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/evm-processor"
+}
