@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-replica-cmds-ingest
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 12:09:43 GMT and should not be manually modified.
+
+## 0.2.0
+Fri, 04 Dec 2026 12:09:43 GMT
+
+### Minor changes
+
+- opt-in fallback (--fallback persist|serve): blocks upstream lacks are read from our raw bucket and, when it lacks them too, rescued from the gateway into it in 1,000-block files; a request that starts inside a hole no longer downloads the file before it again
 
 ## 0.1.0
 Fri, 20 Nov 2026 14:01:48 GMT
