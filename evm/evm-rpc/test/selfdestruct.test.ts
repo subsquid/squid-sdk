@@ -304,7 +304,9 @@ describe('findDefectiveSelfdestructs', () => {
 
         it('keeps a repeat with no credit in between suspect', () => {
             expect(findDefectiveSelfdestructs(repeatAfter([]))).toEqual(staleAt([0, 1]))
-            expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, account, '0x0')]))).toEqual(staleAt([0, 2]))
+            for (let zero of ['0x0', '0x', '0x00', '0x0000']) {
+                expect(findDefectiveSelfdestructs(repeatAfter([frame('CALL', other, account, zero)])), zero).toEqual(staleAt([0, 2]))
+            }
         })
 
         // DELEGATECALL frames carry the caller's value and CALLCODE keeps it in the

@@ -2083,7 +2083,8 @@ function recordMovement(frame: CallFrame, moved: Movement[]): void {
     if (!frame.to || frame.value == null) return
 
     let recordsEntry = SELFDESTRUCT_FRAME_TYPES.has(frame.type)
-    let zeroValue = frame.value === '0x0' || frame.value === '0x'
+    // The value is validated as hex bytes only, so zero may come padded.
+    let zeroValue = /^0x0*$/i.test(frame.value)
     if (!recordsEntry && zeroValue) return
 
     let from = frame.from.toLowerCase()
