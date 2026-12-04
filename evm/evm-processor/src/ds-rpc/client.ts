@@ -125,14 +125,42 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
         stopOnHead?: boolean
     ): AsyncIterable<Batch<Block>> {
         let mappingRequests = mapRangeRequestList(requests, req => this.toMappingRequest(req))
-        let splitSize = DEFAULT_SPLIT_SIZE
-        if (this.filterLogsOnNode && mappingRequests.some(req => getNodeLogFilterPlan(req.request.dataRequest))) {
-            splitSize = this.filterLogsOnNode.blockRange
+        if (this.filterLogsOnNode == null) {
+            return this.coldIngest(mappingRequests, DEFAULT_SPLIT_SIZE, stopOnHead)
         }
+        return this.ingestWithLogFilters(mappingRequests, this.filterLogsOnNode.blockRange, stopOnHead)
+    }
+
+    /**
+     * Ingests each run of consecutive ranges with its own split size:
+     * `blockRange` where logs are filtered on the node, the usual one elsewhere
+     */
+    private async *ingestWithLogFilters(
+        requests: RangeRequestList<MappingRequest>,
+        blockRange: number,
+        stopOnHead?: boolean
+    ): AsyncIterable<Batch<Block>> {
+        let i = 0
+        while (i < requests.length) {
+            let filtered = getNodeLogFilterPlan(requests[i].request.dataRequest) != null
+            let j = i + 1
+            while (j < requests.length && (getNodeLogFilterPlan(requests[j].request.dataRequest) != null) === filtered) {
+                j++
+            }
+            yield* this.coldIngest(requests.slice(i, j), filtered ? blockRange : DEFAULT_SPLIT_SIZE, stopOnHead)
+            i = j
+        }
+    }
+
+    private coldIngest(
+        requests: RangeRequestList<MappingRequest>,
+        splitSize: number,
+        stopOnHead?: boolean
+    ): AsyncIterable<Batch<Block>> {
         return coldIngest({
             getFinalizedHeight: () => this.getFinalizedHeight(),
             getSplit: req => this._getColdSplit(req),
-            requests: mappingRequests,
+            requests,
             splitSize,
             concurrency: Math.min(5, this.rpc.client.getConcurrency()),
             stopOnHead,
@@ -144,12 +172,6 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
         if (this.filterLogsOnNode) {
             let plan = getNodeLogFilterPlan(req.request.dataRequest)
             if (plan) return this.getFilteredColdSplit(req, plan)
-            // the split may be larger than usual, when other requests allow filtering
-            let blocks: Block[] = []
-            for (let range of splitRange(DEFAULT_SPLIT_SIZE, req.range)) {
-                blocks.push(...await this.getUnfilteredColdSplit({range, request: req.request}))
-            }
-            return blocks
         }
         return this.getUnfilteredColdSplit(req)
     }

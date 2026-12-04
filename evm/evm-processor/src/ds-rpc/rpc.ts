@@ -183,8 +183,16 @@ export class Rpc {
             let end = endHasLogs ? undefined : fetched.pop()
             let blocks = fetched
 
-            let mismatch = blocks.find(block => {
-                return assertNotNull(logsByHeight.get(block.height)).some(log => log.blockHash !== block.hash)
+            let matchingLogs = blocks.map(block => assertNotNull(logsByHeight.get(block.height)))
+            let blockLogs = matchingLogs
+            if (req.request.logs && plan.allBlockLogs) {
+                // the `transactionLogs` relation needs all logs of the block
+                blockLogs = await Promise.all(blocks.map(block => this.getLogs(block.height, block.height)))
+            }
+
+            let mismatch = blocks.find((block, i) => {
+                return matchingLogs[i].some(log => log.blockHash !== block.hash)
+                    || blockLogs[i].some(log => log.blockHash !== block.hash)
             })
             if (mismatch) {
                 if (attempt < 10) continue
@@ -192,15 +200,7 @@ export class Rpc {
             }
 
             if (req.request.logs) {
-                if (plan.allBlockLogs) {
-                    // the `transactionLogs` relation needs all logs of the block
-                    let allLogs = await Promise.all(blocks.map(block => this.getLogs(block.height, block.height)))
-                    blocks.forEach((block, i) => block.logs = allLogs[i])
-                } else {
-                    for (let block of blocks) {
-                        block.logs = assertNotNull(logsByHeight.get(block.height))
-                    }
-                }
+                blocks.forEach((block, i) => block.logs = blockLogs[i])
             }
 
             if (blocks.length > 0) {

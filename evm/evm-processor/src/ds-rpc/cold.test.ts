@@ -215,6 +215,29 @@ describe('getFinalizedBlocks, filterLogsOnNode', () => {
         assert.deepStrictEqual(blocks[0].logs.map(l => [l.logIndex, l.address]), [[0, ADDR_B], [1, ADDR_A]])
     })
 
+    it('retries when the logs fetched for the transactionLogs relation belong to another block', async () => {
+        let chain = new Chain(25, {
+            7: [
+                {address: ADDR_B, topics: [TOPIC_X], tx: 0},
+                {address: ADDR_A, topics: [TOPIC_X], tx: 0}
+            ]
+        })
+        let refetches = 0
+        let {ds} = filteredSource(chain, {
+            eth_getLogs: (params: any[]) => {
+                let logs = chain.getLogs(params[0]) as any[]
+                if (params[0].address == null && refetches++ == 0) {
+                    logs = logs.map(log => ({...log, blockHash: '0x' + 'ff'.repeat(32)}))
+                }
+                return {result: logs}
+            }
+        })
+        let blocks = (await collect(ds, {logs: [{address: [ADDR_A], transactionLogs: true}]})).flat()
+        assert.strictEqual(refetches, 2)
+        assert.deepStrictEqual(blocks.map(b => b.header.height), [7, 25])
+        assert.deepStrictEqual(blocks[0].logs.map(l => [l.logIndex, l.address]), [[0, ADDR_B], [1, ADDR_A]])
+    })
+
     it('fetches receipts of blocks with matching logs only', async () => {
         let {ds, calls} = filteredSource()
         let blocks = (await collect(ds, {
@@ -262,9 +285,11 @@ describe('getFinalizedBlocks, filterLogsOnNode', () => {
         ], true)) {
             batches.push(batch.blocks)
         }
+        // unfiltered ranges keep batches of at most 10 blocks
         assert.deepStrictEqual(batches.map(b => b.map(block => block.header.height)), [
             [3, 12],
-            range(13, 25)
+            range(13, 19),
+            range(20, 25)
         ])
         assert.deepStrictEqual(logRanges(calls), [[1, 12], [13, 19], [20, 25]])
         assert.deepStrictEqual(fetchedBlocks(calls), [3, 12, ...range(13, 25)])
