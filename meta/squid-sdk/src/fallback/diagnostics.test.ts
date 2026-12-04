@@ -2,7 +2,8 @@ import {HttpTimeoutError} from '@subsquid/http-client'
 import {RetryError, RpcClient, RpcConnectionError} from '@subsquid/rpc-client'
 import {describe, expect, it, vi} from 'vitest'
 
-import {classifyError, isTransientError, redactText, redactUrl} from './diagnostics'
+import {redactUrl} from '../redact'
+import {classifyError, isTransientError, redactText} from './diagnostics'
 
 describe('redactUrl', () => {
     it('strips the fragment, which can also carry a token', () => {

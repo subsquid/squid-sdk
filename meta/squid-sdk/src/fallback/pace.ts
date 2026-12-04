@@ -1,6 +1,6 @@
 /**
  * Whether the source a stream waits on is fast enough, judged over a span of that stream (a
- * starvation window, see `FallbackDataSource`). Pure: the caller measures, this decides.
+ * starvation window, see `PaceMonitor`). Pure: the caller measures, this decides.
  *
  * The stream runs source and consumer one after the other: a batch costs the time spent waiting on
  * the source plus the time the consumer holds it. With the source supplying S blocks per unit of
@@ -32,7 +32,7 @@ export type PaceShortfall = 'no_delivery' | 'slower_than_chain' | 'too_slow_for_
  * - `no_better_source`: the source is too slow, and every other one was found slower;
  * - `failed_over`: the source is too slow and was failed over.
  */
-export type PaceVerdict = 'keeping_up' | 'consumer_too_slow' | 'slowdown_allowed' | 'no_better_source' | 'failed_over'
+export type PaceVerdict = KeptVerdict | TooSlowVerdict
 
 /** A span of a stream: integer block counts and milliseconds. */
 export interface PaceSpan {
@@ -62,15 +62,26 @@ export interface PaceRates {
     needed: number
 }
 
-export interface PaceAssessment {
-    /** Set when the source is too slow. */
-    shortfall?: PaceShortfall
+interface PaceAssessmentBase {
     /** The consumer is slower than the headroom times the chain. */
     consumerTooSlow: boolean
     /** The headroom it was judged with. */
     headroom: number
     rates: PaceRates
 }
+
+/** A judged span in which the source was fast enough: no shortfall. */
+export interface KeepingPace extends PaceAssessmentBase {
+    shortfall?: undefined
+}
+
+/** A judged span in which the source was too slow, and why. */
+export interface TooSlowPace extends PaceAssessmentBase {
+    shortfall: PaceShortfall
+}
+
+/** A judged span: the source kept up, or it fell short with a {@link PaceShortfall}. */
+export type PaceAssessment = KeepingPace | TooSlowPace
 
 /**
  * Judge a span. The decision is made in integers (cross-multiplied rates), so a source exactly as
@@ -123,3 +134,17 @@ export function describePace(p: PaceAssessment): string {
                 : `the source keeps up (${rates})`
     }
 }
+
+/** The verdicts on a span in which the source was fast enough. */
+export type KeptVerdict = 'keeping_up' | 'consumer_too_slow'
+
+/** The verdicts on a span in which the source was too slow. */
+export type TooSlowVerdict = 'slowdown_allowed' | 'no_better_source' | 'failed_over'
+
+/**
+ * A judged starvation window, for logs and metrics (`FallbackMetrics.pace`): with why the source
+ * was too slow exactly when it was.
+ */
+export type PaceReport =
+    | {verdict: KeptVerdict; shortfall?: undefined; rates: PaceRates}
+    | {verdict: TooSlowVerdict; shortfall: PaceShortfall; rates: PaceRates}

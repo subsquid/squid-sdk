@@ -51,6 +51,24 @@ describe('SourceHealth', () => {
         expect(health.state).toBe('healthy')
     })
 
+    it('a delivered batch confirms capability as well as liveness', () => {
+        let {health} = setup({hasCapabilityProbe: true})
+        health.onDelivered()
+        health.onDelivered()
+        expect(health.state).toBe('unknown')
+        health.onDelivered() // M = 3, capability confirmed by the batches themselves
+        expect(health.state).toBe('healthy')
+        expect(health.capabilityConfirmed).toBe(true)
+    })
+
+    it('a delivered batch does not revive an unhealthy source', () => {
+        let {health} = setup({hasCapabilityProbe: true})
+        health.onStreamError()
+        health.onDelivered()
+        expect(health.state).toBe('unhealthy')
+        expect(health.capabilityConfirmed).toBe(false)
+    })
+
     it('K consecutive liveness fails flip it unhealthy', () => {
         let {health} = setup()
         health.onLivenessFail()

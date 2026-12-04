@@ -1,9 +1,14 @@
 import {SourceErrorInfo} from './diagnostics'
 import {Health, ResolvedPolicy} from './policy'
 
+/** A source's health, with why it is unhealthy: a cause exists only on an unhealthy source. */
+export type HealthStatus =
+    | {health: 'unhealthy'; cause?: SourceErrorInfo}
+    | {health: 'healthy' | 'unknown'; cause?: undefined}
+
 /**
  * Per-source trinary health state machine. Pure and timer-free — the driver feeds it
- * signals (`onStreamError`, `onBatch`, liveness/capability probe results) and reads `state`;
+ * signals (`onStreamError`, `onDelivered`, liveness/capability probe results) and reads `state`;
  * cooldown expiry is resolved lazily against the injected clock on each `state` read.
  *
  * Transitions:
@@ -56,12 +61,25 @@ export class SourceHealth {
         return this.state === 'unhealthy' ? this.#cause : undefined
     }
 
+    /** {@link state} with {@link cause}, read together. */
+    get status(): HealthStatus {
+        let health = this.state
+        return health === 'unhealthy' ? {health, cause: this.#cause} : {health}
+    }
+
     onStreamError(cause?: SourceErrorInfo): void {
         this.#toUnhealthy(cause)
     }
 
-    /** A delivered batch is a strong liveness signal. */
-    onBatch(): void {
+    /**
+     * The source delivered a batch: proof of liveness *and* capability, since it just served
+     * exactly the configured query (an incapable source throws rather than yields). The capability
+     * probe never runs for the active source, so without this a cold-start primary would serve
+     * forever yet never leave `unknown` for `healthy`.
+     */
+    onDelivered(): void {
+        if (this.state === 'unhealthy') return
+        this.#capabilityOk = true
         this.onLivenessPass()
     }
 

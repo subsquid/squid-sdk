@@ -46,11 +46,11 @@ export type HeightKind = 'latest' | 'finalized'
  * A failure says nothing about the chain at any instant, so both stamps are its arrival.
  */
 export interface Claim {
-    height: number | undefined
-    at: number
-    answeredAt: number
+    readonly height: number | undefined
+    readonly at: number
+    readonly answeredAt: number
     /** Order in which the request started; a later-started request's result is never overwritten. */
-    seq: number
+    readonly seq: number
 }
 
 /**
@@ -76,7 +76,7 @@ export type Freshness = 'cached' | number
  * its stream is its liveness signal, so its claim requests are not. A delegated head request is
  * the processor asking: it reports liveness like a standby poll, and its caller fails over. Head
  * delegation asks a source whose stream is delivering as `active` instead, see
- * `FallbackDataSource.headOfDelivering`.
+ * `HeadDelegation.headOfDelivering`.
  */
 export type ClaimRole = 'standby' | 'active' | 'delegated'
 
@@ -146,6 +146,12 @@ export class Claims {
     /** The last recorded claim of source `i`, without a request. */
     last(i: number, kind: HeightKind): Claim | undefined {
         return this.#records[i][kind].claim
+    }
+
+    /** Whether source `i`'s last recorded claim is a failure: its last request got no answer. */
+    lastFailed(i: number, kind: HeightKind): boolean {
+        let claim = this.#records[i][kind].claim
+        return claim != null && claim.height == null
     }
 
     /**

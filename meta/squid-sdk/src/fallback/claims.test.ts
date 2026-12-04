@@ -62,6 +62,19 @@ describe('Claims', () => {
         expect(t.requests).toHaveLength(2)
     })
 
+    it('says whether the last request got no answer, while the last answer is kept', async () => {
+        let t = setup()
+        expect(t.claims.lastFailed(0, 'latest')).toBe(false) // never asked
+        await t.claims.get(0, 'latest', 'standby', t.now())
+        expect(t.claims.lastFailed(0, 'latest')).toBe(false)
+        t.heads[0] = new Error('down')
+        t.advance(10)
+        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBeUndefined()
+        expect(t.claims.lastFailed(0, 'latest')).toBe(true)
+        expect(t.claims.known(0, 'latest')).toBe(100)
+        expect(t.claims.lastFailed(0, 'finalized')).toBe(false)
+    })
+
     it('keeps the two kinds apart', async () => {
         let t = setup()
         await t.claims.get(0, 'latest', 'standby', t.now())

@@ -1,3 +1,5 @@
+import {translateMissingPeer} from '../../fallback/downstream'
+
 const RPC_PEERS = ['@subsquid/solana-rpc', '@subsquid/solana-normalization']
 
 /**
@@ -19,19 +21,7 @@ export function loadRpcStream(): typeof import('../rpc/builder') {
     }
 }
 
-/**
- * If `e` is a `MODULE_NOT_FOUND` for one of the optional RPC peers, return an actionable error
- * naming both peers. Matches the missing module by its exact quoted name, so a `MODULE_NOT_FOUND`
- * for a *different* module (a broken install of a transitive dep) — and any non-`MODULE_NOT_FOUND`
- * fault thrown on load — passes through unchanged rather than being masked as "peers missing".
- */
+/** An actionable error if `e` says an optional Solana RPC peer is missing, see `translateMissingPeer`. */
 export function translateMissingRpcPeer(e: unknown): unknown {
-    let err = e as NodeJS.ErrnoException
-    if (err?.code === 'MODULE_NOT_FOUND' && RPC_PEERS.some((p) => err.message.includes(`'${p}'`))) {
-        return new Error(
-            "An 'rpc' fallback source requires the optional peer dependencies '@subsquid/solana-rpc' " +
-                "and '@subsquid/solana-normalization'. Install them, or use only 'portal' sources.",
-        )
-    }
-    return err
+    return translateMissingPeer(e, RPC_PEERS)
 }

@@ -56,3 +56,43 @@ export function withFallbackPortalRetries<T extends {http?: unknown}>(portal: T)
     if (http?.retryAttempts != null) return portal
     return {...portal, http: {...http, retryAttempts: DEFAULT_FALLBACK_PORTAL_RETRY_ATTEMPTS}}
 }
+
+/**
+ * Default per-request timeout for `rpc` fallback members (the legacy `EvmBatchProcessor` default).
+ * Unlike a standalone RPC source, a fallback member must never wait forever on a request: a hung
+ * request would never error (so never fail over) and would hold one of the client's capacity slots
+ * for good. Stays below the fallback's `activeHeadTimeoutMs` default, so the client's own error
+ * fires first.
+ */
+export const DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * Default retries for `rpc` fallback members: a dropped connection, a rate limit or a failing
+ * gateway is retried twice (1 s, then 3 s later: {@link DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE}) before
+ * the source is failed over, while a timeout is not retried (`retryTimeouts: false`): it already
+ * cost `requestTimeout` and would delay the failover as much again. A single dropped connection
+ * would otherwise mark the source unhealthy for the whole cooldown.
+ */
+export const DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS = 2
+
+/** The client options {@link withFallbackRpcDefaults} fills in. */
+interface FallbackRpcClientOptions {
+    requestTimeout?: number
+    retryAttempts?: number
+    retryTimeouts?: boolean
+    retrySchedule?: number[]
+}
+
+/**
+ * An `rpc` fallback member's options with the fallback's defaults for every client option the
+ * caller left unset: a request timeout, and retries of what fails fast but never of a timeout.
+ */
+export function withFallbackRpcDefaults<T extends FallbackRpcClientOptions>(options: T): T {
+    return {
+        ...options,
+        requestTimeout: options.requestTimeout ?? DEFAULT_FALLBACK_RPC_REQUEST_TIMEOUT_MS,
+        retryAttempts: options.retryAttempts ?? DEFAULT_FALLBACK_RPC_RETRY_ATTEMPTS,
+        retryTimeouts: options.retryTimeouts ?? false,
+        retrySchedule: options.retrySchedule ?? [...DEFAULT_FALLBACK_RPC_RETRY_SCHEDULE],
+    }
+}

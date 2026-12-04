@@ -15,25 +15,29 @@ describe('isRefusal', () => {
         ['a JSON-RPC limit on a data request', cause('stream', 'rpc', -32005)],
         ['a missing method in a capability probe', cause('capability', 'rpc', -32601)],
         ['a rate-limited capability probe', cause('capability', 'http', 429)],
+        ['a capability probe given up on as a liveness failure', cause('liveness', 'http', 429)],
     ])('counts %s', (_, c) => {
-        expect(isRefusal(c)).toBe(true)
+        expect(isRefusal(c, 'data')).toBe(true)
     })
 
     it.each([
-        ['a rate-limited head poll (head requests are not what the stream needs)', cause('liveness', 'http', 429)],
         ['a failing gateway', cause('stream', 'http', 502)],
         ['a timeout', cause('stream', 'timeout')],
         ['a dropped connection', cause('stream', 'connection')],
         ['a stalled stream', cause('stream', 'stale')],
     ])('does not count %s', (_, c) => {
-        expect(isRefusal(c)).toBe(false)
+        expect(isRefusal(c, 'data')).toBe(false)
+    })
+
+    it('does not count a rate-limited head poll (head requests are not what the stream needs)', () => {
+        expect(isRefusal(cause('liveness', 'http', 429), 'head')).toBe(false)
     })
 })
 
 describe('Refusals', () => {
     it(`warns once, at the ${REFUSAL_WARN_AFTER}th refusal in a row`, () => {
         let r = new Refusals()
-        let warnings = Array.from({length: REFUSAL_WARN_AFTER + 3}, () => r.onFailure(cause('stream', 'http', 429)))
+        let warnings = Array.from({length: REFUSAL_WARN_AFTER + 3}, () => r.onFailure(cause('stream', 'http', 429), 'data'))
         expect(warnings.filter(Boolean)).toHaveLength(1)
         expect(warnings[REFUSAL_WARN_AFTER - 1]).toBe(true)
         expect(r.count).toBe(REFUSAL_WARN_AFTER + 3)
@@ -41,19 +45,19 @@ describe('Refusals', () => {
 
     it('starts over after a delivered batch, and warns again on a new streak', () => {
         let r = new Refusals()
-        for (let k = 0; k < REFUSAL_WARN_AFTER; k++) r.onFailure(cause('stream', 'http', 429))
+        for (let k = 0; k < REFUSAL_WARN_AFTER; k++) r.onFailure(cause('stream', 'http', 429), 'data')
         r.onDelivered()
         expect(r.count).toBe(0)
-        let warnings = Array.from({length: REFUSAL_WARN_AFTER}, () => r.onFailure(cause('stream', 'http', 429)))
+        let warnings = Array.from({length: REFUSAL_WARN_AFTER}, () => r.onFailure(cause('stream', 'http', 429), 'data'))
         expect(warnings.filter(Boolean)).toHaveLength(1)
     })
 
     it('ignores other failures without breaking the streak', () => {
         let r = new Refusals()
-        r.onFailure(cause('stream', 'http', 429))
-        r.onFailure(cause('liveness', 'timeout'))
-        r.onFailure(cause('stream', 'connection'))
-        r.onFailure(cause('stream', 'http', 429))
+        r.onFailure(cause('stream', 'http', 429), 'data')
+        r.onFailure(cause('liveness', 'timeout'), 'head')
+        r.onFailure(cause('stream', 'connection'), 'data')
+        r.onFailure(cause('stream', 'http', 429), 'data')
         expect(r.count).toBe(2)
     })
 })
@@ -74,7 +78,7 @@ describe('FallbackDataSource — refusals', () => {
         })
         fb = fallback([s0, s1], {cooldownMs: 1, allDownPollMs: 1, livenessRecoverThreshold: 1, maxStalenessMs: null})
         let warnings: string[] = []
-        fb.logger.warn = (...args: any[]) => warnings.push(String(args[args.length - 1]))
+        fb.pool.logger.warn = (...args: any[]) => warnings.push(String(args[args.length - 1]))
 
         expect(numbers(await collect(fb.getStream({from: 5, to: 5})))).toEqual([5])
         let reported = warnings.filter((w) => w.includes('refused'))

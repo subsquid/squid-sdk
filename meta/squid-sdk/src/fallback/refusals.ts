@@ -9,15 +9,20 @@ const REFUSING_RPC = new Set([-32005, -32601])
 export const REFUSAL_WARN_AFTER = 3
 
 /**
- * Whether a failure is the source refusing a request the stream needs: a data request (the
- * stream) or a capability probe, answered with a rate limit, an authorisation refusal, a
- * JSON-RPC limit or a missing method. Head polls are left out: an endpoint can answer its head and
- * still refuse every data request, which is the case this is for. A capability probe the
- * fallback gave up on after retries is filed as a liveness failure; the fallback passes it here as
- * a capability one, so it counts.
+ * Which request of a source failed: a data request (the stream's, or a capability probe's slice of
+ * it) or a head request (a poll of its claimed height).
  */
-export function isRefusal(cause: SourceErrorInfo): boolean {
-    if (cause.check === 'liveness' || cause.code == null) return false
+export type FailedRequest = 'data' | 'head'
+
+/**
+ * Whether a failure is the source refusing a request the stream needs: a data request answered
+ * with a rate limit, an authorisation refusal, a JSON-RPC limit or a missing method. Head requests
+ * are left out: an endpoint can answer its head and still refuse every data request, which is the
+ * case this is for. A capability probe's request is a data request, also when the probe gave up
+ * on it after retries and filed it as a liveness failure.
+ */
+export function isRefusal(cause: SourceErrorInfo, request: FailedRequest): boolean {
+    if (request === 'head' || cause.code == null) return false
     if (cause.reason === 'http') return REFUSING_HTTP.has(cause.code)
     if (cause.reason === 'rpc') return REFUSING_RPC.has(cause.code)
     return false
@@ -38,8 +43,8 @@ export class Refusals {
     }
 
     /** Record a failure; `true` exactly when this streak reaches {@link REFUSAL_WARN_AFTER}. */
-    onFailure(cause: SourceErrorInfo): boolean {
-        if (!isRefusal(cause)) return false
+    onFailure(cause: SourceErrorInfo, request: FailedRequest): boolean {
+        if (!isRefusal(cause, request)) return false
         this.#count += 1
         return this.#count === REFUSAL_WARN_AFTER
     }

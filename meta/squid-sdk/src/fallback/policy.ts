@@ -233,8 +233,8 @@ export interface FallbackPolicy {
     clock?: () => number
 }
 
-/** A policy with every option set. */
-export type ResolvedPolicy = Required<FallbackPolicy>
+/** A policy with every option set, fixed once the fallback is built. */
+export type ResolvedPolicy = Readonly<Required<FallbackPolicy>>
 
 export const DEFAULT_POLICY: ResolvedPolicy = {
     preferPrimary: 'eager',
