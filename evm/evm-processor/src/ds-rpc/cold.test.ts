@@ -295,6 +295,22 @@ describe('getFinalizedBlocks, filterLogsOnNode', () => {
         assert.deepStrictEqual(fetchedBlocks(calls), [3, 12, ...range(13, 25)])
     })
 
+    it('stops on head without skipping blocks between runs of ranges', async () => {
+        // the head is at 9 for the first run and moves to 12 before the second one
+        let heads = [9]
+        let {ds} = filteredSource(CHAIN, {
+            eth_blockNumber: () => ({result: '0x' + (heads.shift() ?? 12).toString(16)})
+        })
+        let heights: number[] = []
+        for await (let batch of ds.getFinalizedBlocks([
+            {range: {from: 1, to: 10}, request: {logs: [{address: [ADDR_A]}]}},
+            {range: {from: 11, to: 25}, request: {logs: [{address: [ADDR_A]}], includeAllBlocks: true}}
+        ], true)) {
+            heights.push(...batch.blocks.map(b => b.header.height))
+        }
+        assert.deepStrictEqual(heights, [3, 9])
+    })
+
     it('rejects a blockRange that is not a positive integer', () => {
         let {client} = chainRpc(CHAIN)
         assert.throws(() => new EvmRpcDataSource({rpc: client, finalityConfirmation: 0, filterLogsOnNode: {blockRange: 0}}))

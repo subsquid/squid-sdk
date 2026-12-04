@@ -147,7 +147,14 @@ export class EvmRpcDataSource implements HotDataSource<Block, DataRequest> {
             while (j < requests.length && (getNodeLogFilterPlan(requests[j].request.dataRequest) != null) === filtered) {
                 j++
             }
-            yield* this.coldIngest(requests.slice(i, j), filtered ? blockRange : DEFAULT_SPLIT_SIZE, stopOnHead)
+            let run = requests.slice(i, j)
+            let lastHeight = run[0].range.from - 1
+            for await (let batch of this.coldIngest(run, filtered ? blockRange : DEFAULT_SPLIT_SIZE, stopOnHead)) {
+                lastHeight = last(batch.blocks).header.height
+                yield batch
+            }
+            // stopped on head before the end of the run: the next run must not start past the gap
+            if (lastHeight < rangeEnd(last(run).range)) return
             i = j
         }
     }
