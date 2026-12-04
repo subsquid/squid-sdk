@@ -17,7 +17,7 @@ interface RequestHandle {
 export interface WsConnectionOptions {
     url: string
     headers?: HttpHeaders
-    onNotificationMessage?: (msg: RpcNotification) => void
+    onNotificationMessage?: (msg: RpcNotification, text?: string) => void
     onReset?: (err: Error) => void
     fixUnsafeIntegers?: boolean
 }
@@ -27,7 +27,7 @@ export class WsConnection implements Connection {
     private url: string
     private fixUnsafeIntegers: boolean
     private headers?: HttpHeaders
-    private onNotificationMessage?: (msg: RpcNotification) => void
+    private onNotificationMessage?: (msg: RpcNotification, text?: string) => void
     private onReset?: (err: Error) => void
     private _ws?: WebSocket
     private connected = false
@@ -115,6 +115,8 @@ export class WsConnection implements Connection {
         if (typeof data != 'string') {
             throw new RpcProtocolError(1003, 'Received non-text frame')
         }
+        // notifications get the frame as received, before the integer fix rewrites it
+        let text = data
         let msg: RpcIncomingMessage | RpcIncomingMessage[]
         try {
             if (this.fixUnsafeIntegers) {
@@ -129,14 +131,17 @@ export class WsConnection implements Connection {
                 this.handleResponse(msg[i])
             }
         } else {
-            this.handleResponse(msg)
+            this.handleResponse(msg, text)
         }
     }
 
-    private handleResponse(res: RpcIncomingMessage): void {
+    /**
+     * `text` is the frame of a message received on its own; batch items have none
+     */
+    private handleResponse(res: RpcIncomingMessage, text?: string): void {
         // TODO: more strictness, more validation
         if (isNotification(res)) {
-            this.onNotificationMessage?.(res)
+            this.onNotificationMessage?.(res, text)
         } else {
             // Ignore responses without an ID. Some providers send malformed responses
             // that lack an ID, which would otherwise cause constant failure
