@@ -33,4 +33,35 @@ describe('shimWireBlock', () => {
         let create = shimWireBlock({traces: [{type: 'create', action: {from: '0xa'}}]})
         expect(create.traces[0]).toEqual({type: 'create', action: {from: '0xa'}})
     })
+
+    it('sets transaction and call-trace sighash from input', () => {
+        let input = '0x3392473a00000001'
+        let block = shimWireBlock({
+            transactions: [{transactionIndex: 0, input}, {transactionIndex: 1, input: '0x'}, {transactionIndex: 2}],
+            traces: [
+                {type: 'call', action: {to: '0xc', input}},
+                {type: 'call', action: {to: '0xd', input: '0x'}},
+                {type: 'call', action: {to: '0xe'}},
+                {type: 'create', action: {from: '0xa', init: input}},
+            ],
+        })
+
+        expect(block.transactions[0].sighash).toBe('0x3392473a')
+        expect(block.transactions[1].sighash).toBe('0x')
+        expect(block.transactions[2].sighash).toBeUndefined()
+        expect(block.traces[0].action.sighash).toBe('0x3392473a')
+        expect(block.traces[1].action.sighash).toBe('0x')
+        expect(block.traces[2].action.sighash).toBeUndefined()
+        expect(block.traces[3].action.sighash).toBeUndefined()
+    })
+
+    it('uses the leading bytes of a short input as sighash', () => {
+        let block = shimWireBlock({
+            transactions: [{input: '0x3392'}],
+            traces: [{type: 'call', action: {input: '0xab'}}],
+        })
+
+        expect(block.transactions[0].sighash).toBe('0x3392')
+        expect(block.traces[0].action.sighash).toBe('0xab')
+    })
 })
