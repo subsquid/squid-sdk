@@ -147,6 +147,28 @@ describe('PascalCase debug frame', () => {
 })
 
 
+describe('debug frame call selector', () => {
+    it('sets `action.sighash` to the first four bytes of the input', () => {
+        let block = blockWithFrame({
+            type: 'CALL',
+            from: '0xb31fb3fd1b61e571a9709bc59413950e1abc9926',
+            to: CONTRACT,
+            gas: '0x0',
+            gasUsed: '0x0',
+            input: '0x3392473a0000000000000000000000000000000000000000000000000000000000000001',
+            calls: [
+                {type: 'STATICCALL', from: CONTRACT, to: CONTRACT, gas: '0x0', gasUsed: '0x0', input: '0x'},
+            ]
+        } as unknown as rpc.DebugFrame)
+
+        expect(mapRpcBlock(block, {withTraces: true}).traces?.map(t => (t.action as any).sighash)).toEqual([
+            '0x3392473a',
+            undefined
+        ])
+    })
+})
+
+
 describe('debug frame without a type', () => {
     // Scroll answers `{}` (or `{"type": ""}`) for failed L1 message transactions.
     it.each([
