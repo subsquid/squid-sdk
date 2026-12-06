@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "`Sink`: write `f32` and `f64` in little-endian byte order as borsh requires, instead of big-endian",
+      "type": "patch",
+      "packageName": "@subsquid/borsh"
+    }
+  ],
+  "packageName": "@subsquid/borsh"
+}
