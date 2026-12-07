@@ -165,7 +165,12 @@ function systemTxKey(from: string, nonce: Qty | number): string {
 function parseSystemTxOracleAnswer(txs: unknown): Set<string> | undefined {
     if (!Array.isArray(txs)) return undefined
     try {
-        return new Set(txs.filter((tx: any) => tx.gas == null || BigInt(tx.gas) !== 0n).map((tx: any) => systemTxKey(tx.from, tx.nonce)))
+        let keys = new Set<string>()
+        for (let tx of txs as any[]) {
+            let key = systemTxKey(tx.from, tx.nonce)
+            if (tx.gas == null || BigInt(tx.gas) !== 0n) keys.add(key)
+        }
+        return keys
     } catch {
         return undefined
     }

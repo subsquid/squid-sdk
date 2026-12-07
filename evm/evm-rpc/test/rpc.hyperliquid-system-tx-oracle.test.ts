@@ -88,6 +88,17 @@ describe('HyperEVM system transaction oracle', () => {
         expect(got._isInvalid).toBeUndefined()
     })
 
+    it('treat an answer as malformed when an item with a gas limit of 0 has no sender or nonce', async () => {
+        const {oracleAnswer} = answers()
+        const oracle = new MockRpcClient()
+        oracle.setFixture('eth_getSystemTxsByBlockHash', ['0xaa'], [...oracleAnswer, {gas: '0x0'}])
+        oracle.setFixture('eth_getSystemTxsByBlockHash', ['0xbb'], [...oracleAnswer, {...oracleAnswer[0], nonce: '0x1', gas: '0x0'}])
+        const rpc = new Rpc({client: new MockRpcClient() as any, hyperliquidSystemTxOracle: oracle as any})
+        const got: Map<string, Set<string>> = await (rpc as any).askSystemTxOracle([{hash: '0xaa'}, {hash: '0xbb'}])
+        expect([...got.keys()]).toEqual(['0xbb'])
+        expect(got.get('0xbb')!.size).toBe(1)
+    })
+
     it('reject a body with a system transaction the oracle lists with a gas limit of 0', async () => {
         const {block, receipts, oracleAnswer, systemTx} = answers()
         const got = await setUp([{...oracleAnswer[0], gas: '0x0'}]).answer(block, receipts)
