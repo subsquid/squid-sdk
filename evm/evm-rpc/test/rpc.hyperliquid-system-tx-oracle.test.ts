@@ -79,6 +79,35 @@ describe('HyperEVM system transaction oracle', () => {
         )
     })
 
+    it('not expect a system transaction the oracle lists with a gas limit of 0', async () => {
+        // Mainnet block 53,007,776: the oracle lists a transaction with gas 0 that never ran; HyperCore emitted it
+        // again with the same nonce 13 blocks later
+        const {block, receipts, oracleAnswer, systemTx} = answers()
+        const unexecuted = {...systemTx, hash: '0x' + '98'.repeat(32), nonce: toQty(BigInt(systemTx.nonce) + 1n), gas: '0x0'}
+        const got = await setUp([...oracleAnswer, unexecuted]).answer(block, receipts)
+        expect(got._isInvalid).toBeUndefined()
+    })
+
+    it('treat an answer as malformed when an item with a gas limit of 0 has no sender or nonce', async () => {
+        const {oracleAnswer} = answers()
+        const oracle = new MockRpcClient()
+        oracle.setFixture('eth_getSystemTxsByBlockHash', ['0xaa'], [...oracleAnswer, {gas: '0x0'}])
+        oracle.setFixture('eth_getSystemTxsByBlockHash', ['0xbb'], [...oracleAnswer, {...oracleAnswer[0], nonce: '0x1', gas: '0x0'}])
+        const rpc = new Rpc({client: new MockRpcClient() as any, hyperliquidSystemTxOracle: oracle as any})
+        const got: Map<string, Set<string>> = await (rpc as any).askSystemTxOracle([{hash: '0xaa'}, {hash: '0xbb'}])
+        expect([...got.keys()]).toEqual(['0xbb'])
+        expect(got.get('0xbb')!.size).toBe(1)
+    })
+
+    it('reject a body with a system transaction the oracle lists with a gas limit of 0', async () => {
+        const {block, receipts, oracleAnswer, systemTx} = answers()
+        const got = await setUp([{...oracleAnswer[0], gas: '0x0'}]).answer(block, receipts)
+        expect(got._isInvalid).toBe(true)
+        expect(got._errorMessage).toBe(
+            `system transaction mismatch: the block body has system transaction ${systemTx.from.toLowerCase()}:${BigInt(systemTx.nonce)} (sender:nonce), the oracle does not`,
+        )
+    })
+
     it('take the block without the oracle check when the oracle fails or does not know the block', async () => {
         const {omitting, omittingReceipts} = answers()
         expect((await setUp().answer(omitting, omittingReceipts))._isInvalid).toBeUndefined()

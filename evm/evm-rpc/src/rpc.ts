@@ -154,11 +154,23 @@ function systemTxKey(from: string, nonce: Qty | number): string {
     return `${from.toLowerCase()}:${BigInt(nonce)}`
 }
 
-/** An oracle answer as "sender:nonce" keys; undefined for anything but a list of transactions. */
+/**
+ * An oracle answer as "sender:nonce" keys of the system transactions the block must have; undefined for
+ * anything but a list of transactions.
+ *
+ * The oracle lists every system transaction HyperCore emitted for the block, also one with a gas limit of 0.
+ * Such a transaction cannot run: the block does not have it, and HyperCore emits it again later with the same
+ * nonce (block 53,007,776 of mainnet). It is left out of the keys.
+ */
 function parseSystemTxOracleAnswer(txs: unknown): Set<string> | undefined {
     if (!Array.isArray(txs)) return undefined
     try {
-        return new Set(txs.map((tx: any) => systemTxKey(tx.from, tx.nonce)))
+        let keys = new Set<string>()
+        for (let tx of txs as any[]) {
+            let key = systemTxKey(tx.from, tx.nonce)
+            if (tx.gas == null || BigInt(tx.gas) !== 0n) keys.add(key)
+        }
+        return keys
     } catch {
         return undefined
     }
