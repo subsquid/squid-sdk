@@ -1,6 +1,13 @@
 # Change Log - @subsquid/http-client
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Mon, 07 Dec 2026 12:15:41 GMT and should not be manually modified.
+
+## 1.10.1
+Mon, 07 Dec 2026 12:15:41 GMT
+
+### Patches
+
+- a connection that fails on every address the host resolves to is reported as `request to <url> failed, reason: connect <code> on every address the host resolves to` instead of with an empty reason
 
 ## 1.10.0
 Fri, 20 Nov 2026 14:01:48 GMT

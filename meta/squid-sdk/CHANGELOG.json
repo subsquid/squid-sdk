@@ -2,6 +2,26 @@
   "name": "@subsquid/squid-sdk",
   "entries": [
     {
+      "version": "0.9.1",
+      "tag": "@subsquid/squid-sdk_v0.9.1",
+      "date": "Mon, 07 Dec 2026 12:15:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "EVM RPC source: transactions and call traces carry the `sighash` that Portal derives from their input (its first four bytes), so `sighash` and `callSighash` filters match again instead of dropping every item (#701)"
+          },
+          {
+            "comment": "fallback: internal restructuring with no behaviour change: the sources and everything that outlives a stream live in one source pool, each stream owns its state and is its own iterator, switch-up and the pace check are their own modules, and the EVM and Solana fallback builders share their source wiring. Documented invariants are now enforced by the types: `PaceReport` carries a `shortfall` exactly for the too-slow verdicts, a `FallbackMetrics` source carries a `cause` only when `unhealthy` (new `HealthStatus` type), `DEFAULT_POLICY`, `FallbackDataSource.health`, `activeIndex` and `switchCount` are read-only. The fallback's test helpers are no longer compiled into the package"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/http-client\" from `^1.10.0` to `1.10.1`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.9.0",
       "tag": "@subsquid/squid-sdk_v0.9.0",
       "date": "Wed, 02 Dec 2026 11:59:07 GMT",

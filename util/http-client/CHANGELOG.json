@@ -2,6 +2,18 @@
   "name": "@subsquid/http-client",
   "entries": [
     {
+      "version": "1.10.1",
+      "tag": "@subsquid/http-client_v1.10.1",
+      "date": "Mon, 07 Dec 2026 12:15:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "a connection that fails on every address the host resolves to is reported as `request to <url> failed, reason: connect <code> on every address the host resolves to` instead of with an empty reason"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.10.0",
       "tag": "@subsquid/http-client_v1.10.0",
       "date": "Fri, 20 Nov 2026 14:01:48 GMT",
