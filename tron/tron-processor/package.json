@@ -19,7 +19,7 @@
     "test": "vitest --run"
   },
   "dependencies": {
-    "@subsquid/http-client": "^1.10.0",
+    "@subsquid/http-client": "^1.10.1",
     "@subsquid/logger": "^1.6.0",
     "@subsquid/portal-client": "^0.10.0",
     "@subsquid/tron-data": "^0.0.5",
