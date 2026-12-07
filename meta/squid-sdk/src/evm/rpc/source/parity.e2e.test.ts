@@ -23,7 +23,7 @@ const BLOCK = Number(process.env.RPC_E2E_BLOCK || 22000000)
 
 const FIELDS = {
     block: {timestamp: true, gasUsed: true, miner: true, baseFeePerGas: true},
-    transaction: {from: true, to: true, value: true, gas: true, gasUsed: true, status: true, input: true, nonce: true},
+    transaction: {from: true, to: true, value: true, gas: true, gasUsed: true, status: true, input: true, sighash: true, nonce: true},
     log: {address: true, topics: true, data: true},
 } satisfies FieldSelection
 
@@ -73,6 +73,7 @@ describe.skipIf(!ENABLED)('RPC vs Portal parity', () => {
                 callTo: true,
                 callValue: true,
                 callInput: true,
+                callSighash: true,
                 createResultAddress: true,
                 subtraces: true,
                 // `error` is deliberately not selected: its exact wording is node-version

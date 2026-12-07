@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "EVM RPC source: transactions and call traces carry the `sighash` that Portal derives from their input (its first four bytes), so `sighash` and `callSighash` filters match again instead of dropping every item (#701)",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}
