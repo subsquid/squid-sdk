@@ -11,7 +11,7 @@ import {
     option,
     Validator
 } from '@subsquid/util-internal-validation'
-import { addErrorContext, groupBy, last, wait } from '@subsquid/util-internal'
+import { addErrorContext, assertNotNull, groupBy, last, wait } from '@subsquid/util-internal'
 import {
     GetBlock,
     Receipt,
@@ -43,6 +43,8 @@ import {
     type ConsensusAnchorViolation,
     DefectiveSelfdestruct,
     findDefectiveSelfdestructs,
+    isNoopCallFrame,
+    isPostExecTransaction,
     repairDefectiveSelfdestruct,
     builtinSelfdestructEvents,
     type CallFrame,
@@ -836,7 +838,7 @@ export class Rpc {
         let bodyHashes = new Set(block.block.transactions.map(tx => getTxHash(tx).toLowerCase()))
         let body = new Map<string, string>()
         for (let tx of block.block.transactions) {
-            if (typeof tx !== 'string' && utils.isHyperliquidSystemTransaction(tx)) body.set(tx.hash.toLowerCase(), systemTxKey(tx.from, tx.nonce))
+            if (typeof tx !== 'string' && utils.isHyperliquidSystemTransaction(tx)) body.set(tx.hash.toLowerCase(), systemTxKey(tx.from, assertNotNull(tx.nonce, 'tx.nonce is missing')))
         }
         let receipts: Set<string> | undefined
         let receiptHashes: Set<string> | undefined
@@ -1057,7 +1059,7 @@ export class Rpc {
         }
         let body = new Set<string>()
         for (let tx of block.block.transactions) {
-            if (typeof tx !== 'string' && utils.isHyperliquidSystemTransaction(tx)) body.add(systemTxKey(tx.from, tx.nonce))
+            if (typeof tx !== 'string' && utils.isHyperliquidSystemTransaction(tx)) body.add(systemTxKey(tx.from, assertNotNull(tx.nonce, 'tx.nonce is missing')))
         }
         let missing = [...oracle].find(key => !body.has(key))
         let extra = [...body].find(key => !oracle.has(key))
@@ -1771,6 +1773,10 @@ export class Rpc {
     /**
      * Turns the empty call frames of a block into missing ones where the chain is known to
      * answer `{}` for the transaction, and rejects the block on any other empty frame.
+     *
+     * The frame of an OP Stack post-execution transaction goes too, once it shows that nothing
+     * ran: the transaction never enters the EVM, and op-reth answers a default frame for it
+     * that no trace mapping takes.
      */
     private dropEmptyDebugFrames(
         block: Block,
@@ -1781,11 +1787,12 @@ export class Rpc {
         for (let i = 0; i < frames.length; i++) {
             let frame = frames[i]
             if (frame == null) continue
-            if (frame.result != null) {
+            let tx = block.block.transactions[i]
+            let postExec = tx != null && typeof tx != 'string' && isPostExecTransaction(tx)
+            if (frame.result != null && !postExec) {
                 out[i] = frame as DebugFrameResult
                 continue
             }
-            let tx = block.block.transactions[i]
             let transactionHash = tx == null ? undefined : getTxHash(tx)
             // A frame labelled with another transaction must not vanish before validateDebugFrames() sees the label.
             if (
@@ -1797,6 +1804,13 @@ export class Rpc {
                 block._errorMessage =
                     `invalid debug call frames for transaction ${transactionHash}: ` +
                     `response is labelled with transaction ${frame.txHash}`
+                return undefined
+            }
+            if (frame.result != null && !isNoopCallFrame(frame.result)) {
+                block._isInvalid = true
+                block._errorMessage =
+                    `invalid debug call frames for transaction ${transactionHash}: ` +
+                    `a post-execution transaction never executes, but its call frame records execution`
                 return undefined
             }
             if (tx != null && utils.allowsEmptyCallFrame(tx)) continue

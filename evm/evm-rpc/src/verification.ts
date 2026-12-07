@@ -51,6 +51,31 @@ function decodeHexOrEmpty(value: string | null | undefined): Buffer {
 }
 
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+
+
+/**
+ * The OP Stack post-execution transaction (Lagoon upgrade): type 0x7d, sent by the zero address,
+ * with no nonce, no fees and no signature. At most one ends a block, and it never executes: its
+ * `input` is the RLP payload the block's transactions are settled by.
+ *
+ * ZKsync OS gives type 0x7d to its system transaction, sent by the bootloader address, so the
+ * sender is checked too.
+ *
+ * https://specs.optimism.io/protocol/lagoon/post-exec.html
+ */
+export function isPostExecTransaction(tx: Pick<Transaction, 'type' | 'from'>): boolean {
+    return tx.type == '0x7d' && tx.from.toLowerCase() == ZERO_ADDRESS
+}
+
+
+// Every signed transaction type has a nonce; only the OP Stack post-execution
+// transaction (0x7d) leaves it out, and that one has its own encoding.
+function txNonce(tx: Transaction): bigint {
+    return BigInt(assertNotNull(tx.nonce, 'tx.nonce is missing'))
+}
+
+
 function trimTrailingEmpty(fields: any[]) {
     while (fields.length > 0 && fields[fields.length - 1] === EMPTY_BUFFER) {
         fields.pop()
@@ -249,7 +274,7 @@ function encodeTransaction(tx: Transaction): Buffer {
     if (tx.type == '0x0') {
         return Buffer.from(
             RLP.encode([
-                BigInt(tx.nonce),
+                txNonce(tx),
                 BigInt(assertNotNull(tx.gasPrice, 'tx.gasPrice is missing')),
                 BigInt(tx.gas),
                 tx.to ? decodeHex(tx.to) : Buffer.alloc(0),
@@ -263,7 +288,7 @@ function encodeTransaction(tx: Transaction): Buffer {
     } else if (tx.type == '0x1') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.gasPrice, 'tx.gasPrice is missing')),
             BigInt(tx.gas),
             tx.to ? decodeHex(tx.to) : Buffer.alloc(0),
@@ -278,7 +303,7 @@ function encodeTransaction(tx: Transaction): Buffer {
     } else if (tx.type == '0x2') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -295,7 +320,7 @@ function encodeTransaction(tx: Transaction): Buffer {
         // https://eips.ethereum.org/EIPS/eip-4844
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -314,7 +339,7 @@ function encodeTransaction(tx: Transaction): Buffer {
         // https://eips.ethereum.org/EIPS/eip-7702
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -343,7 +368,7 @@ function encodeTransaction(tx: Transaction): Buffer {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
             decodeHex(tx.from),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(tx.gasPrice ?? 0),
             BigInt(tx.gas),
             tx.to ? decodeHex(tx.to) : Buffer.alloc(0),
@@ -368,7 +393,7 @@ function encodeTransaction(tx: Transaction): Buffer {
         // https://github.com/OffchainLabs/go-ethereum/blob/7503143fd13f73e46a966ea2c42a058af96f7fcf/core/types/arb_types.go#L161
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             decodeHex(tx.from),
             BigInt(tx.gasPrice ?? 0),
             BigInt(tx.gas),
@@ -411,7 +436,7 @@ function encodeTransaction(tx: Transaction): Buffer {
         // EIP-1559 base fields + nonceKey and timeoutTimestamp appended after the signature
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -458,6 +483,10 @@ function encodeTransaction(tx: Transaction): Buffer {
             decodeHex(assertNotNull(tx.input, 'tx.input is missing'))
         ])
         return Buffer.concat([Buffer.from([0x7e]), Buffer.from(payload)])
+    } else if (isPostExecTransaction(tx)) {
+        // 0x7d followed by the payload's own RLP list, which the node returns as `input`
+        // https://specs.optimism.io/protocol/lagoon/post-exec.html#encoding
+        return Buffer.concat([Buffer.from([0x7d]), decodeHex(assertNotNull(tx.input, 'tx.input is missing'))])
     } else {
         throw unexpectedCase(tx.type)
     }
@@ -676,7 +705,7 @@ function encodeTempoTransactionFields(tx: Transaction): any[] {
         assertNotNull(tx.calls, 'tx.calls is missing for 0x76 tx').map(encodeTempoCall),
         decodeAccessList(tx.accessList ?? []),
         BigInt(assertNotNull(tx.nonceKey, 'tx.nonceKey is missing for 0x76 tx')),
-        BigInt(tx.nonce),
+        txNonce(tx),
         // valid_before: u64 when present, 0x80 (empty string) when null
         tx.validBefore != null ? BigInt(tx.validBefore) : Buffer.alloc(0),
         // valid_after: u64 when present, 0x80 (empty string) when null
@@ -728,7 +757,7 @@ function encodeTempoTransactionFieldsForSigning(tx: Transaction): any[] {
         assertNotNull(tx.calls, 'tx.calls is missing for 0x76 tx').map(encodeTempoCall),
         decodeAccessList(tx.accessList ?? []),
         BigInt(assertNotNull(tx.nonceKey, 'tx.nonceKey is missing for 0x76 tx')),
-        BigInt(tx.nonce),
+        txNonce(tx),
         tx.validBefore != null ? BigInt(tx.validBefore) : Buffer.alloc(0),
         tx.validAfter != null ? BigInt(tx.validAfter) : Buffer.alloc(0),
         // fee_token: skipped when fee_payer_signature is present
@@ -903,7 +932,7 @@ export function isBloomSuperset(superset: string, subset: string): boolean {
 function serializeTransaction(tx: Transaction): Uint8Array | undefined {
     if (tx.type == '0x0') {
         let fields = [
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(tx.gasPrice ?? 0),
             BigInt(tx.gas),
             tx.to ? decodeHex(tx.to) : Buffer.alloc(0),
@@ -920,7 +949,7 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
     } else if (tx.type == '0x1') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(tx.gasPrice ?? 0),
             BigInt(tx.gas),
             tx.to ? decodeHex(tx.to) : Buffer.alloc(0),
@@ -932,7 +961,7 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
     } else if (tx.type == '0x2') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -945,7 +974,7 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
     } else if (tx.type == '0x3') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -960,7 +989,7 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
     } else if (tx.type == '0x4') {
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -993,7 +1022,7 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
         // Stable v1.4.0 custom transaction type — signing payload (no signature)
         let payload = RLP.encode([
             BigInt(assertNotNull(tx.chainId, 'tx.chainId is missing')),
-            BigInt(tx.nonce),
+            txNonce(tx),
             BigInt(assertNotNull(tx.maxPriorityFeePerGas, 'tx.maxPriorityFeePerGas is missing')),
             BigInt(assertNotNull(tx.maxFeePerGas, 'tx.maxFeePerGas is missing')),
             BigInt(tx.gas),
@@ -1013,6 +1042,11 @@ function serializeTransaction(tx: Transaction): Uint8Array | undefined {
         return Buffer.concat([Buffer.from([0x76]), Buffer.from(payload)])
     } else if (tx.type == '0x7e') {
         // https://github.com/ethereum-optimism/optimism/blob/9ff3ebb3983be52c3ca189423ae7b4aec94e0fde/specs/deposits.md#the-deposited-transaction-type
+        return
+    } else if (tx.type == '0x7d') {
+        // Unsigned in both families that define it: the OP Stack post-execution transaction
+        // (https://specs.optimism.io/protocol/lagoon/post-exec.html#signer-and-signature)
+        // and the ZKsync OS system transaction.
         return
     } else {
         throw unexpectedCase(tx.type)
@@ -1230,6 +1264,18 @@ export interface CallFrame {
 
 
 /**
+ * True for a call frame that records no execution: no subcalls, no logs, no error and no gas used.
+ *
+ * The call tracer answers one for a transaction that never enters the EVM. op-reth gives the OP
+ * Stack post-execution transaction its default frame: `type` empty, zero sender, zero gas.
+ */
+export function isNoopCallFrame(frame: CallFrame & {logs?: unknown[] | null}): boolean {
+    if (frame.calls?.length || frame.logs?.length || frame.error != null) return false
+    return frame.gasUsed == null || BigInt(frame.gasUsed || 0) === 0n
+}
+
+
+/**
  * Checks the non-heuristic requirements needed to map every debug frame.
  *
  * These checks are safe to enforce for every network: accepting a violation would only
@@ -1392,6 +1438,7 @@ export interface ConsensusAnchorInput {
     /** Block miner (coinbase). */
     miner: Bytes20
     transaction: {
+        type?: Qty | null
         from: Bytes20
         to?: Bytes20 | null
         gasPrice?: Qty | null
@@ -1428,6 +1475,10 @@ export function checkConsensusAnchors(
 ): ConsensusAnchorViolation[] {
     let {miner, transaction, receipt, root} = input
     let violations: ConsensusAnchorViolation[] = []
+
+    // A post-execution transaction never enters the EVM, so there is no execution to anchor.
+    // Its call frame has been checked to record none, or dropped for that reason.
+    if (isPostExecTransaction(transaction)) return violations
 
     // An absent gas price is not a zero one.
     let isSystem =

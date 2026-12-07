@@ -378,6 +378,44 @@ describe('call frames of a stream block', () => {
     })
 })
 
+describe('call frames of an OP Stack post-execution transaction', () => {
+    // Type 0x7d, from the zero address, no nonce: it never enters the EVM, and op-reth
+    // answers alloy's default call frame for it (https://specs.optimism.io/protocol/lagoon/post-exec.html)
+    const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+    const OP_RETH_FRAME = {from: ZERO_ADDRESS, gas: '0x0', gasUsed: '0x0', input: '0x', type: ''}
+
+    function withPostExec(block: RawBlock, frame?: typeof OP_RETH_FRAME): RawBlock {
+        let last = block.transactions.length - 1
+        return changeTransaction(block, last, (tx) => {
+            tx.type = '0x7d'
+            tx.from = ZERO_ADDRESS
+            delete (tx as any).nonce
+            tx.debugFrame_ = frame && {txHash: tx.hash, result: frame}
+        })
+    }
+
+    it("are taken as op-reth's default frame", async () => {
+        let block = withPostExec(loadTracedBlock(), OP_RETH_FRAME)
+
+        expect(await verify(block, {withTraces: true, callFrameValidation: 'reject'})).toBeUndefined()
+    })
+
+    it('may be absent', async () => {
+        let block = withPostExec(loadTracedBlock())
+
+        expect(await verify(block, {withTraces: true, callFrameValidation: 'reject'})).toBeUndefined()
+    })
+
+    it('must not record execution', async () => {
+        let block = withPostExec(loadTracedBlock(), {...OP_RETH_FRAME, gasUsed: '0x5208'})
+
+        expect(await verify(block, {withTraces: true})).toMatchObject({
+            reason: 'verify',
+            details: expect.stringContaining('call frame records execution'),
+        })
+    })
+})
+
 describe('consensus anchors of a stream block', () => {
     /**
      * A mainnet block with receipts and call frames, each root frame agreeing with its receipt

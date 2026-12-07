@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-rpc",
+      "comment": "Support the OP Stack post-execution transaction (type 0x7d, Lagoon upgrade): it enters the transactions root as 0x7d followed by its payload, has no signature to check, may come without a nonce, and its call frame, which records no execution, is dropped like an empty one",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/evm-rpc"
+}

@@ -260,7 +260,8 @@ export const Transaction = object({
     maxPriorityFeePerGas: option(QTY),
     // Tempo 0x76 transactions carry a full uint64 nonce (paired with nonceKey for AA)
     // that can exceed the JS safe-integer range, so validate it as a wide QTY.
-    nonce: QTY,
+    // The OP Stack post-execution transaction (0x7d) has no nonce, and nodes leave it out.
+    nonce: option(QTY),
     v: option(QTY),
     r: option(BYTES),
     s: option(BYTES),
