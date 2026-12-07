@@ -122,6 +122,16 @@ describe('stored call frame of a post-execution transaction', () => {
         )
     })
 
+    it('fails as a typed frame that cannot be mapped', () => {
+        let frame = {...OP_RETH_FRAME, type: 'CALL'}
+        expect(checkStoredDebugFrame(tx, {txHash: POST_EXEC_HASH, result: frame}, false)).toEqual('root call frame has no target')
+    })
+
+    it('passes as a typed frame fit for mapping', () => {
+        let frame = {...OP_RETH_FRAME, type: 'CALL', to: ZERO_ADDRESS}
+        expect(checkStoredDebugFrame(tx, {txHash: POST_EXEC_HASH, result: frame}, false)).toBeUndefined()
+    })
+
     it("still fails a default frame for any other transaction", () => {
         let other = {...tx, type: '0x2'}
         expect(checkStoredDebugFrame(other, {txHash: POST_EXEC_HASH, result: OP_RETH_FRAME}, false)).toEqual(

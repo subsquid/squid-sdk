@@ -155,8 +155,11 @@ export function checkStoredDebugFrame(
 
     // Rpc drops this frame, but a source that keeps the node's answer stores op-reth's default one
     if (isPostExecTransaction(tx)) {
-        if (isNoopCallFrame(frame.result)) return
-        return 'a post-execution transaction never executes, but its call frame records execution'
+        if (!isNoopCallFrame(frame.result)) {
+            return 'a post-execution transaction never executes, but its call frame records execution'
+        }
+        // An untyped frame maps to no traces; a typed one is mapped, so it must be fit for that
+        if (!frame.result.type) return
     }
 
     let structuralViolation = checkDebugFrameStructure(frame.result)
