@@ -95,8 +95,8 @@ export function classifyError(check: FailedCheck, err: unknown): SourceErrorInfo
         reason = isTimeoutError(e) ? 'timeout' : 'http'
         code = e.response.status
     } else if (isTimeoutError(e) || /timed out/i.test(message)) {
-        // `isTimeoutError` is the one definition; the message test catches the fallback's own
-        // timeouts (`withTimeout`), which are plain errors saying "timed out after …".
+        // `isTimeoutError` is the one definition, the fallback's own timeouts included; the message
+        // test also catches other errors that say they timed out.
         reason = 'timeout'
     } else if (e?.name === 'RpcConnectionError') {
         reason = 'connection'
@@ -133,8 +133,8 @@ const TRANSIENT_SOCKET_CODES = new Set([
 const TIMEOUT_HTTP_STATUS = new Set([408, 504, 524])
 
 /**
- * Whether `err` is a timeout: the request timed out on the client, the connection did, or the node
- * or a gateway reported one. As in the RPC client's fallback setting (`retryTimeouts: false`), a
+ * Whether `err` is a timeout: the request timed out on the client, the connection did, the node
+ * or a gateway reported one, or the fallback gave up waiting (`FallbackTimeout`). As in the RPC client's fallback setting (`retryTimeouts: false`), a
  * timeout is not retried: it has already cost the whole wait. It agrees with
  * `RpcClient.isTimeoutError()` on the errors both see (`diagnostics.parity.test.ts`), plus a socket
  * that timed out (`ETIMEDOUT`), which the client files as a connection error.
@@ -145,7 +145,7 @@ export function isTimeoutError(err: unknown): boolean {
     if (e.name === 'HttpError' && typeof e.response?.status === 'number') {
         return TIMEOUT_HTTP_STATUS.has(e.response.status)
     }
-    if (e.name === 'HttpTimeoutError' || e.code === 'ETIMEDOUT') return true
+    if (e.name === 'HttpTimeoutError' || e.name === 'FallbackTimeout' || e.code === 'ETIMEDOUT') return true
     if (typeof e.message !== 'string') return false
     if (e.name === 'RpcConnectionError') return /timed out/i.test(e.message)
     if (e.name === 'RpcError') return /execution timeout|request.*timed out/i.test(e.message)

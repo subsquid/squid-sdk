@@ -1,24 +1,39 @@
 /**
+ * A timeout of the fallback's own (see {@link withTimeout}), as opposed to one inside a source.
+ * Recognised by its `name` (`isTimeoutError`).
+ */
+export class FallbackTimeout extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'FallbackTimeout'
+    }
+}
+
+/**
  * Race `promise` against a `ms` timeout. On timeout the result rejects with `makeError()`; the
  * abandoned `promise` is silenced so its late settlement can't surface as an unhandled rejection,
  * and the timer is always cleared. `ms == null` disables the guard and returns `promise` unchanged,
  * deferring to the underlying operation's own timeout.
  *
- * `makeError` is a thunk so the (possibly expensive or side-effecting) error value is built only if
- * the timeout actually fires — and so callers can attach a classified cause (see the capability
- * probe) rather than a bare `Error`.
+ * `makeError` is a thunk so the error value is built only if the timeout actually fires, and so
+ * callers can choose its class (see the capability probe). `onTimeout` runs when the timer fires,
+ * synchronously, before the result rejects.
  */
 export function withTimeout<T>(
     promise: Promise<T>,
     ms: number | null | undefined,
     makeError: () => unknown,
+    onTimeout?: () => void,
 ): Promise<T> {
     if (ms == null) return promise
 
     promise.catch(() => {}) // an abandoned (timed-out) promise must not surface as unhandled
     let timer: ReturnType<typeof setTimeout>
     let timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(makeError()), ms)
+        timer = setTimeout(() => {
+            onTimeout?.()
+            reject(makeError())
+        }, ms)
     })
 
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))

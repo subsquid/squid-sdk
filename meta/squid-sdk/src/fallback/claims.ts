@@ -1,6 +1,6 @@
 import type {BlockRef} from '@subsquid/util-internal-data-source'
 
-import {withTimeout} from './async'
+import {FallbackTimeout, withTimeout} from './async'
 import type {ResolvedPolicy} from './policy'
 
 /** A request to a source's head that has not settled, see {@link SourceClaims.unsettled}. */
@@ -322,10 +322,15 @@ export class Claims {
             throw e
         }
         try {
-            let head = await withTimeout(req.promise, timeoutMs, () => {
-                req.abandoned = true
-                return new Error(`${label} timed out after ${timeoutMs}ms`)
-            })
+            let head = await withTimeout(
+                req.promise,
+                timeoutMs,
+                () => new FallbackTimeout(`${label} timed out after ${timeoutMs}ms`),
+                // At once: a caller retrying after its timeout must not join it (see `#joinable`).
+                () => {
+                    req.abandoned = true
+                },
+            )
             this.#recordAnswer(record, req, head)
             if (liveness) this.hooks.passed(i)
             return head
