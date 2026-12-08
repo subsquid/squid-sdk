@@ -1,6 +1,6 @@
 import {DataSource, isForkException} from '@subsquid/util-internal-data-source'
 
-import {delay, safeReturn, withTimeout} from './async'
+import {FallbackTimeout, delay, safeReturn, withTimeout} from './async'
 import {SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
 
 export interface CapabilityProbeOptions {
@@ -61,7 +61,7 @@ export function makeCapabilityProbe<B>(
         let iterator = source.getStream({from: atBlock, to: atBlock})[Symbol.asyncIterator]()
         try {
             // One batch (or a clean stream end) is enough: it proves the source served the slice.
-            await withTimeout(iterator.next(), timeoutMs, () => new ProbeTimeout())
+            await withTimeout(iterator.next(), timeoutMs, () => new ProbeTimeout(timeoutMs))
 
             return {ok: true}
         } catch (e) {
@@ -87,4 +87,8 @@ export function makeCapabilityProbe<B>(
 }
 
 /** The probe's own `timeoutMs` ran out (as opposed to a request timing out inside the source). */
-class ProbeTimeout extends Error {}
+class ProbeTimeout extends FallbackTimeout {
+    constructor(timeoutMs: number) {
+        super(`probe timed out after ${timeoutMs}ms`)
+    }
+}
