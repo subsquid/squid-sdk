@@ -184,11 +184,6 @@ export class Claims {
         return this.#records[i][kind].highest
     }
 
-    /** The head behind {@link known}, with its hash. */
-    knownHead(i: number, kind: HeightKind): BlockRef | undefined {
-        return this.#records[i][kind].known
-    }
-
     /** Whether source `i`'s recorded claim (or failure) is as fresh as `freshness` asks. */
     fresh(i: number, kind: HeightKind, freshness: Freshness): boolean {
         let claim = this.#records[i][kind].claim

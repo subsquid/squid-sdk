@@ -46,7 +46,10 @@ export class SourceHealth {
         return this.#state
     }
 
-    /** Remaining cooldown in ms (0 when not cooling down). */
+    /**
+     * Remaining cooldown in ms (0 when not cooling down).
+     * @deprecated Unused by the fallback; to be removed.
+     */
     get cooldownRemaining(): number {
         return this.#state === 'unhealthy' ? Math.max(0, this.#cooldownUntil - this.policy.clock()) : 0
     }
