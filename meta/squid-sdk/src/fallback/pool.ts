@@ -43,7 +43,7 @@ export interface SourceSlot<B> {
     readonly refusals: Refusals
 }
 
-/** What source selection needs of the stream it selects for, see {@link SourcePool.selectActive}. */
+/** What source selection needs of the stream it selects for, see {@link SourcePool.nextActive}. */
 export interface SelectingStream {
     readonly released: boolean
     /** `promise`, or earlier, once the stream is released. */
@@ -114,11 +114,11 @@ export class SourcePool<B> {
     }
 
     /**
-     * Yield the source index to drive, re-selecting on each iteration (after a caller's failover).
-     * Owns the all-down accounting shared by streaming and head delegation: when nothing is eligible
-     * it clears the active state and waits out the all-down poll, retrying until a source recovers —
-     * or throwing `AllSourcesDownError` once the all-down timeout elapses. It never completes
-     * normally, so callers loop over it until they return a result or it throws.
+     * The source index to drive next, re-selected at each call (after a caller's failover). Owns the
+     * all-down accounting shared by streaming and head delegation: when nothing is eligible it clears
+     * the active state and waits out the all-down poll, retrying until a source recovers — or throwing
+     * `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this call).
+     * For a `stream` that is released meanwhile it resolves `undefined`, leaving the active source alone.
      *
      * `sweep.exhausted` holds the sources the caller condemned during the current sweep (see
      * {@link exhaust}); they are skipped until every other candidate has been tried. Without this, a
@@ -136,24 +136,23 @@ export class SourcePool<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    async *selectActive(sweep: Sweep, stream?: SelectingStream): AsyncGenerator<number> {
+    nextActive(sweep: Sweep): Promise<number>
+    nextActive(sweep: Sweep, stream: SelectingStream): Promise<number | undefined>
+    async nextActive(sweep: Sweep, stream?: SelectingStream): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: clearing the active source, or waiting out the
             // all-down poll, is the next stream's business now.
-            if (stream?.released) return
+            if (stream?.released) return undefined
             let active = this.#pick(sweep)
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
                 active = this.#pick(sweep)
             }
-            if (active == null) {
-                this.#clearActive()
-                if (await this.waitAllDown(allDownSince ?? (allDownSince = this.policy.clock()), stream)) continue
-                throw new AllSourcesDownError()
-            }
-            allDownSince = undefined
-            yield active
+            if (active != null) return active
+            this.#clearActive()
+            allDownSince ??= this.policy.clock()
+            if (!(await this.waitAllDown(allDownSince, stream))) throw new AllSourcesDownError()
         }
     }
 

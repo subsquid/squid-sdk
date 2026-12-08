@@ -250,8 +250,10 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     private async *run(): AsyncGenerator<BlockBatch<B>> {
         let pool = this.pool
         let sweep = new Sweep()
-        for await (let active of pool.selectActive(sweep, this)) {
-            if (this.released) return
+        while (true) {
+            // Ends the all-down wait at once on a release, see `nextActive`.
+            let active = await pool.nextActive(sweep, this)
+            if (active == null || this.released) return
             pool.activate(active)
             this.delivered = false // nothing from this source yet
             this.awaitingSince = undefined

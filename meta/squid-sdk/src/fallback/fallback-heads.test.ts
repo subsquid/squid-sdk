@@ -167,7 +167,7 @@ describe('FallbackDataSource — getHead delegation', () => {
         let s0 = new MockSource(noop, {head: down})
         let s1 = new MockSource(noop, {head: down})
         // livenessFailThreshold 1 → the first head failure condemns each source, so after both fail
-        // nothing is eligible and delegateHead hits the shared all-down path (via selectActive).
+        // nothing is eligible and delegateHead hits the shared all-down path (via nextActive).
         let fb = fallback([s0, s1], {
             allDownTimeoutMs: 0,
             allDownPollMs: 1,

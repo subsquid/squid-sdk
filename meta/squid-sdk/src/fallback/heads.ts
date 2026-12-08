@@ -55,7 +55,12 @@ export class HeadDelegation<B> {
         if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
 
         let sweep = new Sweep()
-        for await (let source of this.headCandidates(sweep)) {
+        // The streaming source first, retried through transient failures: only once they have marked
+        // it `unhealthy` does the usual failover order (possibly the parked primary) take over, for
+        // good. `nextActive` throws `AllSourcesDownError` on the all-down timeout.
+        while (true) {
+            if (streaming != null && this.pool.slots[streaming].health.state === 'unhealthy') streaming = undefined
+            let source = streaming ?? (await this.pool.nextActive(sweep))
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
@@ -69,7 +74,6 @@ export class HeadDelegation<B> {
                 exhaust(this.pool.slots, source, sweep)
             }
         }
-        throw new AllSourcesDownError() // unreachable: selectActive throws on the all-down timeout
     }
 
     /**
@@ -187,19 +191,5 @@ export class HeadDelegation<B> {
             }
             for (let j = 0; j < this.pool.slots.length; j++) this.pool.claims.refresh(j, kind)
         }
-    }
-
-    /**
-     * The order in which head delegation asks the sources when the streaming source is not
-     * delivering: that source while it is not `unhealthy`, then the usual failover order.
-     */
-    private async *headCandidates(sweep: Sweep): AsyncGenerator<number> {
-        let streaming = this.pool.activeIndex
-        // Retry the streaming source through transient failures: only once they have marked it
-        // `unhealthy` does the usual failover order (possibly the parked primary) take over.
-        while (streaming != null && this.pool.slots[streaming].health.state !== 'unhealthy') {
-            yield streaming
-        }
-        yield* this.pool.selectActive(sweep)
     }
 }
