@@ -70,16 +70,11 @@ export class SourcePool<B> {
     #lastActive: number | undefined
     #switchCount = 0
 
-    /**
-     * `onActiveStale` is called whenever the gauges describing the active source stop describing
-     * it: on a switch, and when no source is eligible.
-     */
     constructor(
         sources: readonly RankedSource<B>[],
         readonly policy: ResolvedPolicy,
         /** Extracts a source's chain position from a yielded block (for resume after a switch). */
         readonly getBlockRef: (block: B) => BlockRef,
-        private onActiveStale: () => void,
     ) {
         this.slots = sources.map((s) => ({
             ranked: s,
@@ -119,6 +114,8 @@ export class SourcePool<B> {
      * the active state and waits out the all-down poll, retrying until a source recovers — or throwing
      * `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this call).
      * For a `stream` that is released meanwhile it resolves `undefined`, leaving the active source alone.
+     * `onAllDown` is called each time the active source is cleared: whatever described it (the
+     * freshness gauges) describes nothing now.
      *
      * `sweep.exhausted` holds the sources the caller condemned during the current sweep (see
      * {@link exhaust}); they are skipped until every other candidate has been tried. Without this, a
@@ -136,9 +133,9 @@ export class SourcePool<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    nextActive(sweep: Sweep): Promise<number>
-    nextActive(sweep: Sweep, stream: SelectingStream): Promise<number | undefined>
-    async nextActive(sweep: Sweep, stream?: SelectingStream): Promise<number | undefined> {
+    nextActive(sweep: Sweep, onAllDown: () => void): Promise<number>
+    nextActive(sweep: Sweep, onAllDown: () => void, stream: SelectingStream): Promise<number | undefined>
+    async nextActive(sweep: Sweep, onAllDown: () => void, stream?: SelectingStream): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: clearing the active source, or waiting out the
@@ -150,7 +147,8 @@ export class SourcePool<B> {
                 active = this.#pick(sweep)
             }
             if (active != null) return active
-            this.#clearActive()
+            this.#active = undefined // no source is eligible (all unhealthy): nothing is being driven
+            onAllDown()
             allDownSince ??= this.policy.clock()
             if (!(await this.waitAllDown(allDownSince, stream))) throw new AllSourcesDownError()
         }
@@ -188,26 +186,20 @@ export class SourcePool<B> {
     /**
      * Source `i` becomes the active one. Taken back from another source: a spell of good service
      * on it starts now; a new stream on the source that was already being driven continues the
-     * spell (see `ReclaimBackoff`).
+     * spell (see `ReclaimBackoff`). Returns whether that was a switch: then whatever described the
+     * source driven before (the freshness gauges) does not describe this one.
      */
-    activate(i: number): void {
+    activate(i: number): boolean {
         if (this.#lastActive !== i) this.slots[i].reclaim.takenBack(this.policy.clock())
         this.slots[i].probation.reset() // driven, not a candidate
         // Count a switch against the last source we drove (not the active one, which is cleared
         // during an all-down gap) so resuming on a *different* source after the gap still
         // registers, and resuming on the *same* one does not.
-        if (this.#lastActive !== undefined && this.#lastActive !== i) {
-            this.#switchCount++
-            this.onActiveStale()
-        }
+        let switched = this.#lastActive !== undefined && this.#lastActive !== i
+        if (switched) this.#switchCount++
         this.#lastActive = i
         this.#active = i
-    }
-
-    /** No source is eligible (all unhealthy): nothing is being driven. */
-    #clearActive(): void {
-        this.#active = undefined
-        this.onActiveStale()
+        return switched
     }
 
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */

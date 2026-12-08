@@ -252,9 +252,9 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         let sweep = new Sweep()
         while (true) {
             // Ends the all-down wait at once on a release, see `nextActive`.
-            let active = await pool.nextActive(sweep, this)
+            let active = await pool.nextActive(sweep, () => this.gauges.clear(), this)
             if (active == null || this.released) return
-            pool.activate(active)
+            if (pool.activate(active)) this.gauges.clear() // they described the source it left
             this.delivered = false // nothing from this source yet
             this.awaitingSince = undefined
             this.lagExceededSince = undefined // a switch ends the lag episode

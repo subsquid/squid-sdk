@@ -334,7 +334,7 @@ describe('FallbackStream — every wait goes through alive()', () => {
         expect(others).toEqual([
             'let r = await this.#releaseSignal.race(pending)', // next(): the release ends its wait
             'let r = await this.#releaseSignal.race(promise)', // alive() itself
-            'let active = await pool.nextActive(sweep, this)', // resolves undefined once released, see nextActive
+            'let active = await pool.nextActive(sweep, () => this.gauges.clear(), this)', // resolves undefined once released, see nextActive
         ])
     })
 

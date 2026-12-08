@@ -64,7 +64,9 @@ export class HeadDelegation<B> {
         // good. `nextActive` throws `AllSourcesDownError` on the all-down timeout.
         while (true) {
             if (streaming != null && this.pool.slots[streaming].health.state === 'unhealthy') streaming = undefined
-            let source = streaming ?? (await this.pool.nextActive(sweep))
+            // While no source is eligible, the last stream's gauges (the ones the fallback reports)
+            // do not describe the source it drove any more.
+            let source = streaming ?? (await this.pool.nextActive(sweep, () => this.streams.last()?.gauges.clear()))
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby

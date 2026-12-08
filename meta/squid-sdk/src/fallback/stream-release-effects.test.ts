@@ -23,7 +23,6 @@ describe('FallbackStream — no shared writes once released', () => {
             ],
             policy,
             (b) => ({number: b.header.number, hash: b.header.hash}),
-            () => {},
         )
         vi.spyOn(pool, 'condemn')
         vi.spyOn(pool, 'maybeProbeCapability')

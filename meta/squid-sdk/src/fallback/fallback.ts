@@ -131,9 +131,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
             throw new Error('FallbackDataSource requires at least one source')
         }
         this.policy = resolvePolicy(options.policy)
-        this.pool = new SourcePool(options.sources, this.policy, options.getBlockRef, () =>
-            this.#lastStream?.gauges.clear(),
-        )
+        this.pool = new SourcePool(options.sources, this.policy, options.getBlockRef)
         this.health = this.pool.slots.map((s) => s.health)
         this.#heads = new HeadDelegation(this.pool, {
             current: () => this.#current,
