@@ -24,50 +24,43 @@ export interface SelectionSlot {
  * steers the pick to its target by passing over every source more preferred than it.
  */
 export class Sweep {
-    #exhausted = new Set<number>()
-    #passedOver = new Set<number>()
-
-    /** Sources condemned during this sweep: skipped until every other candidate has been tried. */
-    get exhausted(): ReadonlySet<number> {
-        return this.#exhausted
-    }
+    #skip = new Set<number>()
 
     /**
-     * Sources eager switch-up passed over to reach its target: more preferred, but behind the
-     * frontier or not proven. They stay out of the sweep too, so a target that fails at once does
-     * not hand the stream to one of them.
+     * Source `i` failed: if that condemned it (a below-threshold liveness failure leaves it
+     * eligible, so the sweep retries it), skip it until every other candidate has been tried.
      */
-    get passedOver(): ReadonlySet<number> {
-        return this.#passedOver
+    exhaust(i: number, slot: SelectionSlot): void {
+        if (slot.health.state === 'unhealthy') this.condemned(i)
     }
 
-    /** Source `i` was condemned: skip it for the rest of the sweep, see {@link exhaust}. */
+    /** Source `i` was condemned: skip it for the rest of the sweep. */
     condemned(i: number): void {
-        this.#exhausted.add(i)
+        this.#skip.add(i)
     }
 
     /**
-     * Eager switch-up chose `target`: pass over every source more preferred than it, so the next
-     * pick in failover order lands on it.
+     * Eager switch-up chose `target`: pass over every source more preferred than it (behind the
+     * frontier, or not proven), so the next pick in failover order lands on it. They stay out of the
+     * sweep too, so a target that fails at once does not hand the stream to one of them.
      */
     switchUpTo(target: number): void {
-        for (let i = 0; i < target; i++) this.#passedOver.add(i)
+        for (let i = 0; i < target; i++) this.#skip.add(i)
     }
 
     /** The sources to skip: those condemned or passed over in this sweep. */
-    skip(): Set<number> {
-        return new Set([...this.#exhausted, ...this.#passedOver])
+    skip(): ReadonlySet<number> {
+        return this.#skip
     }
 
     /** Whether anything is skipped, so starting the sweep over could find more candidates. */
     get skipping(): boolean {
-        return this.#exhausted.size > 0 || this.#passedOver.size > 0
+        return this.#skip.size > 0
     }
 
     /** A delivered batch, or every candidate tried: the sweep starts over. */
     end(): void {
-        this.#exhausted.clear()
-        this.#passedOver.clear()
+        this.#skip.clear()
     }
 }
 
@@ -77,10 +70,10 @@ export function eligible(slot: SelectionSlot): boolean {
     return s === 'healthy' || s === 'unknown'
 }
 
-/** The most-preferred eligible source not in `skip`. */
-function firstEligible(slots: readonly SelectionSlot[], skip: ReadonlySet<number>): number | undefined {
+/** The most-preferred eligible source in none of `skips`. */
+function firstEligible(slots: readonly SelectionSlot[], ...skips: ReadonlySet<number>[]): number | undefined {
     for (let i = 0; i < slots.length; i++) {
-        if (!skip.has(i) && eligible(slots[i])) return i
+        if (!skips.some((s) => s.has(i)) && eligible(slots[i])) return i
     }
     return undefined
 }
@@ -97,7 +90,7 @@ export function pick(
     avoid: ReadonlySet<number>,
 ): number | undefined {
     if (avoid.size > 0) {
-        let preferred = firstEligible(slots, new Set([...skip, ...avoid]))
+        let preferred = firstEligible(slots, skip, avoid)
         if (preferred != null) return preferred
     }
     return firstEligible(slots, skip)
@@ -107,7 +100,7 @@ export function pick(
 export function eligibleOthers(slots: readonly SelectionSlot[], active: number): number[] {
     let out: number[] = []
     slots.forEach((slot, i) => {
-        if (i !== active && slot.health.state !== 'unhealthy') out.push(i)
+        if (i !== active && eligible(slot)) out.push(i)
     })
     return out
 }
@@ -119,14 +112,6 @@ export function keptAway(slots: readonly SelectionSlot[], now: number): Set<numb
         if (slot.reclaim.keptAway(now)) out.add(i)
     })
     return out
-}
-
-/**
- * Exclude `i` from the rest of the current failover sweep once a failure has actually condemned
- * it. A below-threshold liveness fail leaves it eligible, so the sweep retries it.
- */
-export function exhaust(slots: readonly SelectionSlot[], i: number, sweep: Sweep): void {
-    if (slots[i].health.state === 'unhealthy') sweep.condemned(i)
 }
 
 /**

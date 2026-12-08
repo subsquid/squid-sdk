@@ -80,8 +80,16 @@ describe('Sweep', () => {
     it('is skipping with passed-over sources only', () => {
         let sweep = new Sweep()
         sweep.switchUpTo(1)
-        expect(sweep.exhausted.size).toBe(0)
+        expect([...sweep.skip()]).toEqual([0])
         expect(sweep.skipping).toBe(true)
+    })
+
+    it('skips a failed source only once the failure has condemned it', () => {
+        let [down, up] = slots(['unhealthy', 'unknown'])
+        let sweep = new Sweep()
+        sweep.exhaust(0, down)
+        sweep.exhaust(1, up) // below the liveness threshold: retried
+        expect([...sweep.skip()]).toEqual([0])
     })
 
     it('forgets everything when it ends', () => {
