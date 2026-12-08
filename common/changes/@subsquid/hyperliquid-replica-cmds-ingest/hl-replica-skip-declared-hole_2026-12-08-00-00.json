@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-replica-cmds-ingest",
+      "comment": "`--skip-blocks <from-to>` (repeatable): a block range lost for good is passed over instead of failing every request; the parent_round chain is checked everywhere except across it",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-replica-cmds-ingest"
+}

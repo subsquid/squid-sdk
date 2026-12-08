@@ -1,6 +1,8 @@
 import {S3Client} from '@aws-sdk/client-s3'
 import {
+    BlockRange,
     RawGateway,
+    parseBlockRange,
     parseFallbackMode,
     PatchStore,
     Recovery,
@@ -25,6 +27,7 @@ interface HyperliquidIngestOptions extends IngestOptions {
     gateway?: string
     fallbackDelay: number
     fallbackOverlap: number
+    skipBlocks: BlockRange[]
 }
 
 
@@ -66,6 +69,13 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
                 120
             )
             .option('--fallback-overlap <blocks>', 'blocks compared with upstream on each side of a hole', positiveInt, 10)
+            .option(
+                '--skip-blocks <from-to>',
+                'a block range lost for good (no source has it): a gap inside it is passed over ' +
+                'instead of failing requests; repeatable',
+                (value: string, prev: BlockRange[]) => [...prev, parseBlockRange(value)],
+                []
+            )
     }
 
     @def
@@ -94,8 +104,12 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
             return downloader.readStream(bucket, key.join('/'))
         }
         let upstream = new HyperliquidArchive(fs, log, readStream)
+        let skip = options.skipBlocks
+        if (skip.length > 0) {
+            log.warn({skip}, 'block ranges declared lost are passed over')
+        }
         if (options.fallback === 'off') {
-            return new FallbackArchive({upstream, mode: 'off', log})
+            return new FallbackArchive({upstream, mode: 'off', skip, log})
         }
 
         let fallbackLog = this.log().child('fallback')
@@ -130,7 +144,7 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
             metrics,
             log: fallbackLog
         })
-        archive = new FallbackArchive({upstream, raw, rescue, recovery, metrics, mode: options.fallback, log})
+        archive = new FallbackArchive({upstream, raw, rescue, recovery, metrics, mode: options.fallback, skip, log})
         return archive
     }
 

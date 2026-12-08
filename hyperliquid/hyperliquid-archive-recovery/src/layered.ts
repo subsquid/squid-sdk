@@ -51,8 +51,34 @@ export interface LayeredReaderOptions<L, C> {
     rescue?: (stop: Stop<C>) => RecoveryJobSpec
     recovery?: Recovery
     metrics?: RecoveryMetrics
+    /**
+     * Ranges declared lost for good (no source has them): a gap that lies entirely inside one
+     * is passed over, in every mode. Our raw bucket, when used, is still read first.
+     */
+    skip?: BlockRange[]
     numberOf: (line: L) => number
     log: Logger
+}
+
+
+export interface BlockRange {
+    from: number
+    to: number
+}
+
+
+/**
+ * `from-to`, inclusive
+ */
+export function parseBlockRange(value: string): BlockRange {
+    let m = /^(\d+)-(\d+)$/.exec(value.trim())
+    if (m == null) throw new Error(`invalid block range ${JSON.stringify(value)}, expected <from>-<to>`)
+    let from = parseInt(m[1])
+    let to = parseInt(m[2])
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to) {
+        throw new Error(`invalid block range ${JSON.stringify(value)}`)
+    }
+    return {from, to}
 }
 
 
@@ -93,10 +119,10 @@ export class LayeredReader<L, C> {
 
     /**
      * Blocks `from..to` from upstream and, when `useRaw`, the raw bucket; never the gateway.
-     * Returns where the known data stops.
+     * Gaps inside a declared `skip` range are passed over. Returns where the known data stops.
      */
     async *readKnown(from: number, to: number, useRaw = true): AsyncGenerator<L[], Stop<C> | undefined> {
-        let {upstream, raw, recovery, metrics, numberOf, rawMayContinue} = this.options
+        let {upstream, raw, recovery, metrics, numberOf, rawMayContinue, log} = this.options
         let next = from
         while (next <= to) {
             let stop = yield* observe(upstream.read(next, to), batch => {
@@ -105,18 +131,38 @@ export class LayeredReader<L, C> {
                 next = last + 1
             })
             if (stop == null) return
-            if (!useRaw || raw == null) return stop
-            if (stop.kind === 'end' && rawMayContinue && !await rawMayContinue(stop)) return stop
 
-            let limit = stop.kind === 'gap' ? Math.min(to, stop.until) : to
-            let served = 0
-            yield* observe(raw.read(stop.next, limit), batch => {
-                served += batch.length
-            })
-            if (served == 0) return stop
-            metrics?.addBlocks('raw', served)
-            next = stop.next + served
+            let rawStop: Stop<C> | undefined
+            if (useRaw && raw != null && !(stop.kind === 'end' && rawMayContinue && !await rawMayContinue(stop))) {
+                let limit = stop.kind === 'gap' ? Math.min(to, stop.until) : to
+                let served = 0
+                rawStop = yield* observe(raw.read(stop.next, limit), batch => {
+                    served += batch.length
+                })
+                if (served > 0) {
+                    metrics?.addBlocks('raw', served)
+                    next = stop.next + served
+                    continue
+                }
+            }
+
+            if (stop.kind === 'gap') {
+                // pass over only what the raw bucket lacks too: it may hold a later part of the gap
+                let until = rawStop?.kind === 'gap' && rawStop.next === stop.next && rawStop.until < stop.until
+                    ? rawStop.until
+                    : stop.until
+                if (this.isSkipped(stop.next, until)) {
+                    log.warn({from: stop.next, to: until}, 'passing over blocks declared lost')
+                    next = until + 1
+                    continue
+                }
+            }
+            return stop
         }
+    }
+
+    private isSkipped(from: number, to: number): boolean {
+        return (this.options.skip ?? []).some(r => r.from <= from && to <= r.to)
     }
 }
 

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-archive-recovery",
+      "comment": "`LayeredReader` option `skip`: a gap lying entirely inside a range declared lost is passed over instead of failing (raw bucket still read first); `parseBlockRange`",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-archive-recovery"
+}
