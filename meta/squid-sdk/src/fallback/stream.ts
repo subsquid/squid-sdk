@@ -12,7 +12,7 @@ import {StreamGauges} from './gauges'
 import {type LagVerdict, judgeLag, needsActiveClaim} from './lag'
 import {PoolLease, RELEASED} from './lease'
 import {PaceMonitor} from './pace-monitor'
-import type {SourcePool} from './pool'
+import type {PoolView, SourcePool} from './pool'
 import {Sweep, eligibleOthers} from './selection'
 import {SwitchUp} from './switch-up'
 
@@ -130,12 +130,16 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     /** Eager switch-up, see {@link SwitchUp}. */
     #switchUp: SwitchUp<B>
 
+    /** What it reads of the source pool; it changes nothing there except through {@link PoolLease}. */
+    private pool: PoolView<B>
+
     constructor(
-        private pool: SourcePool<B>,
+        pool: SourcePool<B>,
         private req: StreamRequest,
         kind: HeightKind,
         private owner: StreamOwner,
     ) {
+        this.pool = pool
         this.kind = kind
         this.#frontier = req.from - 1
         this.#frontierHash = req.parentHash
@@ -227,7 +231,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         let sweep = new Sweep()
         while (true) {
             // Ends the all-down wait at once on a release, see `nextActive`.
-            let active = await pool.nextActive(sweep, () => this.gauges.clear(), this.#lease)
+            let active = await this.#lease.nextActive(sweep, () => this.gauges.clear())
             if (active == null || this.released) return
             if (this.#lease.activate(active)) this.gauges.clear() // they described the source it left
             this.#delivered = false // nothing from this source yet

@@ -12,11 +12,11 @@ import type {SourceHealth} from './health'
 import type {SwitchUpProbation} from './probation'
 import type {ReclaimBackoff} from './reclaim'
 
-/** What selection reads of a source's record (`SourceSlot` in `pool.ts`). */
+/** What selection reads of a source's record (`SourceSlot` in `pool.ts`): nothing that changes it. */
 export interface SelectionSlot {
-    readonly health: SourceHealth
-    readonly reclaim: ReclaimBackoff
-    readonly probation: SwitchUpProbation
+    readonly health: Pick<SourceHealth, 'state'>
+    readonly reclaim: Pick<ReclaimBackoff, 'keptAway'>
+    readonly probation: Pick<SwitchUpProbation, 'served'>
 }
 
 /**

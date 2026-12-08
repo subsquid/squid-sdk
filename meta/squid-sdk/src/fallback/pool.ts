@@ -12,7 +12,7 @@ import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
 import {ReclaimBackoff} from './reclaim'
 import {type FailedRequest, REFUSAL_WARN_AFTER, Refusals} from './refusals'
-import {type Sweep, pick, sourcesToAvoid} from './selection'
+import {type SelectionSlot, type Sweep, pick, sourcesToAvoid} from './selection'
 
 export interface RankedSource<B> {
     readonly name: string
@@ -44,13 +44,35 @@ export interface SourceSlot<B> {
     readonly refusals: Refusals
 }
 
+/** What a stream reads of a source's record, see {@link PoolView}. */
+export interface SlotView<B> extends SelectionSlot {
+    readonly ranked: Pick<RankedSource<B>, 'name' | 'source'>
+    readonly reclaim: Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>
+}
+
+/**
+ * What a stream and its per-stream collaborators read of the source pool: nothing through which
+ * they could change what the next stream shares. Those changes go through the stream's `PoolLease`,
+ * which drops them once the stream is released; the compiler keeps them from going anywhere else.
+ *
+ * One read moves state: `SourceHealth.state` turns an `unhealthy` source `unknown` once its
+ * cooldown is over. That is driven by time, and happens at the next read by anyone, whoever reads.
+ */
+export interface PoolView<B> {
+    readonly policy: ResolvedPolicy
+    readonly logger: Logger
+    readonly getBlockRef: (block: B) => BlockRef
+    readonly slots: readonly SlotView<B>[]
+    readonly claims: Pick<Claims, 'known' | 'lastFailed'>
+}
+
 /**
  * The ranked sources of a `FallbackDataSource` and everything that outlives a stream: each source's
  * health, claims, probation, reclaim backoff, refusals and capability probe, which source is
  * active, and how the next one is picked. The streams (`stream.ts`) and head delegation (`heads.ts`)
  * act through it.
  */
-export class SourcePool<B> {
+export class SourcePool<B> implements PoolView<B> {
     /** One record per source, in the ranked order of the options. Claims are kept in {@link claims}. */
     readonly slots: readonly SourceSlot<B>[]
     /** Per source: what it claims it can serve, see {@link Claims}. */
