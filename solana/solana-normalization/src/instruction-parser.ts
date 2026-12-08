@@ -134,6 +134,18 @@ export class MessageStream {
         return 'v1.3'
     }
 
+    /**
+     * The number of calls of `programId` at `stackHeight`, from the current position to the end of the log
+     */
+    countCalls(programId: string, stackHeight: number): number {
+        let n = 0
+        for (let i = this.pos; i < this.messages.length; i++) {
+            let msg = this.messages[i]
+            if (msg.kind === 'invoke' && msg.programId === programId && msg.stackHeight === stackHeight) n += 1
+        }
+        return n
+    }
+
     get unfinished(): boolean {
         return !this.ended
     }
@@ -281,9 +293,9 @@ export class InstructionTreeTraversal {
 
     /**
      * Whether the call of `program`, that follows a top-level loader instruction, is the run of that program
-     * by the loader: the program is one of the instruction's accounts, and no later top-level instruction
-     * of the transaction, that was executed, is a call of it (then the call is that instruction's).
-     * Instructions after the failed one never executed, so they can't have logged it.
+     * by the loader: the program is one of the instruction's accounts, and the log has more top-level calls
+     * of it left than the later executed top-level instructions of it can account for (each of those logs
+     * one). Instructions after the failed one never executed, so they can't have logged a call.
      */
     private isLoaderTarget(ins: rpc.Instruction, program: string): boolean {
         if (!ins.accounts.some(a => this.tx.getAccount(a) === program)) return false
@@ -291,7 +303,8 @@ export class InstructionTreeTraversal {
             this.instructionIndex + 1,
             this.tx.erroredInstruction + 1
         )
-        return !later.some(i => this.tx.getAccount(i.programIdIndex) === program)
+        let laterCalls = later.filter(i => this.tx.getAccount(i.programIdIndex) === program).length
+        return this.messages.countCalls(program, 1) > laterCalls
     }
 
     private invoke(stackHeight: number, calledProgram: string): Instruction {

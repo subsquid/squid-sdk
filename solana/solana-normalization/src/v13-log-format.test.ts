@@ -519,6 +519,16 @@ describe('v1.3 log format', () => {
         expect(later.errors).toEqual([])
         expect(logs(later.block).map(l => [l.address, l.program])).toEqual([[[2], PROG]])
 
+        // [LOADER, PROG] with two calls of PROG: the loader ran PROG, then PROG was called directly
+        let twice = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            logs: [...callOf(PROG), ...callOf(PROG)]
+        })
+        expect(twice.warnings).toEqual([])
+        expect(twice.errors).toEqual([])
+        expect(twice.block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(logs(twice.block).map(l => [l.address, l.program])).toEqual([[[0], LOADER], [[1], PROG]])
+
         // [LOADER, PROG] with the loader failed: PROG never executed, so the call is the loader's run of PROG
         let failed = map({
             instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
