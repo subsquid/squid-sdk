@@ -81,7 +81,7 @@ function firstEligible(slots: readonly SelectionSlot[], ...skips: ReadonlySet<nu
 /**
  * The source to drive next, skipping `skip` (the sources exhausted in the current sweep, so a
  * source whose cooldown expires while a later one is still timing out can't restart the sweep from
- * the top): by preference one that is not in `avoid` (see {@link passedOver}), otherwise any
+ * the top): by preference one that is not in `avoid` (see {@link sourcesToAvoid}), otherwise any
  * eligible one.
  */
 export function pick(
@@ -129,7 +129,7 @@ export function switchUpCandidates(slots: readonly SelectionSlot[], active: numb
 }
 
 /**
- * The sources selection passes over while another one is eligible: those kept away after failing
+ * The sources selection avoids while another one is eligible: those kept away after failing
  * to deliver (`reclaimBackoffMs`) and, with eager switch-up, those more preferred than `last` (the
  * last source driven) that are still on probation (`switchUpProbationMs`). Without the latter,
  * every new stream would move up to a source switch-up is still watching.
@@ -138,7 +138,7 @@ export function switchUpCandidates(slots: readonly SelectionSlot[], active: numb
  * not in `skip`), i.e. never to a failover: a stream whose source failed moves on at once, and
  * keeps the preference order among the rest.
  */
-export function passedOver(
+export function sourcesToAvoid(
     slots: readonly SelectionSlot[],
     o: {last: number | undefined; skip: ReadonlySet<number>; eager: boolean; probationMs: number; now: number},
 ): Set<number> {

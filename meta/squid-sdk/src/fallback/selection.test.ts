@@ -5,7 +5,7 @@ import {resolvePolicy} from './policy'
 import type {Health} from './policy'
 import {SwitchUpProbation} from './probation'
 import {ReclaimBackoff} from './reclaim'
-import {Sweep, eligible, passedOver, pick, switchUpCandidates} from './selection'
+import {Sweep, eligible, pick, sourcesToAvoid, switchUpCandidates} from './selection'
 
 // The records of sources in the given states; `unknown` is the state of a fresh source.
 function slots(states: ('healthy' | 'unhealthy' | 'unknown')[]) {
@@ -112,7 +112,7 @@ describe('eligible', () => {
     })
 })
 
-describe('passedOver', () => {
+describe('sourcesToAvoid', () => {
     function setup(states: Health[]) {
         let health = states.map((s) => {
             let h = new SourceHealth(resolvePolicy({cooldownMs: 1_000_000, livenessRecoverThreshold: 1}), false)
@@ -124,23 +124,23 @@ describe('passedOver', () => {
     }
     const opts = {skip: new Set<number>(), eager: true, probationMs: 10_000, now: 20_000}
 
-    it('passes over the more-preferred sources still on probation while the last one is eligible', () => {
+    it('avoids the more-preferred sources still on probation while the last one is eligible', () => {
         let slots = setup(['healthy', 'healthy', 'healthy'])
         slots[1].probation.observe(true, 0) // served by 20 s
-        expect([...passedOver(slots, {...opts, last: 2})]).toEqual([0])
+        expect([...sourcesToAvoid(slots, {...opts, last: 2})]).toEqual([0])
     })
 
-    it('passes over none for probation in a failover, or without eager switch-up', () => {
+    it('avoids none for probation in a failover, or without eager switch-up', () => {
         let slots = setup(['healthy', 'unhealthy'])
-        expect([...passedOver(slots, {...opts, last: 1})]).toEqual([]) // last is down
+        expect([...sourcesToAvoid(slots, {...opts, last: 1})]).toEqual([]) // last is down
         let healthy = setup(['healthy', 'healthy'])
-        expect([...passedOver(healthy, {...opts, last: 1, skip: new Set([1])})]).toEqual([])
-        expect([...passedOver(healthy, {...opts, last: 1, eager: false})]).toEqual([])
+        expect([...sourcesToAvoid(healthy, {...opts, last: 1, skip: new Set([1])})]).toEqual([])
+        expect([...sourcesToAvoid(healthy, {...opts, last: 1, eager: false})]).toEqual([])
     })
 
-    it('always passes over a kept-away source', () => {
+    it('always avoids a kept-away source', () => {
         let slots = setup(['healthy', 'healthy'])
         slots[0].reclaim.fail(0, 20_000)
-        expect([...passedOver(slots, {...opts, last: undefined})]).toEqual([0])
+        expect([...sourcesToAvoid(slots, {...opts, last: undefined})]).toEqual([0])
     })
 })
