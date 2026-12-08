@@ -8,7 +8,7 @@ export type HealthStatus =
 
 /**
  * Per-source trinary health state machine. Pure and timer-free — the driver feeds it
- * signals (`onStreamError`, `onDelivered`, liveness/capability probe results) and reads `state`;
+ * signals (`onFailure`, `onDelivered`, liveness/capability probe results) and reads `state`;
  * cooldown expiry is resolved lazily against the injected clock on each `state` read.
  *
  * Transitions:
@@ -46,7 +46,10 @@ export class SourceHealth {
         return this.#state
     }
 
-    /** Remaining cooldown in ms (0 when not cooling down). */
+    /**
+     * Remaining cooldown in ms (0 when not cooling down).
+     * @deprecated Unused by the fallback; to be removed.
+     */
     get cooldownRemaining(): number {
         return this.#state === 'unhealthy' ? Math.max(0, this.#cooldownUntil - this.policy.clock()) : 0
     }
@@ -67,6 +70,36 @@ export class SourceHealth {
         return health === 'unhealthy' ? {health, cause: this.#cause} : {health}
     }
 
+    /**
+     * A failure of the source, by the check that found it (`cause.check`):
+     * - `stream`: unhealthy at once, and the cooldown restarts even if it already was;
+     * - `liveness`: counts toward `livenessFailThreshold` consecutive failures;
+     * - `capability`: unhealthy at once.
+     *
+     * A liveness or capability failure of a source that is unhealthy already changes nothing.
+     */
+    onFailure(cause: SourceErrorInfo): void {
+        switch (cause.check) {
+            case 'stream':
+                this.#toUnhealthy(cause)
+                break
+            case 'liveness':
+                this.#livenessFailed(cause)
+                break
+            case 'capability':
+                this.#capabilityFailed(cause)
+                break
+        }
+    }
+
+    /** Its capability probe passed: it can serve the query. */
+    onCapabilityConfirmed(): void {
+        if (this.state === 'unhealthy') return
+        this.#capabilityOk = true
+        this.#maybeHealthy()
+    }
+
+    /** @deprecated Use {@link onFailure} with a `stream` cause. */
     onStreamError(cause?: SourceErrorInfo): void {
         this.#toUnhealthy(cause)
     }
@@ -90,7 +123,18 @@ export class SourceHealth {
         this.#maybeHealthy()
     }
 
+    /** @deprecated Use {@link onFailure} with a `liveness` cause. */
     onLivenessFail(cause?: SourceErrorInfo): void {
+        this.#livenessFailed(cause)
+    }
+
+    /** @deprecated Use {@link onCapabilityConfirmed}, or {@link onFailure} with a `capability` cause. */
+    onCapability(ok: boolean, cause?: SourceErrorInfo): void {
+        if (ok) this.onCapabilityConfirmed()
+        else this.#capabilityFailed(cause)
+    }
+
+    #livenessFailed(cause: SourceErrorInfo | undefined): void {
         if (this.state === 'unhealthy') return
         this.#livenessPass = 0
         this.#livenessFail++
@@ -99,14 +143,9 @@ export class SourceHealth {
         }
     }
 
-    onCapability(ok: boolean, cause?: SourceErrorInfo): void {
+    #capabilityFailed(cause: SourceErrorInfo | undefined): void {
         if (this.state === 'unhealthy') return
-        if (ok) {
-            this.#capabilityOk = true
-            this.#maybeHealthy()
-        } else {
-            this.#toUnhealthy(cause)
-        }
+        this.#toUnhealthy(cause)
     }
 
     #maybeHealthy(): void {

@@ -1,8 +1,30 @@
 import {describe, expect, it, vi} from 'vitest'
 
-import {EndSignal, safeReturn, withTimeout} from './async'
+import {EndSignal, FallbackTimeout, safeReturn, withTimeout} from './async'
+import {classifyError, isTimeoutError, isTransientError} from './diagnostics'
 
 describe('withTimeout', () => {
+    it('runs onTimeout when the timer fires, before the result rejects', async () => {
+        let order: string[] = []
+        let result = withTimeout(
+            new Promise<number>(() => {}),
+            5,
+            () => {
+                order.push('error')
+                return new Error('timed out')
+            },
+            () => order.push('onTimeout'),
+        )
+        await result.catch(() => order.push('rejected'))
+        expect(order).toEqual(['onTimeout', 'error', 'rejected'])
+    })
+
+    it('does not run onTimeout when the promise settles first', async () => {
+        let onTimeout = vi.fn()
+        await expect(withTimeout(Promise.resolve(1), 1000, () => new Error('x'), onTimeout)).resolves.toBe(1)
+        expect(onTimeout).not.toHaveBeenCalled()
+    })
+
     it('resolves with the promise value when it settles before the timeout', async () => {
         let makeError = vi.fn(() => new Error('should not build'))
         await expect(withTimeout(Promise.resolve(42), 1000, makeError)).resolves.toBe(42)
@@ -89,5 +111,15 @@ describe('EndSignal, once ended', () => {
         } finally {
             process.off('unhandledRejection', onUnhandled)
         }
+    })
+})
+
+describe('FallbackTimeout', () => {
+    it('is a timeout by its name, whatever its message says', () => {
+        let e = new FallbackTimeout('head poll gave up')
+        expect(e).toBeInstanceOf(Error)
+        expect(isTimeoutError(e)).toBe(true)
+        expect(isTransientError(e)).toBe(false)
+        expect(classifyError('liveness', e).reason).toBe('timeout')
     })
 })

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: internal cleanups with no behaviour change. `SourceHealth` gets `onFailure(cause)` and `onCapabilityConfirmed()`; `onStreamError`, `onLivenessFail`, `onCapability` and `cooldownRemaining` are deprecated. The fallback's own timeouts are `FallbackTimeout` errors, with unchanged messages",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

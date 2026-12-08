@@ -66,12 +66,10 @@ export class SwitchUp<B> {
     #target(active: number, frontier: number): number | undefined {
         let {slots, policy} = this.lease.pool
         let now = policy.clock()
-        let candidates = switchUpCandidates(slots, active, now)
+        let candidates = switchUpCandidates(slots, active, now).map((i) => ({i, ok: this.#canContinue(i, frontier)}))
         // First what this boundary saw of each candidate, then the choice, which only reads it.
-        for (let i of candidates) this.lease.observeProbation(i, this.#canContinue(i, frontier), now)
-        return candidates.find(
-            (i) => this.#canContinue(i, frontier) && slots[i].probation.served(now, policy.switchUpProbationMs),
-        )
+        for (let c of candidates) this.lease.observeProbation(c.i, c.ok, now)
+        return candidates.find((c) => c.ok && slots[c.i].probation.served(now, policy.switchUpProbationMs))?.i
     }
 
     /**
@@ -98,10 +96,9 @@ export class SwitchUp<B> {
 
     /** The fresh claims of the candidates {@link #dueRechecks} named, requested at `at`. */
     #recordRechecks(due: number[], heights: (number | undefined)[], at: number, frontier: number): void {
-        let maxLag = this.lease.pool.policy.maxLagBlocks ?? 0
         due.forEach((i, k) => {
             let h = heights[k]
-            this.#rechecks.set(i, {at, ok: h != null && h + maxLag >= frontier})
+            this.#rechecks.set(i, {at, ok: h != null && this.#withinReach(h, frontier)})
         })
     }
 
@@ -119,8 +116,12 @@ export class SwitchUp<B> {
 
     /** Whether source `i`'s last answered claim alone says it can continue the stream. */
     #claimCanContinue(i: number, frontier: number): boolean {
-        let {claims, policy} = this.lease.pool
-        let claimed = claims.known(i, this.kind)
-        return claimed == null || claimed + (policy.maxLagBlocks ?? 0) >= frontier
+        let claimed = this.lease.pool.claims.known(i, this.kind)
+        return claimed == null || this.#withinReach(claimed, frontier)
+    }
+
+    /** Whether a source claiming `height` can continue the stream from `frontier`: within `maxLagBlocks`. */
+    #withinReach(height: number, frontier: number): boolean {
+        return height + (this.lease.pool.policy.maxLagBlocks ?? 0) >= frontier
     }
 }

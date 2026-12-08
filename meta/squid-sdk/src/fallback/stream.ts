@@ -71,26 +71,41 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * The stream's served frontier: the last block it delivered, from whichever source (the resume
      * point `from - 1` before the first batch). Failover resumes after it.
      */
-    frontier: number
+    get frontier(): number {
+        return this.#frontier
+    }
+    #frontier: number
     /** The hash of the frontier block, the resume point's parent. */
-    frontierHash: string | undefined
+    get frontierHash(): string | undefined {
+        return this.#frontierHash
+    }
+    #frontierHash: string | undefined
     /**
      * The last block delivered to the consumer, set before it gets the batch. `frontier` moves only
      * when the consumer asks for more, so while it holds a batch this is the higher of the two.
      */
-    deliveredHead: BlockRef | undefined
+    get deliveredHead(): BlockRef | undefined {
+        return this.#deliveredHead
+    }
+    #deliveredHead: BlockRef | undefined
     /** Whether the source being driven has delivered a batch, empty or not, since it was taken. */
-    delivered = false
+    get delivered(): boolean {
+        return this.#delivered
+    }
+    #delivered = false
     /** Since when the stream has been waiting on the source for a batch; unset while the consumer holds one. */
-    awaitingSince: number | undefined
+    get awaitingSince(): number | undefined {
+        return this.#awaitingSince
+    }
+    #awaitingSince: number | undefined
     /**
      * Time spent in `getHead()` / `getFinalizedHead()` while the consumer held the current batch
      * (the batch processor asks for the head between batches). It is time waited on the sources,
      * so the pace check moves it from the consumer's side to the source's, see {@link onHeadWait}.
      */
-    headWaitMs = 0
+    #headWaitMs = 0
     /** On a finalized stream: when the source lag was first seen above `maxLagBlocks`. */
-    lagExceededSince?: number
+    #lagExceededSince: number | undefined
     /**
      * The stream has ended: it finished, failed, or its consumer called `return()`. It may still be
      * waiting inside a source's `next()`, which a `return()` cannot interrupt; when that wait ends
@@ -122,8 +137,8 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         private owner: StreamOwner,
     ) {
         this.kind = kind
-        this.frontier = req.from - 1
-        this.frontierHash = req.parentHash
+        this.#frontier = req.from - 1
+        this.#frontierHash = req.parentHash
         this.#served = pool.slots.map(() => undefined)
         this.#lease = new PoolLease(pool, this)
         this.#pace = new PaceMonitor(this.#lease, this.gauges)
@@ -204,7 +219,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * batch: that is the time the pace check would otherwise charge to the consumer.
      */
     onHeadWait(ms: number): void {
-        if (this.awaitingSince == null && !this.released) this.headWaitMs += ms
+        if (this.#awaitingSince == null && !this.released) this.#headWaitMs += ms
     }
 
     private async *run(): AsyncGenerator<BlockBatch<B>> {
@@ -215,12 +230,12 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             let active = await pool.nextActive(sweep, () => this.gauges.clear(), this.#lease)
             if (active == null || this.released) return
             if (this.#lease.activate(active)) this.gauges.clear() // they described the source it left
-            this.delivered = false // nothing from this source yet
-            this.awaitingSince = undefined
-            this.lagExceededSince = undefined // a switch ends the lag episode
+            this.#delivered = false // nothing from this source yet
+            this.#awaitingSince = undefined
+            this.#lagExceededSince = undefined // a switch ends the lag episode
             this.#pace.restart() // its pace is shown by the source it was shown on
 
-            let streamReq: StreamRequest = {from: this.frontier + 1, to: this.req.to, parentHash: this.frontierHash}
+            let streamReq: StreamRequest = {from: this.#frontier + 1, to: this.req.to, parentHash: this.#frontierHash}
             let src = pool.slots[active].ranked.source
 
             try {
@@ -231,9 +246,9 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 try {
                     while (true) {
                         let asked = pool.policy.clock()
-                        this.awaitingSince = asked
+                        this.#awaitingSince = asked
                         let next = await this.nextWithStaleness(iterator, active)
-                        this.awaitingSince = undefined
+                        this.#awaitingSince = undefined
                         // Released between the wait and here: the batch is nobody's business now.
                         if (this.released) return
                         // Time the stream waited on the source for this batch; time at `yield`
@@ -249,7 +264,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                         let batch = next.value
 
                         this.#lease.delivered(active)
-                        this.delivered = true
+                        this.#delivered = true
                         sweep.end() // a delivered batch ends the failover sweep
                         let lastRef = batch.blocks.length
                             ? pool.getBlockRef(batch.blocks[batch.blocks.length - 1])
@@ -257,21 +272,21 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                         // Served as soon as it is delivered, whatever the consumer does with it.
                         if (lastRef) {
                             this.#served[active] = lastRef.number
-                            this.deliveredHead = lastRef
+                            this.#deliveredHead = lastRef
                         }
                         let handedOver = pool.policy.clock()
-                        this.headWaitMs = 0
+                        this.#headWaitMs = 0
                         yield batch
                         // Time the consumer held the batch, as opposed to `waitedMs` above, less the
                         // time it spent waiting for a head from the sources, which is theirs.
-                        let headWaitMs = Math.min(this.headWaitMs, pool.policy.clock() - handedOver)
+                        let headWaitMs = Math.min(this.#headWaitMs, pool.policy.clock() - handedOver)
                         let consumerMs = pool.policy.clock() - handedOver - headWaitMs
                         waitedMs += headWaitMs
 
                         // The resume frontier moves once the consumer asks for more (it took the batch).
                         if (lastRef) {
-                            this.frontier = lastRef.number
-                            this.frontierHash = lastRef.hash
+                            this.#frontier = lastRef.number
+                            this.#frontierHash = lastRef.hash
                         }
 
                         let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs)
@@ -320,7 +335,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         } else {
             let ref = await this.readReference(active)
             let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0)
-            if (this.lagGrace(judgeLag({others: ref.others, frontier: this.frontier, maxLag, activeClaim: head.claim}))) {
+            if (this.lagGrace(judgeLag({others: ref.others, frontier: this.#frontier, maxLag, activeClaim: head.claim}))) {
                 let detail = `fell behind the chain head by more than ${maxLag} blocks`
                 return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
             }
@@ -329,7 +344,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             // meanwhile, so the pace check has to see it.
             let starved = await this.#pace.boundary({
                 active,
-                frontier: this.frontier,
+                frontier: this.#frontier,
                 deliveryLag: ref.deliveryLag,
                 maxLag,
                 waitedMs: waitedMs + head.waitedMs,
@@ -342,7 +357,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         // Eager switch-up: reclaim a recovered higher-preference source at the batch boundary
         // (never mid-batch), see `SwitchUp.boundary`.
         if (this.pool.policy.preferPrimary === 'eager') {
-            let up = await this.#switchUp.boundary(active, this.frontier)
+            let up = await this.#switchUp.boundary(active, this.#frontier)
             if (up != null) return {kind: 'switch_up', to: up}
         }
         return undefined
@@ -390,9 +405,9 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * reported.
      */
     private publishReference(others: number | undefined): number | undefined {
-        let deliveryLag = others == null ? undefined : others - this.frontier
+        let deliveryLag = others == null ? undefined : others - this.#frontier
         this.gauges.update({
-            chainHead: others == null ? this.frontier : Math.max(others, this.frontier),
+            chainHead: others == null ? this.#frontier : Math.max(others, this.#frontier),
             lag: deliveryLag == null ? 0 : Math.max(0, deliveryLag),
         })
         return deliveryLag
@@ -409,7 +424,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         maxLag: number,
         emptyBatch: boolean,
     ): Promise<{claim: number | undefined; waitedMs: number}> {
-        let frontier = this.frontier
+        let frontier = this.#frontier
         let input = {others: ref.others, frontier, maxLag}
         if (!needsActiveClaim(input)) return {claim: undefined, waitedMs: 0}
         let claims = this.pool.claims
@@ -458,15 +473,15 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     private lagGrace(verdict: LagVerdict): boolean {
         if (verdict === 'claim_unknown') return false
         if (verdict !== 'behind') {
-            this.lagExceededSince = undefined
+            this.#lagExceededSince = undefined
             return false
         }
         if (this.kind === 'finalized' && this.pool.policy.finalizedLagGraceMs > 0) {
             let now = this.pool.policy.clock()
-            this.lagExceededSince ??= now
-            if (now - this.lagExceededSince < this.pool.policy.finalizedLagGraceMs) return false
+            this.#lagExceededSince ??= now
+            if (now - this.#lagExceededSince < this.pool.policy.finalizedLagGraceMs) return false
         }
-        this.lagExceededSince = undefined
+        this.#lagExceededSince = undefined
         this.gauges.update({chainStalled: false})
         return true
     }
@@ -512,13 +527,11 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             }
 
             if (r.type === 'next') {
-                this.gauges.update({staleness: 0})
-                this.gauges.update({chainStalled: false}) // progress resumed — clear any prior global-stall flag
+                this.gauges.update({staleness: 0, chainStalled: false}) // progress resumed: no global stall
                 return r.v
             }
             if (r.type === 'error') {
-                this.gauges.update({staleness: 0})
-                this.gauges.update({chainStalled: false}) // moving off this source — the stall flag must not persist
+                this.gauges.update({staleness: 0, chainStalled: false}) // moving off this source: no global stall
                 throw r.e
             }
 
@@ -531,7 +544,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 // Claimed vs served, on purpose: the active source has served nothing for
                 // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
                 // matters is that another source claims blocks the stream does not have yet.
-                if (others != null && others > this.frontier) {
+                if (others != null && others > this.#frontier) {
                     this.gauges.update({chainStalled: false})
                     return STALE
                 }

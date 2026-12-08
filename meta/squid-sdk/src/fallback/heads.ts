@@ -3,7 +3,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import type {HeightKind} from './claims'
 import {AllSourcesDownError} from './policy'
 import type {SourcePool} from './pool'
-import {Sweep, eligibleOthers, exhaust, keptAway} from './selection'
+import {Sweep, eligible, eligibleOthers, keptAway} from './selection'
 import type {StreamView} from './stream'
 
 /** The fallback's streams, as head delegation sees them. */
@@ -63,7 +63,7 @@ export class HeadDelegation<B> {
         // it `unhealthy` does the usual failover order (possibly the parked primary) take over, for
         // good. `nextActive` throws `AllSourcesDownError` on the all-down timeout.
         while (true) {
-            if (streaming != null && this.pool.slots[streaming].health.state === 'unhealthy') streaming = undefined
+            if (streaming != null && !eligible(this.pool.slots[streaming])) streaming = undefined
             // While no source is eligible, the last stream's gauges (the ones the fallback reports)
             // do not describe the source it drove any more.
             let source = streaming ?? (await this.pool.nextActive(sweep, () => this.streams.last()?.gauges.clear()))
@@ -77,7 +77,7 @@ export class HeadDelegation<B> {
                 // The failure counted toward the liveness-fail threshold. Head and stream share one
                 // `SourceHealth`, so a below-threshold fail leaves the source eligible, and this
                 // retries it (transient-friendly) before failing over.
-                exhaust(this.pool.slots, source, sweep)
+                sweep.exhaust(source, this.pool.slots[source])
             }
         }
     }

@@ -12,7 +12,7 @@ import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
 import {ReclaimBackoff} from './reclaim'
 import {type FailedRequest, REFUSAL_WARN_AFTER, Refusals} from './refusals'
-import {type Sweep, exhaust, passedOver, pick} from './selection'
+import {type Sweep, passedOver, pick} from './selection'
 
 export interface RankedSource<B> {
     readonly name: string
@@ -112,8 +112,8 @@ export class SourcePool<B> {
      * `onAllDown` is called each time the active source is cleared: whatever described it (the
      * freshness gauges) describes nothing now.
      *
-     * `sweep.exhausted` holds the sources the caller condemned during the current sweep (see
-     * {@link exhaust}); they are skipped until every other candidate has been tried. Without this, a
+     * `sweep` skips the sources the caller condemned during the current sweep (see `Sweep.exhaust`)
+     * until every other candidate has been tried. Without this, a
      * failure that takes at least `cooldownMs` to surface (a request timeout) lets the first condemned
      * source cool down while the next one is still failing, and the sweep restarts from index 0
      * forever: `[hung A, hung B, healthy C]` never reaches C. Once no unexhausted candidate is left,
@@ -200,7 +200,7 @@ export class SourcePool<B> {
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */
     condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void {
         this.failSource(i, cause, 'data')
-        exhaust(this.slots, i, sweep)
+        sweep.exhaust(i, this.slots[i])
     }
 
     /**
@@ -214,17 +214,7 @@ export class SourcePool<B> {
         let {health, refusals, probation, ranked} = this.slots[i]
         let name = ranked.name
         let before = health.state
-        switch (cause.check) {
-            case 'stream':
-                health.onStreamError(cause)
-                break
-            case 'liveness':
-                health.onLivenessFail(cause)
-                break
-            case 'capability':
-                health.onCapability(false, cause)
-                break
-        }
+        health.onFailure(cause)
         if (refusals.onFailure(cause, request)) {
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
@@ -279,7 +269,7 @@ export class SourcePool<B> {
             .then(
                 (r) => {
                     if (r.ok) {
-                        slot.health.onCapability(true)
+                        slot.health.onCapabilityConfirmed()
                     } else {
                         this.#probeFailed(i, r.cause ?? capabilityFailure('probe reported not-capable'))
                     }

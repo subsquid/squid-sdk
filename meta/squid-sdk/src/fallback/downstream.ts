@@ -1,13 +1,16 @@
 /**
  * What the chain-specific fallback builders (`evm/fallback`, `solana/fallback`) share: turning the
- * downstream source configs into ranked sources. Each builder keeps only what is chain-specific:
- * how a Portal, an RPC and a custom source are built from the shared query.
+ * downstream source configs into ranked sources, and those into the fallback. Each builder keeps
+ * only what is chain-specific: how a Portal, an RPC and a custom source are built from the shared
+ * query.
  */
-import type {DataSource} from '@subsquid/util-internal-data-source'
+import type {BlockRef, DataSource} from '@subsquid/util-internal-data-source'
 import assert from 'assert'
 
 import {withFallbackPortalRetries, withFallbackRpcDefaults} from '../rpc-retries'
 import {type CapabilityProbeOptions, makeCapabilityProbe} from './capability'
+import {FallbackDataSource} from './fallback'
+import type {FallbackPolicy} from './policy'
 import type {RankedSource} from './pool'
 
 /** The tags every downstream source config carries next to its own options. */
@@ -53,6 +56,28 @@ export function rankSources<C extends DownstreamTag, B>(
                 ? undefined
                 : makeCapabilityProbe(source, capabilityProbe === true ? undefined : capabilityProbe)
         return {name: config.name ?? `${config.type}-${i}`, source, probeCapability}
+    })
+}
+
+/** A block with a header, as both chains' streams deliver it. */
+interface HeaderBlock {
+    header: {number: number; hash: string}
+}
+
+/**
+ * The fallback data source over `configs`, each built by `build` and ranked as {@link rankSources}
+ * says, its blocks located by their header.
+ */
+export function buildFallback<C extends DownstreamTag, B extends HeaderBlock>(o: {
+    configs: readonly C[]
+    build: (config: C) => DataSource<B>
+    capabilityProbe: boolean | CapabilityProbeOptions
+    policy: FallbackPolicy | undefined
+}): FallbackDataSource<B> {
+    return new FallbackDataSource<B>({
+        sources: rankSources(o.configs, o.build, o.capabilityProbe),
+        getBlockRef: (b): BlockRef => ({number: b.header.number, hash: b.header.hash}),
+        policy: o.policy,
     })
 }
 
