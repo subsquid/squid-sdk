@@ -10,7 +10,11 @@ import type {StreamView} from './stream'
 export interface Streams {
     /** The stream being read, if any. */
     current(): StreamView | undefined
-    /** The most recently started stream, ended or not. */
+    /**
+     * The most recently started stream, ended or not. The served floor is read from it when it is
+     * needed, not captured with the call: a head that outlives its stream is judged against the
+     * stream that replaced it, since after a reorganisation the old one's blocks may be orphaned.
+     */
     last(): StreamView | undefined
 }
 
@@ -44,15 +48,15 @@ export class HeadDelegation<B> {
         let stream = this.streams.current()
         let started = this.pool.policy.clock()
         try {
-            return await this.#head(kind)
+            return await this.#head(kind, stream)
         } finally {
             stream?.onHeadWait(this.pool.policy.clock() - started)
         }
     }
 
-    async #head(kind: HeightKind): Promise<BlockRef> {
+    async #head(kind: HeightKind, stream: StreamView | undefined): Promise<BlockRef> {
         let streaming = this.pool.activeIndex
-        if (streaming != null && this.delivering(streaming)) return this.headOfDelivering(streaming, kind)
+        if (streaming != null && this.delivering(stream)) return this.headOfDelivering(streaming, kind)
 
         let sweep = new Sweep()
         // The streaming source first, retried through transient failures: only once they have marked
@@ -77,15 +81,14 @@ export class HeadDelegation<B> {
     }
 
     /**
-     * Whether source `i` is the one the stream is reading and its stream is answering: it has
-     * delivered a batch on this stream, and no request to it has been outstanding for
-     * `maxStalenessMs` (the staleness clock: time the consumer holds a batch is not the source's).
-     * With the staleness trigger disabled, having delivered is enough.
+     * Whether the source `stream` is reading (the active one) is answering: it has delivered a batch
+     * on this stream, and no request to it has been outstanding for `maxStalenessMs` (the staleness
+     * clock: time the consumer holds a batch is not the source's). With the staleness trigger
+     * disabled, having delivered is enough.
      */
-    private delivering(i: number): boolean {
-        let stream = this.streams.current()
-        // A stream that has ended reads nothing: its source is not delivering any more.
-        if (stream == null || this.pool.activeIndex !== i || !stream.delivered) return false
+    private delivering(stream: StreamView | undefined): boolean {
+        // No stream is being read (none started, or it has ended): no source is delivering.
+        if (stream == null || !stream.delivered) return false
         let window = this.pool.policy.maxStalenessMs
         return window == null || stream.awaitingSince == null || this.pool.policy.clock() - stream.awaitingSince < window
     }
