@@ -71,6 +71,16 @@ describe('PoolLease', () => {
         expect(heads()).toBe(0)
     })
 
+    it('sends a request while not revoked, and none once revoked', async () => {
+        let {lease} = setup()
+        let sent = 0
+        let send = async () => ++sent
+        expect(await lease.send(send)).toBe(1)
+        lease.revoke()
+        await expect(lease.send(send)).rejects.toBe(RELEASED)
+        expect(sent).toBe(1)
+    })
+
     it('drops every write once revoked', () => {
         let {pool, lease} = setup()
         pool.slots[0].health.onLivenessPass()

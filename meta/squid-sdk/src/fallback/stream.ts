@@ -491,11 +491,11 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     ): Promise<IteratorResult<BlockBatch<B>> | typeof STALE> {
         if (this.pool.policy.maxStalenessMs == null) {
             this.gauges.update({staleness: 0})
-            return this.#lease.wait(iterator.next())
+            return this.#lease.wait(this.#lease.send(() => iterator.next()))
         }
 
         let start = this.pool.policy.clock()
-        let nextP = iterator.next()
+        let nextP = this.#lease.send(() => iterator.next())
         nextP.catch(() => {}) // a later abandon must not surface as an unhandled rejection
         let settled = nextP.then(
             (v) => ({type: 'next' as const, v}),

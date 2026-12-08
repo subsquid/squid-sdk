@@ -68,6 +68,15 @@ export class PoolLease<B> {
         return r as T
     }
 
+    /**
+     * Send a request (`send()`, a source's `next()`, say) unless the lease is revoked; then it is not
+     * sent, and the result rejects with {@link RELEASED}. Not waited for: see {@link wait}.
+     */
+    send<T>(send: () => Promise<T>): Promise<T> {
+        if (this.#revoked) return Promise.reject(RELEASED)
+        return send()
+    }
+
     /** Source `i` becomes the active one, see `SourcePool.activate`. Returns whether that was a switch. */
     activate(i: number): boolean {
         return !this.#revoked && this.pool.activate(i)

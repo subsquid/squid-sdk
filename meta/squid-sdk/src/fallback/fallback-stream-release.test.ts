@@ -162,6 +162,43 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(s0Heads).toBe(0)
     })
 
+    it.each([
+        ['without', null],
+        ['with', 60_000],
+    ] as const)(
+        'asks a source without return() for nothing more once ended at a boundary that waits on nothing (%s the staleness clock)',
+        async (_n, maxStalenessMs) => {
+            // No lag check and no eager switch-up: the boundary finishes at once. A `return()` right
+            // after the consumer's `next()` lands while it is finishing; the stream must not then ask
+            // the source for another batch. This source's iterator has no `return()`, so closing it
+            // on release does not stop a request.
+            let calls = 0
+            let source = {
+                getStream: () => ({
+                    [Symbol.asyncIterator]: () => ({
+                        next: async (): Promise<IteratorResult<BlockBatch<TestBlock>>> => {
+                            calls++
+                            return {done: false, value: batch([blk(calls)])}
+                        },
+                    }),
+                }),
+                getFinalizedStream: () => {
+                    throw new Error('not used')
+                },
+                getHead: async () => ({number: 1000, hash: '0x'}),
+                getFinalizedHead: async () => ({number: 1000, hash: '0x'}),
+            } as any
+            let fb = fallback([source], {maxLagBlocks: null, maxStalenessMs, preferPrimary: 'onFailureOnly'})
+            let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+            await it.next() // block 1
+            let pending = it.next() // the boundary after block 1
+            await it.return!()
+            expect(await pending).toEqual({done: true, value: undefined})
+            await wait(10)
+            expect(calls).toBe(1)
+        },
+    )
+
     it('aims no capability probe at the frontier of a stream that has ended', async () => {
         // The boundary polls the standby s1, whose capability is unconfirmed. The stream ends while
         // the poll is out; when s1 answers, the ended stream must not start s1's probe.
