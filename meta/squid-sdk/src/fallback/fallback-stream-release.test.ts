@@ -1,7 +1,4 @@
 import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
-import {readFileSync} from 'node:fs'
-import {dirname, join} from 'node:path'
-import {fileURLToPath} from 'node:url'
 import {describe, expect, it} from 'vitest'
 
 import {safeReturn} from './async'
@@ -129,6 +126,40 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(fb.health[0].state).not.toBe('unhealthy')
         expect(fb.switchCount).toBe(0)
         expect(fb.lag).toBe(0) // the gauges are not the ended stream's to write
+    })
+
+    it('sends no further request once it has ended at a boundary', async () => {
+        // As above: the boundary waits for s1's head when the stream is ended. Once s1 answers 1000,
+        // a stream that went on would ask s0 for its own head (its lag would decide on it).
+        let answer!: (h: BlockRef) => void
+        let s0Heads = 0
+        let s0 = new MockSource(
+            async function* (req) {
+                for (let n = req.from; ; n++) yield batch([blk(n)])
+            },
+            {
+                head: async () => {
+                    s0Heads++
+                    return {number: 5, hash: '0x'}
+                },
+            },
+        )
+        let s1 = new MockSource(async function* () {}, {
+            head: () =>
+                new Promise<BlockRef>((resolve) => {
+                    answer = resolve
+                }),
+        })
+        let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, headPollTimeoutMs: null})
+        let it = fb.getStream({from: 5})[Symbol.asyncIterator]()
+        await it.next() // block 5
+        let pending = it.next() // the boundary waits for s1's head
+        await wait(10)
+        await it.return!()
+        await pending
+        answer({number: 1000, hash: '0x'})
+        await wait(10)
+        expect(s0Heads).toBe(0)
     })
 
     it('aims no capability probe at the frontier of a stream that has ended', async () => {
@@ -318,30 +349,5 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         }
         expect(seen.length).toBeGreaterThanOrEqual(6)
         expect(leaf.calls.length).toBeGreaterThanOrEqual(2) // the inner fallback reached its source again
-    })
-})
-
-describe('FallbackStream — every wait goes through alive()', () => {
-    // A released stream must not run past any of its waits (see `FallbackStream.alive`). That holds
-    // only if every `await` in stream.ts is `await this.alive(...)`: this keeps it so.
-    it('has no other await in stream.ts', () => {
-        let source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'stream.ts'), 'utf8')
-        let code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '') // comments out
-        let others = [...code.matchAll(/\bawait\b(?!\s+this\.alive\()/g)].map((m) => {
-            let line = code.slice(0, m.index).split('\n').length
-            return code.split('\n')[line - 1].trim()
-        })
-        expect(others).toEqual([
-            'let r = await this.#releaseSignal.race(pending)', // next(): the release ends its wait
-            'let r = await this.#releaseSignal.race(promise)', // alive() itself
-            'let active = await pool.nextActive(sweep, () => this.gauges.clear(), this)', // resolves undefined once released, see nextActive
-        ])
-    })
-
-    // What the stream decides with at a boundary is synchronous, so all its waits stay in stream.ts.
-    it.each(['pace-monitor.ts', 'switch-up.ts', 'selection.ts', 'gauges.ts'])('has no await in %s', (file) => {
-        let source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), 'utf8')
-        let code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
-        expect(code).not.toMatch(/\bawait\b/)
     })
 })

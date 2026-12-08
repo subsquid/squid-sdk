@@ -1,25 +1,50 @@
 import type {HeightKind} from './claims'
-import type {SourcePool} from './pool'
-import {switchUpCandidates} from './selection'
+import type {PoolLease} from './lease'
+import {eligibleOthers, switchUpCandidates} from './selection'
 
 /**
  * Eager switch-up for one stream: which more-preferred source the stream should move to at a batch
- * boundary. Synchronous: the stream polls the candidates' claims, this decides.
+ * boundary (see {@link boundary}). It polls the sources through the stream's lease.
  *
- * A candidate qualifies when it can continue the stream (see {@link canContinue}) and has been
+ * A candidate qualifies when it can continue the stream (see {@link #canContinue}) and has been
  * seen able to for `switchUpProbationMs` without a break (its `SwitchUpProbation`).
  */
 export class SwitchUp<B> {
     /**
-     * Per switch-up candidate, the last fresh re-check of its claim (see {@link dueRechecks}): when
+     * Per switch-up candidate, the last fresh re-check of its claim (see {@link #dueRechecks}): when
      * it was made and whether the candidate could continue the stream then. It stands for `headTtlMs`.
      */
     #rechecks = new Map<number, {at: number; ok: boolean}>()
 
     constructor(
-        private pool: SourcePool<B>,
+        private lease: PoolLease<B>,
         private kind: HeightKind,
     ) {}
+
+    /**
+     * The source the stream at `frontier` should move to from `active` at this batch boundary, if any.
+     *
+     * First the not-yet-active *higher-preference* sources are polled, so a recovered one can reach
+     * `healthy` (liveness, capability) and be reclaimed even when the freshness head polls are
+     * disabled: switch-up must not depend on that machinery. When the active source is the primary
+     * (index 0) there are none, so this costs nothing on the hot path; it only does work after a
+     * failover, which is exactly when a recovered primary needs to be noticed. Then the candidates
+     * whose cached claim rules them out are asked afresh ({@link #dueRechecks}), and the choice is
+     * made ({@link #target}).
+     */
+    async boundary(active: number, frontier: number): Promise<number | undefined> {
+        let {pool} = this.lease
+        let higher = eligibleOthers(pool.slots, active).filter((i) => i < active)
+        if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached')
+        let now = pool.policy.clock()
+        let due = this.#dueRechecks(active, frontier, now)
+        if (due.length > 0) {
+            // A claim requested at or after `now`: fresh, not the cached one.
+            let heights = await this.lease.pollStandbys(due, now)
+            this.#recordRechecks(due, heights, now, frontier)
+        }
+        return this.#target(active, frontier)
+    }
 
     /**
      * The most-preferred `healthy` source above `active` that can continue the stream from
@@ -38,21 +63,21 @@ export class SwitchUp<B> {
      * got, and taking it as "unknown" let a source parked far below the frontier be reclaimed. A
      * source that never answered is not blocked by its claim.
      */
-    target(active: number, frontier: number): number | undefined {
-        let {slots, policy} = this.pool
+    #target(active: number, frontier: number): number | undefined {
+        let {slots, policy} = this.lease.pool
         let now = policy.clock()
         let candidates = switchUpCandidates(slots, active, now)
         // First what this boundary saw of each candidate, then the choice, which only reads it.
-        for (let i of candidates) slots[i].probation.observe(this.canContinue(i, frontier), now)
+        for (let i of candidates) this.lease.observeProbation(i, this.#canContinue(i, frontier), now)
         return candidates.find(
-            (i) => this.canContinue(i, frontier) && slots[i].probation.served(now, policy.switchUpProbationMs),
+            (i) => this.#canContinue(i, frontier) && slots[i].probation.served(now, policy.switchUpProbationMs),
         )
     }
 
     /**
      * The candidates to ask for their head afresh at `now`: those whose cached claim alone says they
-     * cannot continue the stream, at most once per `headTtlMs` per candidate. The stream polls them
-     * and hands the answers to {@link recordRechecks}.
+     * cannot continue the stream, at most once per `headTtlMs` per candidate. Their answers go to
+     * {@link #recordRechecks}.
      *
      * A cached claim is up to `headTtlMs` old, and on a chain that makes more than `maxLagBlocks`
      * blocks in that time (Base makes about 25 in the default 5 s) it reads further below the served
@@ -62,18 +87,18 @@ export class SwitchUp<B> {
      * behind (a dataset without real-time data) costs one head request per `headTtlMs`, as a cached
      * poll does.
      */
-    dueRechecks(active: number, frontier: number, now: number): number[] {
-        let ttl = this.pool.policy.headTtlMs
-        return switchUpCandidates(this.pool.slots, active, now).filter((i) => {
+    #dueRechecks(active: number, frontier: number, now: number): number[] {
+        let ttl = this.lease.pool.policy.headTtlMs
+        return switchUpCandidates(this.lease.pool.slots, active, now).filter((i) => {
             if (this.#claimCanContinue(i, frontier)) return false
             let last = this.#rechecks.get(i)
             return last == null || now - last.at >= ttl
         })
     }
 
-    /** The fresh claims of the candidates {@link dueRechecks} named, requested at `at`. */
-    recordRechecks(due: number[], heights: (number | undefined)[], at: number, frontier: number): void {
-        let maxLag = this.pool.policy.maxLagBlocks ?? 0
+    /** The fresh claims of the candidates {@link #dueRechecks} named, requested at `at`. */
+    #recordRechecks(due: number[], heights: (number | undefined)[], at: number, frontier: number): void {
+        let maxLag = this.lease.pool.policy.maxLagBlocks ?? 0
         due.forEach((i, k) => {
             let h = heights[k]
             this.#rechecks.set(i, {at, ok: h != null && h + maxLag >= frontier})
@@ -82,18 +107,20 @@ export class SwitchUp<B> {
 
     /**
      * Whether source `i` can continue the stream from `frontier`: its last answered claim is within
-     * `maxLagBlocks` of it, or it never answered (see {@link target}), or its last re-check, still
+     * `maxLagBlocks` of it, or it never answered (see {@link #target}), or its last re-check, still
      * standing, found it could.
      */
-    canContinue(i: number, frontier: number): boolean {
+    #canContinue(i: number, frontier: number): boolean {
         if (this.#claimCanContinue(i, frontier)) return true
+        let {policy} = this.lease.pool
         let recheck = this.#rechecks.get(i)
-        return recheck != null && recheck.ok && this.pool.policy.clock() - recheck.at < this.pool.policy.headTtlMs
+        return recheck != null && recheck.ok && policy.clock() - recheck.at < policy.headTtlMs
     }
 
     /** Whether source `i`'s last answered claim alone says it can continue the stream. */
     #claimCanContinue(i: number, frontier: number): boolean {
-        let claimed = this.pool.claims.known(i, this.kind)
-        return claimed == null || claimed + (this.pool.policy.maxLagBlocks ?? 0) >= frontier
+        let {claims, policy} = this.lease.pool
+        let claimed = claims.known(i, this.kind)
+        return claimed == null || claimed + (policy.maxLagBlocks ?? 0) >= frontier
     }
 }

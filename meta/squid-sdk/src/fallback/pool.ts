@@ -6,6 +6,7 @@ import type {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
 import {type SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
 import {SourceHealth} from './health'
+import type {PoolLease} from './lease'
 import {AllSourcesDownError, type ResolvedPolicy} from './policy'
 import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
@@ -41,13 +42,6 @@ export interface SourceSlot<B> {
     readonly probation: SwitchUpProbation
     /** Its refusals of the stream's requests in a row, see {@link Refusals}. */
     readonly refusals: Refusals
-}
-
-/** What source selection needs of the stream it selects for, see {@link SourcePool.nextActive}. */
-export interface SelectingStream {
-    readonly released: boolean
-    /** `promise`, or earlier, once the stream is released. */
-    untilReleased(promise: Promise<unknown>): Promise<unknown>
 }
 
 /**
@@ -113,7 +107,8 @@ export class SourcePool<B> {
      * all-down accounting shared by streaming and head delegation: when nothing is eligible it clears
      * the active state and waits out the all-down poll, retrying until a source recovers — or throwing
      * `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this call).
-     * For a `stream` that is released meanwhile it resolves `undefined`, leaving the active source alone.
+     * For a stream (its `lease`) that is released meanwhile it resolves `undefined`, leaving the
+     * active source alone.
      * `onAllDown` is called each time the active source is cleared: whatever described it (the
      * freshness gauges) describes nothing now.
      *
@@ -134,13 +129,13 @@ export class SourcePool<B> {
      * chain reorganisation) as soon as its cooldown ends.
      */
     nextActive(sweep: Sweep, onAllDown: () => void): Promise<number>
-    nextActive(sweep: Sweep, onAllDown: () => void, stream: SelectingStream): Promise<number | undefined>
-    async nextActive(sweep: Sweep, onAllDown: () => void, stream?: SelectingStream): Promise<number | undefined> {
+    nextActive(sweep: Sweep, onAllDown: () => void, lease: PoolLease<B>): Promise<number | undefined>
+    async nextActive(sweep: Sweep, onAllDown: () => void, lease?: PoolLease<B>): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: clearing the active source, or waiting out the
             // all-down poll, is the next stream's business now.
-            if (stream?.released) return undefined
+            if (lease?.revoked) return undefined
             let active = this.#pick(sweep)
             if (active == null && sweep.skipping) {
                 sweep.end() // sweep complete: retry whatever has recovered since
@@ -150,7 +145,7 @@ export class SourcePool<B> {
             this.#active = undefined // no source is eligible (all unhealthy): nothing is being driven
             onAllDown()
             allDownSince ??= this.policy.clock()
-            if (!(await this.waitAllDown(allDownSince, stream))) throw new AllSourcesDownError()
+            if (!(await this.waitAllDown(allDownSince, lease))) throw new AllSourcesDownError()
         }
     }
 
@@ -168,15 +163,15 @@ export class SourcePool<B> {
 
     /**
      * Wait one `allDownPollMs`. Returns true if it waited (should retry), false if the all-down
-     * timeout has elapsed since `since`. The wait ends early when `stream` is released.
+     * timeout has elapsed since `since`. The wait ends early when `lease` is revoked.
      */
-    async waitAllDown(since: number, stream?: SelectingStream): Promise<boolean> {
+    async waitAllDown(since: number, lease?: PoolLease<B>): Promise<boolean> {
         if (this.policy.allDownTimeoutMs != null && this.policy.clock() - since >= this.policy.allDownTimeoutMs) {
             return false
         }
         let pause = delay(this.policy.allDownPollMs)
         try {
-            await (stream ? stream.untilReleased(pause.promise) : pause.promise)
+            await (lease?.race(pause.promise) ?? pause.promise)
         } finally {
             pause.cancel()
         }
