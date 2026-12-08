@@ -206,12 +206,14 @@ export class InstructionTreeTraversal {
         // or, under the v1.3 rules, the program a loader instruction ran
         let calledProgram = programId
         if (
+            stackHeight === 1 &&
             this.messages.nativeProgramsAreSilent &&
             V13_LOADERS.has(programId) &&
             this.messages.unfinished &&
             this.messages.current.kind === 'invoke' &&
             this.messages.current.programId !== programId &&
-            this.messages.current.stackHeight === stackHeight
+            this.messages.current.stackHeight === stackHeight &&
+            this.isLoaderTarget(ins, this.messages.current.programId)
         ) {
             calledProgram = this.messages.current.programId
         }
@@ -275,6 +277,17 @@ export class InstructionTreeTraversal {
         mapped.hasDroppedLogMessages = true
         this.dropNonInvokeMessages()
         return mapped
+    }
+
+    /**
+     * Whether the call of `program`, that follows a top-level loader instruction, is the run of that program
+     * by the loader: the program is one of the instruction's accounts, and no later top-level instruction
+     * of the transaction is a call of it (then the call is that instruction's).
+     */
+    private isLoaderTarget(ins: rpc.Instruction, program: string): boolean {
+        if (!ins.accounts.some(a => this.tx.getAccount(a) === program)) return false
+        let later = this.tx.tx.transaction.message.instructions.slice(this.instructionIndex + 1)
+        return !later.some(i => this.tx.getAccount(i.programIdIndex) === program)
     }
 
     private invoke(stackHeight: number, calledProgram: string): Instruction {

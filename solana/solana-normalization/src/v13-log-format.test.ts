@@ -15,6 +15,10 @@ const LOADER = 'BPFLoader1111111111111111111111111111111111'
 interface Ins {
     program: string
     inner?: string[]
+    /**
+     * Accounts of the instruction besides the payer
+     */
+    accounts?: string[]
 }
 
 
@@ -45,7 +49,7 @@ function tx(spec: TxSpec, index: number): rpc.Transaction {
                 header: {numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 4, numRequiredSignatures: 1},
                 recentBlockhash: 'hash',
                 instructions: spec.instructions.map(ins => ({
-                    accounts: [0],
+                    accounts: [0, ...(ins.accounts ?? []).map(acc)],
                     data: '1',
                     programIdIndex: acc(ins.program),
                     stackHeight: null
@@ -481,7 +485,7 @@ describe('v1.3 log format', () => {
         // the instruction names the loader, the log shows the call of the program it ran
         let {block, warnings, errors} = map(
             {
-                instructions: [{program: LOADER}],
+                instructions: [{program: LOADER, accounts: [PROG2]}],
                 err: {InstructionError: [0, 'NotEnoughAccountKeys']},
                 logs: [
                     `Call BPF program ${PROG2}`,
@@ -498,6 +502,22 @@ describe('v1.3 log format', () => {
             {address: [0], program: LOADER, error: 'insufficient account keys for instruction', cu: 323n, dropped: false}
         ])
         expect(logs(block).map(l => [l.address, l.program, l.message])).toEqual([[[0], LOADER, 'node program entrypoint']])
+    })
+
+    it('a silent loader instruction followed by an unrelated program call does not take that call', () => {
+        let callOf = (program: string) => [`Call BPF program ${program}`, 'Program log: hi', `BPF program ${program} success`]
+        // [LOADER, PROG]: the call is PROG's own (PROG is the next instruction), even if PROG is an account of the loader
+        let next = map({instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}], logs: callOf(PROG)})
+        expect(next.warnings).toEqual([])
+        expect(next.errors).toEqual([])
+        expect(instructions(next.block).map(i => [i.program, i.dropped])).toEqual([[LOADER, false], [PROG, false]])
+        expect(logs(next.block).map(l => [l.address, l.program])).toEqual([[[1], PROG]])
+
+        // [LOADER, SYSTEM, PROG]: a later instruction is PROG, so the call is still PROG's
+        let later = map({instructions: [{program: LOADER, accounts: [PROG]}, {program: SYSTEM}, {program: PROG}], logs: callOf(PROG)})
+        expect(later.warnings).toEqual([])
+        expect(later.errors).toEqual([])
+        expect(logs(later.block).map(l => [l.address, l.program])).toEqual([[[2], PROG]])
     })
 
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {
