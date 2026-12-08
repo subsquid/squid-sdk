@@ -169,8 +169,11 @@ export class PoolLease<B> {
 
 // The view stays read-only. Every member it may have is listed here, so one more (a pool write, a
 // slot record's, or anything else) fails the build until it is added to this list on purpose; so does
-// typing `PoolLease.pool` as the pool again. Each member listed reads, or is the stream's own source.
+// typing `PoolLease.pool` as the pool again. Each member listed reads, or is the stream's own source,
+// and none can be assigned: a `Pick` of a class would leave a method replaceable.
 type Only<T, K extends keyof T> = Exclude<keyof T, K> extends never ? true : false
+type Equals<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false
+type Sealed<T> = Equals<T, Readonly<T>>
 type Holds<T extends true> = T
 type View = PoolLease<unknown>['pool']
 type Slot = View['slots'][number]
@@ -182,4 +185,11 @@ type PoolViewIsReadOnly = [
     Holds<Only<Slot['health'], 'state'>>,
     Holds<Only<Slot['reclaim'], 'keptAway' | 'supplyRate'>>,
     Holds<Only<Slot['probation'], 'served'>>,
+    Holds<Sealed<View>>,
+    Holds<Sealed<View['claims']>>,
+    Holds<Sealed<Slot>>,
+    Holds<Sealed<Slot['ranked']>>,
+    Holds<Sealed<Slot['health']>>,
+    Holds<Sealed<Slot['reclaim']>>,
+    Holds<Sealed<Slot['probation']>>,
 ]

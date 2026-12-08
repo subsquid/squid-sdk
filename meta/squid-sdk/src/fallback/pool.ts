@@ -46,8 +46,8 @@ export interface SourceSlot<B> {
 
 /** What a stream reads of a source's record, see {@link PoolView}. */
 export interface SlotView<B> extends SelectionSlot {
-    readonly ranked: Pick<RankedSource<B>, 'name' | 'source'>
-    readonly reclaim: Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>
+    readonly ranked: Readonly<Pick<RankedSource<B>, 'name' | 'source'>>
+    readonly reclaim: Readonly<Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>>
 }
 
 /**
@@ -63,7 +63,7 @@ export interface PoolView<B> {
     readonly logger: Logger
     readonly getBlockRef: (block: B) => BlockRef
     readonly slots: readonly SlotView<B>[]
-    readonly claims: Pick<Claims, 'known' | 'lastFailed'>
+    readonly claims: Readonly<Pick<Claims, 'known' | 'lastFailed'>>
 }
 
 /**
