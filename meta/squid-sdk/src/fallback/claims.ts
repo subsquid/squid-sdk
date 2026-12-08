@@ -91,10 +91,22 @@ export interface ClaimHooks {
 
 type ClaimPolicy = Pick<ResolvedPolicy, 'headTtlMs' | 'headPollTimeoutMs' | 'activeHeadTimeoutMs' | 'clock'>
 
-const TIMEOUT_LABEL: Record<ClaimRole, string> = {
-    standby: 'head poll',
-    active: 'head request',
-    delegated: 'head delegation',
+/** {@link ClaimRole}'s table, as the code reads it. */
+const ROLES: Record<
+    ClaimRole,
+    {
+        /** What its errors call the request. */
+        label: string
+        timeout: 'headPollTimeoutMs' | 'activeHeadTimeoutMs'
+        /** Its success and failure are liveness signals (`ClaimHooks.passed` / `failed`). */
+        liveness: boolean
+        /** Its failure is recorded, and read as an unknown claim. */
+        recordsFailure: boolean
+    }
+> = {
+    standby: {label: 'head poll', timeout: 'headPollTimeoutMs', liveness: true, recordsFailure: true},
+    active: {label: 'head request', timeout: 'activeHeadTimeoutMs', liveness: false, recordsFailure: true},
+    delegated: {label: 'head delegation', timeout: 'activeHeadTimeoutMs', liveness: true, recordsFailure: false},
 }
 
 /**
@@ -236,7 +248,7 @@ export class Claims {
     }
 
     #timeoutMs(role: ClaimRole): number | null {
-        return role === 'standby' ? this.policy.headPollTimeoutMs : this.policy.activeHeadTimeoutMs
+        return this.policy[ROLES[role].timeout]
     }
 
     /** Send a request to source `i`'s head, or join one in flight; `undefined` at the bound. */
@@ -298,30 +310,31 @@ export class Claims {
 
     async #ask(i: number, kind: HeightKind, role: ClaimRole, since: number | undefined): Promise<BlockRef> {
         let record = this.#records[i][kind]
+        let {label, liveness, recordsFailure} = ROLES[role]
         let timeoutMs = this.#timeoutMs(role)
         let req = this.#start(i, kind, since, timeoutMs)
-        // At the bound: fail as if the request had, without sending another.
-        let pending =
-            req?.promise ??
-            Promise.reject(new Error(`${TIMEOUT_LABEL[role]} not sent: ${MAX_UNSETTLED} earlier requests are still outstanding`))
-        let seq = req?.seq ?? 0
-        let at = req?.at ?? this.policy.clock()
+        if (req == null) {
+            // At the bound: fail as if the request had, without sending another. That says nothing
+            // new about the source, and must not outrank the answers of the ones still out: it is
+            // not recorded.
+            let e = new Error(`${label} not sent: ${MAX_UNSETTLED} earlier requests are still outstanding`)
+            if (liveness) this.hooks.failed(i, e)
+            throw e
+        }
         try {
-            let head = await withTimeout(pending, timeoutMs, () => {
-                if (req != null) req.abandoned = true
-                return new Error(`${TIMEOUT_LABEL[role]} timed out after ${timeoutMs}ms`)
+            let head = await withTimeout(req.promise, timeoutMs, () => {
+                req.abandoned = true
+                return new Error(`${label} timed out after ${timeoutMs}ms`)
             })
-            this.#recordAnswer(record, {seq, at}, head)
-            if (role !== 'active') this.hooks.passed(i)
+            this.#recordAnswer(record, req, head)
+            if (liveness) this.hooks.passed(i)
             return head
         } catch (e) {
-            // A request not sent (at the bound) says nothing new about the source, and must not
-            // outrank the answers of the ones still out: it is not recorded.
-            if (req != null && role !== 'delegated' && seq > (record.claim?.seq ?? 0)) {
+            if (recordsFailure && req.seq > (record.claim?.seq ?? 0)) {
                 let now = this.policy.clock()
-                record.claim = {height: undefined, at: now, answeredAt: now, seq}
+                record.claim = {height: undefined, at: now, answeredAt: now, seq: req.seq}
             }
-            if (role !== 'active') this.hooks.failed(i, e)
+            if (liveness) this.hooks.failed(i, e)
             throw e
         }
     }
