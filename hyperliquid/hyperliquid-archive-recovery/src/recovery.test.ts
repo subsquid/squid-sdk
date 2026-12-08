@@ -5,7 +5,7 @@ import {RecoveryValidationError} from './errors'
 import {RecoveryMetrics} from './metrics'
 import {PatchStore} from './patches'
 import {Recovery, RecoveryJobSpec} from './recovery'
-import {LayeredReader} from './layered'
+import {LayeredReader, parseBlockRange} from './layered'
 
 
 const MIN = 60_000
@@ -253,3 +253,88 @@ describe('LayeredReader', () => {
         expect(closed).toEqual(['upstream', 'raw'])
     })
 })
+
+
+describe('LayeredReader, declared lost ranges', () => {
+    /**
+     * A bucket holding `blocks`; a read stops at the first missing one
+     */
+    function bucket(blocks: number[]) {
+        let have = new Set(blocks)
+        let last = Math.max(...blocks)
+        return {
+            async *read(from: number, to: number): AsyncGenerator<number[], any> {
+                let n = from
+                while (n <= to && have.has(n)) yield [n++]
+                if (n > to) return
+                if (n > last) return {kind: 'end', next: n, before: 'f'}
+                let until = n
+                while (!have.has(until + 1)) until++
+                return {kind: 'gap', next: n, until, before: 'f', after: 'f'}
+            }
+        }
+    }
+
+    function reader(upstream: number[], options: {skip?: string[], raw?: number[], mode?: 'off' | 'serve'} = {}) {
+        let mode = options.mode ?? 'off'
+        return new LayeredReader<number, string>({
+            mode,
+            upstream: bucket(upstream),
+            raw: options.raw ? bucket(options.raw) : undefined,
+            rescue: mode === 'off' ? undefined : (() => { throw new Error('not reached') }) as any,
+            recovery: mode === 'off' ? undefined : {noteUpstreamBlock() {}, request: () => 'waiting'} as any,
+            skip: options.skip?.map(parseBlockRange),
+            numberOf: n => n,
+            log: createLogger('test')
+        })
+    }
+
+    async function read(r: LayeredReader<number, string>, from: number, to: number) {
+        let out: number[] = []
+        for await (let batch of r.read(from, to)) out.push(...batch)
+        return out
+    }
+
+    const UPSTREAM = [...range(1, 10), ...range(21, 30)]
+
+    it('fails on the gap without a declaration', async () => {
+        await expect(read(reader(UPSTREAM), 1, 30)).rejects.toThrow()
+    })
+
+    it('passes over a gap declared lost', async () => {
+        expect(await read(reader(UPSTREAM, {skip: ['11-20']}), 1, 30)).toEqual([...range(1, 10), ...range(21, 30)])
+    })
+
+    it('passes over it when the request starts inside it', async () => {
+        expect(await read(reader(UPSTREAM, {skip: ['11-20']}), 15, 25)).toEqual(range(21, 25))
+    })
+
+    it('ends a request that stops inside it', async () => {
+        expect(await read(reader(UPSTREAM, {skip: ['11-20']}), 5, 15)).toEqual(range(5, 10))
+    })
+
+    it('still fails on a gap that reaches past the declared range', async () => {
+        await expect(read(reader(UPSTREAM, {skip: ['11-19']}), 1, 30)).rejects.toThrow()
+        await expect(read(reader(UPSTREAM, {skip: ['12-20']}), 1, 30)).rejects.toThrow()
+    })
+
+    it('reads the raw bucket before passing over', async () => {
+        let r = reader(UPSTREAM, {skip: ['11-20'], raw: range(11, 14), mode: 'serve'})
+        expect(await read(r, 1, 30)).toEqual(range(1, 30).filter(n => n <= 14 || n >= 21))
+    })
+
+    it('never passes over the end of the data', async () => {
+        expect(await read(reader(range(1, 10), {skip: ['11-20']}), 1, 30)).toEqual(range(1, 10))
+    })
+
+    it('rejects malformed ranges', () => {
+        expect(() => parseBlockRange('20-11')).toThrow()
+        expect(() => parseBlockRange('11..20')).toThrow()
+        expect(parseBlockRange(' 1245740001-1245750000 ')).toEqual({from: 1245740001, to: 1245750000})
+    })
+})
+
+
+function range(from: number, to: number): number[] {
+    return Array.from({length: to - from + 1}, (_, i) => from + i)
+}

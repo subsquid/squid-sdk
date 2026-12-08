@@ -1,4 +1,5 @@
 import {
+    BlockRange,
     FallbackMode,
     RawGateway,
     LayeredReader,
@@ -28,6 +29,10 @@ export interface FallbackArchiveOptions {
     rescue?: ReplicaRescue
     recovery?: Recovery
     metrics?: RecoveryMetrics
+    /**
+     * Block ranges declared lost for good; a gap inside one is passed over
+     */
+    skip?: BlockRange[]
     log: Logger
 }
 
@@ -56,17 +61,19 @@ export class FallbackArchive {
         // asks for the block after the last one it got, often across a source boundary (a request
         // ends at a gap, the next starts in the raw bucket), so the chain carries over requests.
         let last = this.lastServed
-        let prevRound = last && last.height === from - 1 ? last.round : undefined
+        let prev = last && last.height === from - 1 ? last : undefined
         for await (let batch of this.reader.read(from, to)) {
             for (let {block} of batch) {
                 let abci = block.block.abci_block
+                // the reader is contiguous except across a range declared lost, where the chain breaks
+                let prevRound = prev && prev.height === block.height - 1 ? prev.round : undefined
                 if (prevRound != null && abci.parent_round !== prevRound) {
                     throw new Error(
                         `block ${block.height}: parent_round ${abci.parent_round} does not follow round ${prevRound}`
                     )
                 }
-                prevRound = abci.round
-                this.lastServed = {height: block.height, round: abci.round}
+                prev = {height: block.height, round: abci.round}
+                this.lastServed = prev
             }
             yield batch.map(line => line.block)
         }

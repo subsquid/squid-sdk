@@ -321,4 +321,41 @@ describe('replica FallbackArchive', () => {
         await expect(read()).rejects.toThrow('71 == 41')
         expect(gateway.subscriptions).toEqual([])
     })
+
+    it('passes over a range declared lost, in off mode, without asking the gateway', async () => {
+        let gateway = await fakeGateway()
+        let log = createLogger('test')
+        let archive = new FallbackArchive({
+            upstream: new HyperliquidArchive(replicaFs(SESSIONS) as any, log),
+            mode: 'off',
+            skip: [{from: 41, to: 70}],
+            log
+        })
+        let read = async (from: number, to: number) => {
+            let out: number[] = []
+            for await (let batch of archive.getRawBlocks({from, to})) out.push(...batch.map(b => b.height))
+            return out
+        }
+        // the parent_round chain breaks across the lost range; it is checked everywhere else
+        expect(await read(30, 80)).toEqual([...range(30, 40), ...range(71, 80)])
+        // the next request continues the chain checked across requests
+        expect(await read(81, 95)).toEqual(range(81, 95))
+        // a request that starts inside the lost range begins after it
+        expect(await read(50, 72)).toEqual(range(71, 72))
+        expect(gateway.subscriptions).toEqual([])
+    })
+
+    it('still fails on a gap the declared range does not cover', async () => {
+        let log = createLogger('test')
+        let archive = new FallbackArchive({
+            upstream: new HyperliquidArchive(replicaFs(SESSIONS) as any, log),
+            mode: 'off',
+            skip: [{from: 41, to: 69}],
+            log
+        })
+        let read = async () => {
+            for await (let _ of archive.getRawBlocks({from: 30, to: 80})) {}
+        }
+        await expect(read()).rejects.toThrow('71 == 41')
+    })
 })
