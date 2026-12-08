@@ -12,7 +12,7 @@ import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
 import {ReclaimBackoff} from './reclaim'
 import {type FailedRequest, REFUSAL_WARN_AFTER, Refusals} from './refusals'
-import {type Sweep, passedOver, pick} from './selection'
+import {type Sweep, pick, sourcesToAvoid} from './selection'
 
 export interface RankedSource<B> {
     readonly name: string
@@ -124,7 +124,7 @@ export class SourcePool<B> {
      * The next delivered batch ends the sweep.
      *
      * A source that was failed over for not delivering and is still kept away (`reclaimBackoffMs`)
-     * is passed over while any other source is eligible. It still claims the tip, so it would
+     * is avoided while any other source is eligible. It still claims the tip, so it would
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
@@ -151,7 +151,7 @@ export class SourcePool<B> {
 
     #pick(sweep: Sweep): number | undefined {
         let skip = sweep.skip()
-        let avoid = passedOver(this.slots, {
+        let avoid = sourcesToAvoid(this.slots, {
             last: this.#lastActive,
             skip,
             eager: this.policy.preferPrimary === 'eager',

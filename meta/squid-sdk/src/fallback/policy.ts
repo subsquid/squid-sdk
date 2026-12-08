@@ -21,7 +21,7 @@ export interface FallbackPolicy {
      * until the next re-check.
      *
      * The same applies when a new stream starts (the batch processor opens one after every chain
-     * reorganisation): a more-preferred source still on probation is passed over in favour of the
+     * reorganisation): a more-preferred source still on probation is avoided in favour of the
      * source the last stream drove, as long as that one is eligible. Failover is not delayed: a
      * stream whose source failed takes the next eligible source at once.
      *
@@ -161,7 +161,7 @@ export interface FallbackPolicy {
      * which may span several streams). That holds in a backfill far behind the tip as much as
      * near it; time with no other source to compare against counts as such service.
      *
-     * In that time the source is also passed over when a new stream starts or the stream fails
+     * In that time the source is also avoided when a new stream starts or the stream fails
      * over, as long as another source is eligible. If no other source is, it is used at once.
      *
      * When every other source is being kept away like this, the active one is not failed over for
