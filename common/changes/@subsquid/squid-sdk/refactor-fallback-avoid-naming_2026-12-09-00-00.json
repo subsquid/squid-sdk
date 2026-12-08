@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@subsquid/squid-sdk",
-      "comment": "fallback: internal rename with no behaviour change; the policy docs say \"avoided\" for a source selection takes only when no other is eligible",
+      "comment": "fallback: internal rename with no behaviour change. The policy docs now call a source \"avoided\" when selection takes it only if no other source is eligible",
       "type": "patch"
     }
   ],
