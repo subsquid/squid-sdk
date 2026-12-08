@@ -132,10 +132,11 @@ export class LayeredReader<L, C> {
             })
             if (stop == null) return
 
+            let rawStop: Stop<C> | undefined
             if (useRaw && raw != null && !(stop.kind === 'end' && rawMayContinue && !await rawMayContinue(stop))) {
                 let limit = stop.kind === 'gap' ? Math.min(to, stop.until) : to
                 let served = 0
-                yield* observe(raw.read(stop.next, limit), batch => {
+                rawStop = yield* observe(raw.read(stop.next, limit), batch => {
                     served += batch.length
                 })
                 if (served > 0) {
@@ -145,10 +146,16 @@ export class LayeredReader<L, C> {
                 }
             }
 
-            if (stop.kind === 'gap' && this.isSkipped(stop.next, stop.until)) {
-                log.warn({from: stop.next, to: stop.until}, 'passing over blocks declared lost')
-                next = stop.until + 1
-                continue
+            if (stop.kind === 'gap') {
+                // pass over only what the raw bucket lacks too: it may hold a later part of the gap
+                let until = rawStop?.kind === 'gap' && rawStop.next === stop.next && rawStop.until < stop.until
+                    ? rawStop.until
+                    : stop.until
+                if (this.isSkipped(stop.next, until)) {
+                    log.warn({from: stop.next, to: until}, 'passing over blocks declared lost')
+                    next = until + 1
+                    continue
+                }
             }
             return stop
         }

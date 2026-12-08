@@ -323,6 +323,11 @@ describe('LayeredReader, declared lost ranges', () => {
         expect(await read(r, 1, 30)).toEqual(range(1, 30).filter(n => n <= 14 || n >= 21))
     })
 
+    it('serves a later part of the declared range that the raw bucket holds', async () => {
+        let r = reader(UPSTREAM, {skip: ['11-20'], raw: range(15, 20), mode: 'serve'})
+        expect(await read(r, 1, 30)).toEqual(range(1, 30).filter(n => n <= 10 || n >= 15))
+    })
+
     it('never passes over the end of the data', async () => {
         expect(await read(reader(range(1, 10), {skip: ['11-20']}), 1, 30)).toEqual(range(1, 10))
     })

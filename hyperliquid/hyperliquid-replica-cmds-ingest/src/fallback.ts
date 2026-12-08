@@ -142,7 +142,7 @@ export class ReplicaRescue {
         if (before == null) throw new RecoveryValidationError(`nothing precedes block ${first}`)
         let until = stop.kind === 'gap' ? stop.until : undefined
 
-        let refBefore = await this.reference(first - overlap, first - 1)
+        let refBefore = await this.reference(first - overlap, first - 1, 'before')
         let anchor = refBefore.get(first - 1)
         if (anchor == null) {
             throw new RecoveryValidationError(`block ${first - 1}, before the hole, is not available to compare with`)
@@ -151,7 +151,7 @@ export class ReplicaRescue {
         // the far side first: the gateway's last hole block must chain onto upstream's next block
         let lastHoleBlock: string | undefined
         if (until != null) {
-            let refAfter = await this.reference(until + 1, until + overlap)
+            let refAfter = await this.reference(until + 1, until + overlap, 'after')
             if (!refAfter.has(until + 1)) {
                 throw new RecoveryValidationError(`block ${until + 1}, after the hole, is not available to compare with`)
             }
@@ -208,13 +208,24 @@ export class ReplicaRescue {
         return lastStored
     }
 
-    private async reference(from: number, to: number): Promise<Map<number, Reference>> {
-        let ref = new Map<number, Reference>()
-        if (to < 0) return ref
+    /**
+     * Upstream's blocks next to the hole, contiguous: the run ending at `to` (before it) or
+     * starting at `from` (after it). Known data can skip a range declared lost, and the
+     * gateway streams are bounded by how many blocks are kept.
+     */
+    private async reference(from: number, to: number, side: 'before' | 'after'): Promise<Map<number, Reference>> {
+        let known = new Map<number, Reference>()
+        if (to < 0) return known
         for await (let batch of this.options.known(Math.max(0, from), to)) {
             for (let line of batch) {
-                ref.set(line.block.height, {raw: line.raw, round: line.block.block.abci_block.round})
+                known.set(line.block.height, {raw: line.raw, round: line.block.block.abci_block.round})
             }
+        }
+        let ref = new Map<number, Reference>()
+        if (side === 'before') {
+            for (let n = to; known.has(n); n--) ref.set(n, known.get(n)!)
+        } else {
+            for (let n = from; known.has(n); n++) ref.set(n, known.get(n)!)
         }
         return ref
     }

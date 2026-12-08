@@ -72,6 +72,7 @@ async function setup(options: {
     mode?: FallbackMode
     endDelayMs?: number
     unitSize?: number
+    skip?: {from: number, to: number}[]
 }) {
     let log = createLogger('test')
     let registry = new Registry()
@@ -102,7 +103,7 @@ async function setup(options: {
         metrics,
         log
     })
-    archive = new FallbackArchive({upstream, raw, rescue, recovery, metrics, mode: options.mode ?? 'serve', log})
+    archive = new FallbackArchive({upstream, raw, rescue, recovery, metrics, mode: options.mode ?? 'serve', skip: options.skip, log})
 
     let read = async (from: number, to: number) => {
         let out: number[] = []
@@ -357,5 +358,18 @@ describe('replica FallbackArchive', () => {
             for await (let _ of archive.getRawBlocks({from: 30, to: 80})) {}
         }
         await expect(read()).rejects.toThrow('71 == 41')
+    })
+
+    it('rescues a hole next to a range declared lost, comparing only the blocks after it', async () => {
+        // block 39 is declared lost; 41..70 is a hole the gateway still has
+        let upstream = replicaFs([['s1', 'd1', 1, 38], ['s1', 'd1', 40, 40], ['s2', 'd2', 71, 110]])
+        let gateway = await fakeGateway()
+        let {read, settle, rawFs} = await setup({upstream, gateway, skip: [{from: 39, to: 39}]})
+        await read(30, 80).catch(() => {})
+        await settle()
+        // the reference before the hole is block 40 alone, not 38 and 40 across the lost block
+        expect(gateway.subscriptions).toEqual([70, 40])
+        expect(heights(rawFs, 's1/d1/40.lz4')).toEqual(range(41, 70))
+        expect(await read(30, 80)).toEqual([...range(30, 38), ...range(40, 80)])
     })
 })
