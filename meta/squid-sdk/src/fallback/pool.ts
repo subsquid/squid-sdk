@@ -214,17 +214,7 @@ export class SourcePool<B> {
         let {health, refusals, probation, ranked} = this.slots[i]
         let name = ranked.name
         let before = health.state
-        switch (cause.check) {
-            case 'stream':
-                health.onStreamError(cause)
-                break
-            case 'liveness':
-                health.onLivenessFail(cause)
-                break
-            case 'capability':
-                health.onCapability(false, cause)
-                break
-        }
+        health.onFailure(cause)
         if (refusals.onFailure(cause, request)) {
             this.logger.warn(
                 {source: name, check: cause.check, reason: cause.reason, code: cause.code},
@@ -279,7 +269,7 @@ export class SourcePool<B> {
             .then(
                 (r) => {
                     if (r.ok) {
-                        slot.health.onCapability(true)
+                        slot.health.onCapabilityConfirmed()
                     } else {
                         this.#probeFailed(i, r.cause ?? capabilityFailure('probe reported not-capable'))
                     }

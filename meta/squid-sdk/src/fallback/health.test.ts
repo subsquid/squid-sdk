@@ -1,7 +1,10 @@
 import {describe, expect, it} from 'vitest'
 
+import type {FailedCheck, SourceErrorInfo} from './diagnostics'
 import {SourceHealth} from './health'
 import {resolvePolicy} from './policy'
+
+const failure = (check: FailedCheck): SourceErrorInfo => ({check, reason: 'unknown', detail: `${check} failed`})
 
 function setup(opts: {hasCapabilityProbe?: boolean; cooldownMs?: number} = {}) {
     let now = 0
@@ -23,7 +26,7 @@ describe('SourceHealth', () => {
 
     it('a stream error flips it unhealthy, and cooldown returns it to unknown', () => {
         let {health, advance} = setup({cooldownMs: 1000})
-        health.onStreamError()
+        health.onFailure(failure('stream'))
         expect(health.state).toBe('unhealthy')
 
         advance(999)
@@ -47,7 +50,7 @@ describe('SourceHealth', () => {
         health.onLivenessPass()
         health.onLivenessPass()
         expect(health.state).toBe('unknown') // capability not yet confirmed
-        health.onCapability(true)
+        health.onCapabilityConfirmed()
         expect(health.state).toBe('healthy')
     })
 
@@ -63,7 +66,7 @@ describe('SourceHealth', () => {
 
     it('a delivered batch does not revive an unhealthy source', () => {
         let {health} = setup({hasCapabilityProbe: true})
-        health.onStreamError()
+        health.onFailure(failure('stream'))
         health.onDelivered()
         expect(health.state).toBe('unhealthy')
         expect(health.capabilityConfirmed).toBe(false)
@@ -71,21 +74,21 @@ describe('SourceHealth', () => {
 
     it('K consecutive liveness fails flip it unhealthy', () => {
         let {health} = setup()
-        health.onLivenessFail()
+        health.onFailure(failure('liveness'))
         expect(health.state).toBe('unknown')
-        health.onLivenessFail() // K = 2
+        health.onFailure(failure('liveness')) // K = 2
         expect(health.state).toBe('unhealthy')
     })
 
     it('a failed capability probe flips it unhealthy', () => {
         let {health} = setup({hasCapabilityProbe: true})
-        health.onCapability(false)
+        health.onFailure(failure('capability'))
         expect(health.state).toBe('unhealthy')
     })
 
     it('a single liveness pass does not reset the unhealthy cooldown', () => {
         let {health} = setup({cooldownMs: 1000})
-        health.onStreamError()
+        health.onFailure(failure('stream'))
         health.onLivenessPass() // ignored while cooling down
         expect(health.state).toBe('unhealthy')
     })
@@ -94,14 +97,14 @@ describe('SourceHealth', () => {
         let {health, advance} = setup({hasCapabilityProbe: true, cooldownMs: 1000})
 
         // Confirm capability once and reach healthy.
-        health.onCapability(true)
+        health.onCapabilityConfirmed()
         health.onLivenessPass()
         health.onLivenessPass()
         health.onLivenessPass()
         expect(health.state).toBe('healthy')
 
         // It fails the real query and goes unhealthy; cooldown returns it to unknown.
-        health.onStreamError()
+        health.onFailure(failure('stream'))
         advance(1000)
         expect(health.state).toBe('unknown')
 
@@ -113,13 +116,32 @@ describe('SourceHealth', () => {
         expect(health.state).toBe('unknown')
 
         // A fresh successful probe is what finally promotes it.
-        health.onCapability(true)
+        health.onCapabilityConfirmed()
         expect(health.state).toBe('healthy')
+    })
+
+    it('a stream error restarts the cooldown of an unhealthy source; liveness and capability failures do not', () => {
+        let {health, advance} = setup({hasCapabilityProbe: true, cooldownMs: 1000})
+        health.onFailure(failure('stream'))
+        advance(600)
+        health.onFailure(failure('liveness'))
+        health.onFailure(failure('liveness'))
+        health.onFailure(failure('capability'))
+        advance(400)
+        expect(health.state).toBe('unknown') // the cooldown from the stream error, unchanged
+
+        health.onFailure(failure('stream'))
+        advance(600)
+        health.onFailure(failure('stream')) // restarts it
+        advance(400)
+        expect(health.state).toBe('unhealthy')
+        advance(600)
+        expect(health.state).toBe('unknown')
     })
 
     it('a probe-less source still recovers on liveness alone after cooldown', () => {
         let {health, advance} = setup({hasCapabilityProbe: false, cooldownMs: 1000})
-        health.onStreamError()
+        health.onFailure(failure('stream'))
         advance(1000)
         expect(health.state).toBe('unknown')
 
@@ -127,5 +149,29 @@ describe('SourceHealth', () => {
         health.onLivenessPass()
         health.onLivenessPass()
         expect(health.state).toBe('healthy')
+    })
+
+    it('keeps the cause of the failure that made it unhealthy', () => {
+        let {health} = setup()
+        let cause = failure('stream')
+        health.onFailure(cause)
+        expect(health.status).toEqual({health: 'unhealthy', cause})
+    })
+
+    it('still takes the deprecated signals, as onFailure and onCapabilityConfirmed', () => {
+        let a = setup({hasCapabilityProbe: true})
+        a.health.onCapability(true)
+        expect(a.health.capabilityConfirmed).toBe(true)
+        a.health.onLivenessFail(failure('liveness'))
+        a.health.onLivenessFail(failure('liveness'))
+        expect(a.health.state).toBe('unhealthy')
+
+        let b = setup({hasCapabilityProbe: true})
+        b.health.onCapability(false, failure('capability'))
+        expect(b.health.cause?.check).toBe('capability')
+
+        let c = setup()
+        c.health.onStreamError(failure('stream'))
+        expect(c.health.cause?.check).toBe('stream')
     })
 })
