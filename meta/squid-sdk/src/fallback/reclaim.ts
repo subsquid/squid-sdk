@@ -96,7 +96,7 @@ export type AfterTooSlow =
  * keep-away ends is tried again at the next judgement, so the hold is re-examined once per delay.
  */
 export function afterTooSlow(
-    others: {index: number; backoff: ReclaimBackoff}[],
+    others: {index: number; backoff: Readonly<Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>>}[],
     supplyRate: number,
     now: number,
 ): AfterTooSlow {

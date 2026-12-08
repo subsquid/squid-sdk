@@ -1,7 +1,7 @@
 import {EndSignal} from './async'
 import type {Freshness} from './claims'
 import type {SourceErrorInfo} from './diagnostics'
-import type {SourcePool} from './pool'
+import type {PoolView, SourcePool} from './pool'
 import type {Sweep} from './selection'
 import type {StreamView} from './stream'
 
@@ -15,8 +15,8 @@ export const RELEASED = Symbol('released')
  * What one stream holds of the source pool while it is being read. The stream and its per-stream
  * collaborators (`PaceMonitor`, `SwitchUp`) wait, send requests and change what the next stream
  * shares (the active source, source health and refusals, capability probes, switch-up probation,
- * reclaim backoff) through it, and through nothing else. Reads (the policy, the slots, known claims)
- * go to {@link pool} directly.
+ * reclaim backoff) through it, and through nothing else. What they read (the policy, the slots, known
+ * claims) they read through {@link pool}, a view of the pool that the compiler keeps read-only.
  *
  * The lease is revoked when its stream is released, which can happen while the stream waits at any
  * point, since `return()` does not queue behind a stalled `next()`. From then on:
@@ -35,11 +35,17 @@ export const RELEASED = Symbol('released')
 export class PoolLease<B> {
     #revoked = false
     #signal = new EndSignal<typeof RELEASED>()
+    /** What the stream reads of the pool, see {@link PoolView}. */
+    readonly pool: PoolView<B>
+    #pool: SourcePool<B>
 
     constructor(
-        readonly pool: SourcePool<B>,
+        pool: SourcePool<B>,
         private stream: Pick<StreamView, 'kind' | 'frontier'>,
-    ) {}
+    ) {
+        this.pool = pool
+        this.#pool = pool
+    }
 
     /** The stream has been released: see {@link PoolLease}. */
     get revoked(): boolean {
@@ -77,22 +83,30 @@ export class PoolLease<B> {
         return send()
     }
 
+    /**
+     * The source to drive next, see `SourcePool.nextActive`; `undefined` once the lease is revoked,
+     * which also ends an all-down wait at once.
+     */
+    nextActive(sweep: Sweep, onAllDown: () => void): Promise<number | undefined> {
+        return this.#pool.nextActive(sweep, onAllDown, this)
+    }
+
     /** Source `i` becomes the active one, see `SourcePool.activate`. Returns whether that was a switch. */
     activate(i: number): boolean {
-        return !this.#revoked && this.pool.activate(i)
+        return !this.#revoked && this.#pool.activate(i)
     }
 
     /** Source `i` delivered a batch: its health and refusals record it. */
     delivered(i: number): void {
         if (this.#revoked) return
-        let slot = this.pool.slots[i]
+        let slot = this.#pool.slots[i]
         slot.health.onDelivered()
         slot.refusals.onDelivered()
     }
 
     /** Fail source `i` over, see `SourcePool.condemn`. */
     condemn(i: number, cause: SourceErrorInfo, sweep: Sweep): void {
-        if (!this.#revoked) this.pool.condemn(i, cause, sweep)
+        if (!this.#revoked) this.#pool.condemn(i, cause, sweep)
     }
 
     /**
@@ -101,12 +115,12 @@ export class PoolLease<B> {
      */
     claim(i: number, role: 'active' | 'standby', freshness: Freshness): Promise<number | undefined> {
         if (this.#revoked) return Promise.reject(RELEASED)
-        return this.wait(this.pool.claims.get(i, this.stream.kind, role, freshness))
+        return this.wait(this.#pool.claims.get(i, this.stream.kind, role, freshness))
     }
 
     /** Ask source `i` for its claim in the background, see `Claims.refresh`. */
     refresh(i: number): void {
-        if (!this.#revoked) this.pool.claims.refresh(i, this.stream.kind)
+        if (!this.#revoked) this.#pool.claims.refresh(i, this.stream.kind)
     }
 
     /**
@@ -120,26 +134,28 @@ export class PoolLease<B> {
     async pollStandbys(which: number[], freshness: Freshness): Promise<(number | undefined)[]> {
         if (this.#revoked) throw RELEASED
         let kind = this.stream.kind
-        let heights = await this.wait(Promise.all(which.map((i) => this.pool.claims.get(i, kind, 'standby', freshness))))
+        let heights = await this.wait(Promise.all(which.map((i) => this.#pool.claims.get(i, kind, 'standby', freshness))))
         which.forEach((i, k) => {
-            if (heights[k] != null && !this.#revoked) this.pool.maybeProbeCapability(i, kind, this.stream.frontier)
+            // Not redundant with `wait`'s own check: this resumes a microtask after `wait` returns,
+            // and a revocation can land in between (`lease.test.ts` sweeps it).
+            if (heights[k] != null && !this.#revoked) this.#pool.maybeProbeCapability(i, kind, this.stream.frontier)
         })
         return heights
     }
 
     /** What switch-up saw of candidate `i` at this boundary, see `SwitchUpProbation.observe`. */
     observeProbation(i: number, canContinue: boolean, now: number): void {
-        if (!this.#revoked) this.pool.slots[i].probation.observe(canContinue, now)
+        if (!this.#revoked) this.#pool.slots[i].probation.observe(canContinue, now)
     }
 
     /** Source `i` was found too slow over a window that opened at `since`, see `ReclaimBackoff.foundSlow`. */
     foundSlow(i: number, since: number, now: number): void {
-        if (!this.#revoked) this.pool.slots[i].reclaim.foundSlow(since, now)
+        if (!this.#revoked) this.#pool.slots[i].reclaim.foundSlow(since, now)
     }
 
     /** Source `i` may be preferred again at once, see `ReclaimBackoff.release`. */
     releaseReclaim(i: number, now: number): void {
-        if (!this.#revoked) this.pool.slots[i].reclaim.release(now)
+        if (!this.#revoked) this.#pool.slots[i].reclaim.release(now)
     }
 
     /**
@@ -147,6 +163,33 @@ export class PoolLease<B> {
      * how long it is kept away (0 once the lease is revoked: nothing was recorded).
      */
     failReclaim(i: number, supplyRate: number, now: number): number {
-        return this.#revoked ? 0 : this.pool.slots[i].reclaim.fail(supplyRate, now)
+        return this.#revoked ? 0 : this.#pool.slots[i].reclaim.fail(supplyRate, now)
     }
 }
+
+// The view stays read-only. Every member it may have is listed here, so one more (a pool write, a
+// slot record's, or anything else) fails the build until it is added to this list on purpose; so does
+// typing `PoolLease.pool` as the pool again. Each member listed reads, or is the stream's own source,
+// and none can be assigned: a `Pick` of a class would leave a method replaceable.
+type Only<T, K extends keyof T> = Exclude<keyof T, K> extends never ? true : false
+type Equals<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false
+type Sealed<T> = Equals<T, Readonly<T>>
+type Holds<T extends true> = T
+type View = PoolLease<unknown>['pool']
+type Slot = View['slots'][number]
+type PoolViewIsReadOnly = [
+    Holds<Only<View, 'policy' | 'logger' | 'getBlockRef' | 'slots' | 'claims'>>,
+    Holds<Only<View['claims'], 'known' | 'lastFailed'>>,
+    Holds<Only<Slot, 'ranked' | 'health' | 'reclaim' | 'probation'>>,
+    Holds<Only<Slot['ranked'], 'name' | 'source'>>,
+    Holds<Only<Slot['health'], 'state'>>,
+    Holds<Only<Slot['reclaim'], 'keptAway' | 'supplyRate'>>,
+    Holds<Only<Slot['probation'], 'served'>>,
+    Holds<Sealed<View>>,
+    Holds<Sealed<View['claims']>>,
+    Holds<Sealed<Slot>>,
+    Holds<Sealed<Slot['ranked']>>,
+    Holds<Sealed<Slot['health']>>,
+    Holds<Sealed<Slot['reclaim']>>,
+    Holds<Sealed<Slot['probation']>>,
+]
