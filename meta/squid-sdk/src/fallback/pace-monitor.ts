@@ -1,15 +1,26 @@
 import {type SourceErrorInfo, freshnessFailure} from './diagnostics'
 import type {StreamGauges} from './gauges'
+import type {PoolLease} from './lease'
 import {type PaceAssessment, type PaceReport, describePace} from './pace'
-import type {SourcePool} from './pool'
 import {afterTooSlow} from './reclaim'
 import {eligibleOthers} from './selection'
 import {StarvationWindow} from './starvation'
 
-/** What {@link PaceMonitor.observe} asks of the stream: the exact delivery lag, and whether the window is due. */
-export interface PaceCheck {
-    /** The window's waiting has passed `paceWindowMs`: the exact lag decides whether it is judged. */
-    due: boolean
+/** A batch boundary, as the pace check sees it, see {@link PaceMonitor.boundary}. */
+export interface PaceBoundary {
+    /** The source being driven. */
+    active: number
+    /** The stream's served frontier. */
+    frontier: number
+    /** The stream's delivery lag against the other sources' cached claims, if they claim anything. */
+    deliveryLag: number | undefined
+    maxLag: number
+    /** How long the stream waited on the source for the batch. */
+    waitedMs: number
+    /** How long the consumer held it. */
+    consumerMs: number
+    /** The delivery lag against claims requested now, not cached ones (`FallbackStream.exactDeliveryLag`). */
+    exactLag(): Promise<number | undefined>
 }
 
 /**
@@ -46,8 +57,7 @@ export interface PaceCheck {
  * freshly polled claims too: against a cached claim a stream that keeps a steady distance looks as
  * if it caught up shortly before every new poll. Needs both `maxLagBlocks` and `paceWindowMs`.
  *
- * Synchronous: at each boundary the stream calls {@link observe}; if it asks for the exact lag, the
- * stream polls for it and calls {@link settle}, then {@link judge} on a window that is due.
+ * The stream calls {@link boundary} at each batch boundary.
  */
 export class PaceMonitor<B> {
     /** Open while the stream stays more than `maxLagBlocks` behind. */
@@ -56,7 +66,7 @@ export class PaceMonitor<B> {
     #paceShown = false
 
     constructor(
-        private pool: SourcePool<B>,
+        private lease: PoolLease<B>,
         private gauges: StreamGauges,
     ) {}
 
@@ -72,18 +82,13 @@ export class PaceMonitor<B> {
     }
 
     /**
-     * A batch boundary: the stream waited `waitedMs` on the source for the batch and the consumer
-     * held it `consumerMs`, and the stream's delivery lag against cached claims is `deliveryLag`.
-     * Adds the batch's time to the open window. Returns what the stream has to find out next, or
-     * nothing if this boundary decides nothing.
+     * A batch boundary (see {@link PaceBoundary}): adds the batch's time to the open window; opens,
+     * closes or judges it against the exact delivery lag where needed. Returns the cause to fail the
+     * active source over with, if it is too slow.
      */
-    observe(
-        deliveryLag: number | undefined,
-        maxLag: number,
-        waitedMs: number,
-        consumerMs: number,
-    ): PaceCheck | undefined {
-        let maxWaitMs = this.pool.policy.paceWindowMs
+    async boundary(b: PaceBoundary): Promise<SourceErrorInfo | undefined> {
+        let {deliveryLag, maxLag} = b
+        let maxWaitMs = this.lease.pool.policy.paceWindowMs
         if (maxWaitMs == null) {
             this.#window = undefined
             return undefined
@@ -93,29 +98,23 @@ export class PaceMonitor<B> {
         let behind = deliveryLag != null && deliveryLag > maxLag
         let w = this.#window
         if (w == null && !behind) return undefined
-        w?.add(waitedMs, consumerMs)
+        w?.add(b.waitedMs, b.consumerMs)
         let due = w?.due(maxWaitMs) ?? false
         if (w != null && behind && !due) return undefined
-        // A window opens, is judged, or looks caught up: each needs the exact lag.
-        return {due}
-    }
 
-    /**
-     * The exact delivery lag `lag` the stream polled for {@link observe}'s `check`, at `frontier`:
-     * opens or closes the window. Returns the window if it is due for {@link judge}.
-     */
-    settle(lag: number | undefined, check: PaceCheck, frontier: number, maxLag: number): StarvationWindow | undefined {
+        // A window opens, is judged, or looks caught up: each needs the exact lag.
+        let lag = await b.exactLag()
         if (lag == null || lag <= maxLag) {
             this.#window = undefined
             this.gauges.update({pace: undefined})
             return undefined
         }
         if (this.#window == null) {
-            this.#open(frontier, lag, 0)
+            this.#open(b.frontier, lag, 0)
             return undefined
         }
         // Not due: only the cached claim said it had caught up.
-        return check.due ? this.#window : undefined
+        return due ? this.#judge(b.active, this.#window, b.frontier, lag, maxLag) : undefined
     }
 
     /**
@@ -123,10 +122,9 @@ export class PaceMonitor<B> {
      * source (and open the next window) or return the cause to fail it over with. It is then kept
      * away from as `ReclaimBackoff` says.
      */
-    judge(active: number, w: StarvationWindow, frontier: number, lag: number, maxLag: number): SourceErrorInfo | undefined {
-        let {slots, policy} = this.pool
+    #judge(active: number, w: StarvationWindow, frontier: number, lag: number, maxLag: number): SourceErrorInfo | undefined {
+        let {slots, policy} = this.lease.pool
         let now = policy.clock()
-        let slot = slots[active]
         let j = w.judge(now, frontier, frontier + lag, {
             headroom: policy.consumerHeadroom,
             slowdownGraceMs: policy.slowdownGraceMs,
@@ -138,7 +136,7 @@ export class PaceMonitor<B> {
             this.#report(active, j.pace, {verdict: j.pace.consumerTooSlow ? 'consumer_too_slow' : 'keeping_up', rates: j.pace.rates})
             return undefined
         }
-        slot.reclaim.foundSlow(w.since, now)
+        this.lease.foundSlow(active, w.since, now)
         if (j.outcome === 'slowdown') {
             this.#open(frontier, lag, j.slowMs)
             this.#report(active, j.pace, {verdict: 'slowdown_allowed', shortfall: j.pace.shortfall, rates: j.pace.rates})
@@ -151,12 +149,12 @@ export class PaceMonitor<B> {
             this.#report(active, j.pace, {verdict: 'no_better_source', shortfall: j.pace.shortfall, rates: j.pace.rates})
             return undefined
         }
-        if (next.kind === 'back_to') slots[next.index].reclaim.release(now)
+        if (next.kind === 'back_to') this.lease.releaseReclaim(next.index, now)
 
         this.#window = undefined
         this.gauges.update({chainStalled: false})
         this.#report(active, j.pace, {verdict: 'failed_over', shortfall: j.pace.shortfall, rates: j.pace.rates})
-        let keptAwayMs = slot.reclaim.fail(j.supplyRate, now)
+        let keptAwayMs = this.lease.failReclaim(active, j.supplyRate, now)
         let detail = [
             `stayed more than ${maxLag} blocks behind the chain head, and over`,
             `${policy.paceWindowMs}ms of waiting on it ${describePace(j.pace)}`,
@@ -167,18 +165,20 @@ export class PaceMonitor<B> {
 
     /** The next window of the same spell, from now; the wait for this batch is not counted in it. */
     #open(frontier: number, lag: number, slowMs: number): void {
-        this.#window = new StarvationWindow(this.pool.policy.clock(), frontier, frontier + lag, slowMs)
+        this.#window = new StarvationWindow(this.lease.pool.policy.clock(), frontier, frontier + lag, slowMs)
     }
 
     /**
      * Record a judged window in the `pace` gauge (`FallbackDataSource.metrics`) and log it. A
      * source that keeps up is logged at debug level; one that is failed over is logged by the
-     * pool when it marks the source unhealthy.
+     * pool when it marks the source unhealthy. A judgement made after the stream was released
+     * describes nothing, and is not reported.
      */
     #report(active: number, pace: PaceAssessment, report: PaceReport): void {
+        if (this.lease.revoked) return
         this.gauges.update({pace: report})
-        let logger = this.pool.logger
-        let name = this.pool.slots[active].ranked.name
+        let {logger, slots} = this.lease.pool
+        let name = slots[active].ranked.name
         let {verdict} = report
         let fields = {source: name, verdict, shortfall: report.shortfall, rates: report.rates}
         let what = describePace(pace)

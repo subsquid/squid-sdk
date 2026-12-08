@@ -3,6 +3,7 @@ import {describe, expect, it} from 'vitest'
 
 import type {ProbeResult} from './capability'
 import {FallbackDataSource, type RankedSource} from './fallback'
+import {AllSourcesDownError} from './policy'
 import {
     type TestBlock,
     blk,
@@ -14,6 +15,7 @@ import {
     collect,
     numbers,
     wait,
+    hang,
 } from './test-util'
 
 describe('FallbackDataSource — selection', () => {
@@ -223,6 +225,44 @@ describe('FallbackDataSource — all sources down', () => {
         expect(fb.lag).toBe(0)
         expect(fb.chainHead).toBeUndefined()
     }, 5000)
+
+    it("clears the last stream's freshness gauges when head delegation finds every source down", async () => {
+        // The stream has ended, so getHead() selects a source itself, and finds none: the gauges the
+        // fallback reports (the last stream's) must not keep describing the source it drove.
+        let down = false
+        let head = async () => {
+            if (down) throw new Error('down')
+            return {number: 100, hash: '0x100'}
+        }
+        let s0 = new MockSource(
+            async function* () {
+                yield batch([blk(1)])
+                await hang()
+            },
+            {head},
+        )
+        let s1 = new MockSource(async function* () {}, {head})
+        let fb = fallback([s0, s1], {
+            maxLagBlocks: 10,
+            maxStalenessMs: null,
+            allDownTimeoutMs: 0,
+            livenessFailThreshold: 1,
+            cooldownMs: 60_000,
+        })
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        await it.next()
+        void it.next() // the boundary reads s1's claim, then the stream waits on s0
+        await wait(10)
+        expect(fb.chainHead).toBe(100)
+        expect(fb.lag).toBe(99)
+        await it.return?.()
+
+        down = true
+        await expect(fb.getHead()).rejects.toThrowError(AllSourcesDownError)
+        expect(fb.activeIndex).toBeUndefined()
+        expect(fb.chainHead).toBeUndefined()
+        expect(fb.lag).toBe(0)
+    })
 })
 
 describe('FallbackDataSource — switch-up / recovery', () => {

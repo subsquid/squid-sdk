@@ -167,7 +167,7 @@ describe('FallbackDataSource — getHead delegation', () => {
         let s0 = new MockSource(noop, {head: down})
         let s1 = new MockSource(noop, {head: down})
         // livenessFailThreshold 1 → the first head failure condemns each source, so after both fail
-        // nothing is eligible and delegateHead hits the shared all-down path (via selectActive).
+        // nothing is eligible and delegateHead hits the shared all-down path (via nextActive).
         let fb = fallback([s0, s1], {
             allDownTimeoutMs: 0,
             allDownPollMs: 1,
@@ -534,6 +534,37 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect(heads).toContain(5000)
         expect(fb.health[0].state).not.toBe('unhealthy')
         void it.return?.()
+    })
+
+    it('judges a head that outlives its stream against the newest stream (a restart after a fork)', async () => {
+        // Stream A delivers 100..199 (on a branch about to be orphaned); a head request is
+        // outstanding when A ends and stream B starts from 150, the processor's rolled-back position.
+        // The answer, 170, is below what A delivered but above B's resume point: B's position is the
+        // floor, so 170 is the head (A's 199 would be on the orphaned branch).
+        let answer!: (h: BlockRef) => void
+        let s0 = new MockSource(
+            async function* (req, call) {
+                if (call === 0) yield batch(Array.from({length: 100}, (_, k) => blk(req.from + k, `0x${req.from + k}`)))
+                await hang()
+            },
+            {
+                head: () =>
+                    new Promise<BlockRef>((resolve) => {
+                        answer = resolve
+                    }),
+            },
+        )
+        let fb = fallback([s0], {maxLagBlocks: null, maxStalenessMs: null})
+        let a = fb.getStream({from: 100})[Symbol.asyncIterator]()
+        await a.next() // holding 100..199
+        let head = fb.getHead()
+        await wait(0) // the request to s0 is outstanding
+        await a.return?.()
+        let b = fb.getStream({from: 150, parentHash: '0x149'})[Symbol.asyncIterator]()
+        void b.next() // B has started, and delivered nothing yet
+        answer({number: 170, hash: '0x170'})
+        expect(await head).toEqual({number: 170, hash: '0x170'})
+        void b.return?.()
     })
 
     it("does not take the streaming source's own head when it is below what it delivered", async () => {
