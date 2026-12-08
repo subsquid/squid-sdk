@@ -3,7 +3,13 @@ import assert from 'assert'
 import type {ChainUtils} from './chain-utils'
 import type {DebugFrameResult, GetBlock, Log, Receipt, Transaction} from './rpc-data'
 import {qty2Int} from './util'
-import {checkCallFrameTree, checkDebugFrameStructure, findDefectiveSelfdestructs} from './verification'
+import {
+    checkCallFrameTree,
+    checkDebugFrameStructure,
+    findDefectiveSelfdestructs,
+    isNoopCallFrame,
+    isPostExecTransaction,
+} from './verification'
 
 /**
  * Checks of block data against the block header, that need nothing but the data itself
@@ -145,6 +151,15 @@ export function checkStoredDebugFrame(
 ): string | undefined {
     if (frame.txHash != null && frame.txHash.toLowerCase() !== tx.hash.toLowerCase()) {
         return `call frames are labelled with transaction ${frame.txHash}`
+    }
+
+    // Rpc drops this frame, but a source that keeps the node's answer stores op-reth's default one
+    if (isPostExecTransaction(tx)) {
+        if (!isNoopCallFrame(frame.result)) {
+            return 'a post-execution transaction never executes, but its call frame records execution'
+        }
+        // An untyped frame maps to no traces; a typed one is mapped, so it must be fit for that
+        if (!frame.result.type) return
     }
 
     let structuralViolation = checkDebugFrameStructure(frame.result)

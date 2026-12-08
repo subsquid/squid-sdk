@@ -6,6 +6,7 @@ import {
     blockAccessListHash,
     blockHash,
     extDataHash,
+    isPostExecTransaction,
     tempoBlockHash,
     logsBloom,
     receiptsRoot,
@@ -18,12 +19,22 @@ import {
 import {getTxHash, qty2Int} from './util'
 
 
+/**
+ * Chains that scheduled the OP Stack Lagoon upgrade, which brings the post-execution transaction:
+ * OP Mainnet, OP Sepolia, Unichain, Unichain Sepolia, Ink, Ink Sepolia, Soneium, Soneium Minato.
+ * https://github.com/ethereum-optimism/optimism/releases/tag/op-node%2Fv1.21.0
+ */
+const OP_LAGOON_CHAIN_IDS = new Set<Qty>([
+    '0xa', '0xaa37dc', '0x82', '0x515', '0xdef1', '0xba5ed', '0x74c', '0x79a'
+])
+
+
 // Cronos (Ethermint) had a cluster of EVM-module bugs (phantom transactions,
 // missing receipts, logs-bloom leakage) that were fixed well before block 20M.
 // Our Cronos-specific RPC fixes are only enabled for blocks below this cutoff
 // so they do not silently paper over new/unrelated bugs on recent data.
 /** Hash of Bor's derived state-sync transaction of a block (Polygon and its derivatives). */
-export {calculateStateSyncTxHash} from './verification'
+export {calculateStateSyncTxHash, isPostExecTransaction} from './verification'
 
 export const CRONOS_ETHERMINT_BUG_LAST_BLOCK = 20_000_000
 
@@ -47,7 +58,7 @@ export class ChainUtils {
     public readonly isAvalancheMainnet: boolean
     public readonly isAvalancheTestnet: boolean
     public readonly isScroll: boolean
-    /** The call tracer may answer `{}` for some transactions, see {@link allowsEmptyCallFrame} */
+    /** The call tracer may answer `{}` or a no-op frame for some transactions, see {@link allowsEmptyCallFrame} */
     public readonly mayAnswerEmptyCallFrames: boolean
     public readonly isPolygonBased: boolean
     public readonly useGasUsedForReceiptsRoot: boolean
@@ -86,7 +97,12 @@ export class ChainUtils {
         this.isAvalancheTestnet = chainId == '0xa869'
         this.isScroll = chainId == '0x82750' || chainId == '0x8274f' // Chain ID 534352 (mainnet) or 534351 (sepolia)
         this.isPolygonBased = this.isPolygonMainnet || this.isPolygonAmoy || this.isShibariumMainnet
-        this.mayAnswerEmptyCallFrames = this.isScroll
+        // Which transactions those are is known only from full transaction objects, so
+        // Rpc fetches them on these chains even when the caller asked for hashes. Any
+        // chain answers so for a post-execution transaction, but only these have scheduled
+        // the OP Stack Lagoon upgrade that brings one; elsewhere a hash-only request
+        // rejects the block instead of guessing.
+        this.mayAnswerEmptyCallFrames = this.isScroll || OP_LAGOON_CHAIN_IDS.has(chainId)
         this.useGasUsedForReceiptsRoot = options?.useGasUsedForReceiptsRoot ?? false
     }
 
@@ -111,6 +127,8 @@ export class ChainUtils {
     allowsEmptyCallFrame(tx: Transaction | Bytes32): boolean {
         // A bare hash says nothing about the transaction; Rpc fetches full objects on such chains
         if (typeof tx == 'string') return false
+        // The OP Stack post-execution transaction never enters the EVM, so it has nothing to trace
+        if (isPostExecTransaction(tx)) return true
         return this.isScroll && tx.type == '0x7e' && tx.queueIndex != null
     }
 

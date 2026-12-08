@@ -626,11 +626,19 @@ function mapYParity(src: rpc.Transaction): number | undefined {
 }
 
 
+// The OP Stack post-execution transaction (0x7d) has no nonce, and the archive keeps one for
+// every transaction, so it is stored as 0. Any other transaction without a nonce is an error.
+function mapNonce(src: rpc.Transaction): Uint64 {
+    if (src.nonce == null && rpc.isPostExecTransaction(src)) return 0
+    return qty2Uint64(assertNotNull(src.nonce, 'transaction nonce is missing'))
+}
+
+
 function mapTransaction(src: rpc.Transaction, receipt?: rpc.Receipt): Transaction {
     return {
         transactionIndex: qty2Int(src.transactionIndex),
         hash: src.hash,
-        nonce: qty2Uint64(src.nonce),
+        nonce: mapNonce(src),
         from: src.from.toLowerCase(),
         to: src.to ? src.to.toLowerCase() : undefined,
         input: src.input ?? undefined,
