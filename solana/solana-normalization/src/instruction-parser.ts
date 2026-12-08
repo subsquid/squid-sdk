@@ -282,11 +282,15 @@ export class InstructionTreeTraversal {
     /**
      * Whether the call of `program`, that follows a top-level loader instruction, is the run of that program
      * by the loader: the program is one of the instruction's accounts, and no later top-level instruction
-     * of the transaction is a call of it (then the call is that instruction's).
+     * of the transaction, that was executed, is a call of it (then the call is that instruction's).
+     * Instructions after the failed one never executed, so they can't have logged it.
      */
     private isLoaderTarget(ins: rpc.Instruction, program: string): boolean {
         if (!ins.accounts.some(a => this.tx.getAccount(a) === program)) return false
-        let later = this.tx.tx.transaction.message.instructions.slice(this.instructionIndex + 1)
+        let later = this.tx.tx.transaction.message.instructions.slice(
+            this.instructionIndex + 1,
+            this.tx.erroredInstruction + 1
+        )
         return !later.some(i => this.tx.getAccount(i.programIdIndex) === program)
     }
 

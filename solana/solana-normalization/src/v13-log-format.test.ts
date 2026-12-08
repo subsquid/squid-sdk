@@ -518,6 +518,21 @@ describe('v1.3 log format', () => {
         expect(later.warnings).toEqual([])
         expect(later.errors).toEqual([])
         expect(logs(later.block).map(l => [l.address, l.program])).toEqual([[[2], PROG]])
+
+        // [LOADER, PROG] with the loader failed: PROG never executed, so the call is the loader's run of PROG
+        let failed = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            err: {InstructionError: [0, 'NotEnoughAccountKeys']},
+            logs: [`Call BPF program ${PROG}`, 'Program log: hi', `BPF program ${PROG} failed: insufficient account keys for instruction`]
+        })
+        expect(failed.warnings).toEqual([])
+        expect(failed.errors).toEqual([])
+        expect(failed.block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(instructions(failed.block).map(i => [i.program, i.error])).toEqual([
+            [LOADER, 'insufficient account keys for instruction'],
+            [PROG, undefined]
+        ])
+        expect(logs(failed.block).map(l => [l.address, l.program])).toEqual([[[0], LOADER]])
     })
 
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {
