@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "v1.3 log format: drop messages outside of any call at the top level (e.g. a BPF loader's \"Finalized account\" line) instead of failing the transaction's log parsing",
+      "type": "patch",
+      "packageName": "@subsquid/solana-normalization"
+    }
+  ],
+  "packageName": "@subsquid/solana-normalization",
+  "email": "abernatskiy@toha.li"
+}

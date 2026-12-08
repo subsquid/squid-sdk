@@ -9,6 +9,7 @@ const SYSTEM = '11111111111111111111111111111111'
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
 const PROG = 'EUqojwWA2rd19FZrzeBncJsm38Jm1hEhE3zsmX3bRc2o'
 const PROG2 = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'
+const LOADER = 'BPFLoader1111111111111111111111111111111111'
 
 
 interface Ins {
@@ -29,7 +30,7 @@ interface TxSpec {
 
 
 function tx(spec: TxSpec, index: number): rpc.Transaction {
-    let accountKeys = ['payer' + index, SYSTEM, TOKEN, PROG, PROG2]
+    let accountKeys = ['payer' + index, SYSTEM, TOKEN, PROG, PROG2, LOADER]
     let acc = (program: string) => {
         let i = accountKeys.indexOf(program)
         if (i < 0) throw new Error(`unknown program ${program}`)
@@ -460,6 +461,20 @@ describe('v1.3 log format', () => {
         expect(errors).toEqual(['invoke message without a matching instruction'])
         expect(block.transactions[0].hasDroppedLogMessages).toBe(true)
         expect(instructions(block).map(i => i.address)).toEqual([[0]])
+    })
+
+    it('messages outside of any call at the top level are dropped, not a parsing error', () => {
+        // a program deployment: the BPF loader logs "Finalized account ..." with no call line,
+        // in a block, that has v1.3 transactions
+        let {block, warnings, errors} = map(
+            {instructions: [{program: PROG}], logs: [`Call BPF program ${PROG}`, `BPF program ${PROG} success`]},
+            {instructions: [{program: LOADER}], logs: [`Finalized account ${PROG2}`]}
+        )
+        expect(warnings).toEqual([])
+        expect(errors).toEqual([])
+        expect(block.transactions[1].hasDroppedLogMessages).toBe(false)
+        expect(instructions(block, 1).map(i => i.dropped)).toEqual([true])
+        expect(logs(block, 1)).toEqual([])
     })
 
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {

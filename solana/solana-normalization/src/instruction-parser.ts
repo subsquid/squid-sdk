@@ -218,7 +218,20 @@ export class InstructionTreeTraversal {
             // So nothing was dropped and the following messages belong to someone else.
             // A program that logs its calls elsewhere in the block is not silent: it falls through
             // to the checks below.
-            return this.push(stackHeight)
+            let mapped = this.push(stackHeight)
+            if (
+                stackHeight == 1 &&
+                this.messages.unfinished &&
+                this.messages.current.kind !== 'invoke' &&
+                this.messages.current.kind !== 'invoke-result'
+            ) {
+                // Messages outside of any call at the top level, e.g. the "Finalized account ..." line
+                // of a BPF loader instruction. They can't be attributed, so they are dropped,
+                // as for a program missing its invoke message in the modern format.
+                mapped.hasDroppedLogMessages = true
+                this.dropNonInvokeMessages()
+            }
+            return mapped
         }
 
         if (PROGRAMS_MISSING_INVOKE_LOG.has(programId)) {
