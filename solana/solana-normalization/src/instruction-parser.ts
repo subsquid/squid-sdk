@@ -29,6 +29,16 @@ const PROGRAMS_MISSING_INVOKE_LOG = new Set([
     'ComputeBudget111111111111111111111111111111',
 ])
 
+/**
+ * Loaders, that the v1.3 runtime could run another program through:
+ * an instruction of the loader logs `Call BPF program <the program>`.
+ */
+const V13_LOADERS = new Set([
+    'BPFLoader1111111111111111111111111111111111',
+    'BPFLoader2111111111111111111111111111111111',
+])
+
+
 export class ParsingError {
     instructionIndex?: number
     innerInstructionIndex?: number
@@ -124,6 +134,18 @@ export class MessageStream {
         return 'v1.3'
     }
 
+    /**
+     * The number of calls of `programId` at `stackHeight`, from the current position to the end of the log
+     */
+    countCalls(programId: string, stackHeight: number): number {
+        let n = 0
+        for (let i = this.pos; i < this.messages.length; i++) {
+            let msg = this.messages[i]
+            if (msg.kind === 'invoke' && msg.programId === programId && msg.stackHeight === stackHeight) n += 1
+        }
+        return n
+    }
+
     get unfinished(): boolean {
         return !this.ended
     }
@@ -192,10 +214,26 @@ export class InstructionTreeTraversal {
 
         let programId = this.tx.getAccount(ins.programIdIndex)
 
+        // The program, whose call the log shows for this instruction: the instruction's own program,
+        // or, under the v1.3 rules, the program a loader instruction ran
+        let calledProgram = programId
+        if (
+            stackHeight === 1 &&
+            this.messages.nativeProgramsAreSilent &&
+            V13_LOADERS.has(programId) &&
+            this.messages.unfinished &&
+            this.messages.current.kind === 'invoke' &&
+            this.messages.current.programId !== programId &&
+            this.messages.current.stackHeight === stackHeight &&
+            this.isLoaderTarget(ins, this.messages.current.programId)
+        ) {
+            calledProgram = this.messages.current.programId
+        }
+
         if (
             this.messages.unfinished &&
             this.messages.current.kind === 'invoke' &&
-            this.messages.current.programId === programId
+            this.messages.current.programId === calledProgram
         ) {
             this.assert(
                 this.messages.current.stackHeight === stackHeight,
@@ -204,7 +242,7 @@ export class InstructionTreeTraversal {
                 this.messages.position
             )
             this.messages.advance()
-            return this.invoke(stackHeight)
+            return this.invoke(stackHeight, calledProgram)
         }
 
         if (this.messages.truncated) {
@@ -253,11 +291,35 @@ export class InstructionTreeTraversal {
         return mapped
     }
 
-    private invoke(stackHeight: number): Instruction {
+    /**
+     * Whether the call of `program`, that follows a top-level loader instruction, is the run of that program
+     * by the loader: the program is one of the instruction's accounts, and the log has more top-level calls
+     * of it left than the later executed top-level instructions of it can account for (each of those logs
+     * one). Instructions after the failed one never executed, so they can't have logged a call.
+     *
+     * Known limitation: the log does not name the instruction of a call, so the count can pick the wrong one
+     * of two instructions, when a later instruction of P was executed but failed before logging its call.
+     * E.g. `[LOADER(accounts: [P]), P]` failed at instruction 1 with `MissingAccount` (before P's `Call`
+     * line): the loader ran P and logged the only call, but the count (1 call, 1 later P instruction) gives
+     * it to instruction 1. The logs, error and compute units of that call then go to instruction 1
+     * instead of instruction 0, with no warning. It needs a loader running P, a direct call of P in the same
+     * transaction, and a failure before P's call is logged; none was seen in the real v1.3 data checked.
+     */
+    private isLoaderTarget(ins: rpc.Instruction, program: string): boolean {
+        if (!ins.accounts.some(a => this.tx.getAccount(a) === program)) return false
+        let later = this.tx.tx.transaction.message.instructions.slice(
+            this.instructionIndex + 1,
+            this.tx.erroredInstruction + 1
+        )
+        let laterCalls = later.filter(i => this.tx.getAccount(i.programIdIndex) === program).length
+        return this.messages.countCalls(program, 1) > laterCalls
+    }
+
+    private invoke(stackHeight: number, calledProgram: string): Instruction {
         let pos = this.pos
         let ins = this.push(stackHeight)
 
-        this.takeInstructionMessages(ins, pos)
+        this.takeInstructionMessages(ins, pos, calledProgram)
 
         if (this.messages.truncated) {
             ins.hasDroppedLogMessages = true
@@ -271,7 +333,7 @@ export class InstructionTreeTraversal {
         let result = this.messages.current
         assert(result.kind === 'invoke-result')
         this.assert(
-            result.programId === ins.programId,
+            result.programId === calledProgram,
             'invoke result message and instruction program ids don\'t match',
             pos
         )
@@ -326,7 +388,7 @@ export class InstructionTreeTraversal {
         }
     }
 
-    private takeInstructionMessages(ins: Instruction, pos: number): void {
+    private takeInstructionMessages(ins: Instruction, pos: number, calledProgram: string): void {
         while (this.messages.unfinished) {
             let msg = this.messages.current
             switch(msg.kind) {
@@ -344,7 +406,7 @@ export class InstructionTreeTraversal {
                     this.messages.advance()
                     break
                 case 'cu':
-                    if (ins.programId == msg.programId) {
+                    if (calledProgram == msg.programId) {
                         ins.computeUnitsConsumed = msg.consumed
                         this.messages.advance()
                     } else {

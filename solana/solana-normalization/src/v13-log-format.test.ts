@@ -15,6 +15,10 @@ const LOADER = 'BPFLoader1111111111111111111111111111111111'
 interface Ins {
     program: string
     inner?: string[]
+    /**
+     * Accounts of the instruction besides the payer
+     */
+    accounts?: string[]
 }
 
 
@@ -45,7 +49,7 @@ function tx(spec: TxSpec, index: number): rpc.Transaction {
                 header: {numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 4, numRequiredSignatures: 1},
                 recentBlockhash: 'hash',
                 instructions: spec.instructions.map(ins => ({
-                    accounts: [0],
+                    accounts: [0, ...(ins.accounts ?? []).map(acc)],
                     data: '1',
                     programIdIndex: acc(ins.program),
                     stackHeight: null
@@ -475,6 +479,85 @@ describe('v1.3 log format', () => {
         expect(block.transactions[1].hasDroppedLogMessages).toBe(false)
         expect(instructions(block, 1).map(i => i.dropped)).toEqual([true])
         expect(logs(block, 1)).toEqual([])
+    })
+
+    it('a program run through its loader: the loader instruction takes the call of the program', () => {
+        // the instruction names the loader, the log shows the call of the program it ran
+        let {block, warnings, errors} = map(
+            {
+                instructions: [{program: LOADER, accounts: [PROG2]}],
+                err: {InstructionError: [0, 'NotEnoughAccountKeys']},
+                logs: [
+                    `Call BPF program ${PROG2}`,
+                    'Program log: node program entrypoint',
+                    'BPF program consumed 323 of 200000 units',
+                    `BPF program ${PROG2} failed: insufficient account keys for instruction`,
+                ]
+            }
+        )
+        expect(warnings).toEqual([])
+        expect(errors).toEqual([])
+        expect(block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(instructions(block)).toEqual([
+            {address: [0], program: LOADER, error: 'insufficient account keys for instruction', cu: 323n, dropped: false}
+        ])
+        expect(logs(block).map(l => [l.address, l.program, l.message])).toEqual([[[0], LOADER, 'node program entrypoint']])
+    })
+
+    it('a silent loader instruction followed by an unrelated program call does not take that call', () => {
+        let callOf = (program: string) => [`Call BPF program ${program}`, 'Program log: hi', `BPF program ${program} success`]
+        // [LOADER, PROG]: the call is PROG's own (PROG is the next instruction), even if PROG is an account of the loader
+        let next = map({instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}], logs: callOf(PROG)})
+        expect(next.warnings).toEqual([])
+        expect(next.errors).toEqual([])
+        expect(instructions(next.block).map(i => [i.program, i.dropped])).toEqual([[LOADER, false], [PROG, false]])
+        expect(logs(next.block).map(l => [l.address, l.program])).toEqual([[[1], PROG]])
+
+        // [LOADER, SYSTEM, PROG]: a later instruction is PROG, so the call is still PROG's
+        let later = map({instructions: [{program: LOADER, accounts: [PROG]}, {program: SYSTEM}, {program: PROG}], logs: callOf(PROG)})
+        expect(later.warnings).toEqual([])
+        expect(later.errors).toEqual([])
+        expect(logs(later.block).map(l => [l.address, l.program])).toEqual([[[2], PROG]])
+
+        // [LOADER, PROG] with two calls of PROG: the loader ran PROG, then PROG was called directly
+        let twice = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            logs: [...callOf(PROG), ...callOf(PROG)]
+        })
+        expect(twice.warnings).toEqual([])
+        expect(twice.errors).toEqual([])
+        expect(twice.block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(logs(twice.block).map(l => [l.address, l.program])).toEqual([[[0], LOADER], [[1], PROG]])
+
+        // [LOADER, PROG] with the loader failed: PROG never executed, so the call is the loader's run of PROG
+        let failed = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            err: {InstructionError: [0, 'NotEnoughAccountKeys']},
+            logs: [`Call BPF program ${PROG}`, 'Program log: hi', `BPF program ${PROG} failed: insufficient account keys for instruction`]
+        })
+        expect(failed.warnings).toEqual([])
+        expect(failed.errors).toEqual([])
+        expect(failed.block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(instructions(failed.block).map(i => [i.program, i.error])).toEqual([
+            [LOADER, 'insufficient account keys for instruction'],
+            [PROG, undefined]
+        ])
+        expect(logs(failed.block).map(l => [l.address, l.program])).toEqual([[[0], LOADER]])
+    })
+
+    it('known limitation: a later instruction of P, that failed before logging, takes the loader\'s call', () => {
+        // [LOADER(accounts: [PROG]), PROG], failed at instruction 1 before PROG logged its call.
+        // The loader ran PROG and logged the only call, but the log does not say which instruction it was:
+        // 1 call left, 1 later executed PROG instruction, so the call goes to instruction 1.
+        // Pinned to document the behaviour, not because it is right.
+        let {block, warnings, errors} = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            err: {InstructionError: [1, 'MissingAccount']},
+            logs: [`Call BPF program ${PROG}`, 'Program log: hi', `BPF program ${PROG} success`]
+        })
+        expect(warnings).toEqual([])
+        expect(errors).toEqual([])
+        expect(logs(block).map(l => [l.address, l.program])).toEqual([[[1], PROG]])
     })
 
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {
