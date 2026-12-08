@@ -1,17 +1,14 @@
 import type {PortalClientOptions} from '@subsquid/portal-client'
 import {type Block, DataSourceBuilder, type DataRequest, type EVMDataSource, type FieldSelection} from '@subsquid/evm-stream'
-import type {BlockRef} from '@subsquid/util-internal-data-source'
 import type {RangeRequestList} from '@subsquid/util-internal-range'
 
 import {EvmQueryBuilder} from '../query-builder'
 import type {EvmRpcOptions} from '../rpc'
 import type {CapabilityProbeOptions} from '../../fallback/capability'
-import {portalOptions, rankSources, rpcOptions} from '../../fallback/downstream'
-import {FallbackDataSource} from '../../fallback/fallback'
+import {buildFallback, portalOptions, rpcOptions} from '../../fallback/downstream'
+import type {FallbackDataSource} from '../../fallback/fallback'
 import type {FallbackPolicy} from '../../fallback/policy'
 import {loadRpcStream} from './load-rpc-stream'
-
-const evmBlockRef = (b: Block<any>): BlockRef => ({number: b.header.number, hash: b.header.hash})
 
 /** A SQD Network Portal source — the same options as `DataSourceBuilder#setPortal` (`url`, …). */
 export type EvmPortalSourceConfig = {type: 'portal'; name?: string} & PortalClientOptions
@@ -140,7 +137,11 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
     build(): FallbackDataSource<Block<F>> {
         let fields = this.fields as F
         let requests = this.getRequests()
-        let sources = rankSources(this.downstream, (cfg) => this.buildDownstream(cfg, fields, requests), this.capabilityProbe)
-        return new FallbackDataSource<Block<F>>({sources, getBlockRef: evmBlockRef, policy: this.policy})
+        return buildFallback({
+            configs: this.downstream,
+            build: (cfg) => this.buildDownstream(cfg, fields, requests),
+            capabilityProbe: this.capabilityProbe,
+            policy: this.policy,
+        })
     }
 }
