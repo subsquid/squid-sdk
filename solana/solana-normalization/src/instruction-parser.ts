@@ -29,6 +29,16 @@ const PROGRAMS_MISSING_INVOKE_LOG = new Set([
     'ComputeBudget111111111111111111111111111111',
 ])
 
+/**
+ * Loaders, that the v1.3 runtime could run another program through:
+ * an instruction of the loader logs `Call BPF program <the program>`.
+ */
+const V13_LOADERS = new Set([
+    'BPFLoader1111111111111111111111111111111111',
+    'BPFLoader2111111111111111111111111111111111',
+])
+
+
 export class ParsingError {
     instructionIndex?: number
     innerInstructionIndex?: number
@@ -192,10 +202,24 @@ export class InstructionTreeTraversal {
 
         let programId = this.tx.getAccount(ins.programIdIndex)
 
+        // The program, whose call the log shows for this instruction: the instruction's own program,
+        // or, under the v1.3 rules, the program a loader instruction ran
+        let calledProgram = programId
+        if (
+            this.messages.nativeProgramsAreSilent &&
+            V13_LOADERS.has(programId) &&
+            this.messages.unfinished &&
+            this.messages.current.kind === 'invoke' &&
+            this.messages.current.programId !== programId &&
+            this.messages.current.stackHeight === stackHeight
+        ) {
+            calledProgram = this.messages.current.programId
+        }
+
         if (
             this.messages.unfinished &&
             this.messages.current.kind === 'invoke' &&
-            this.messages.current.programId === programId
+            this.messages.current.programId === calledProgram
         ) {
             this.assert(
                 this.messages.current.stackHeight === stackHeight,
@@ -204,7 +228,7 @@ export class InstructionTreeTraversal {
                 this.messages.position
             )
             this.messages.advance()
-            return this.invoke(stackHeight)
+            return this.invoke(stackHeight, calledProgram)
         }
 
         if (this.messages.truncated) {
@@ -253,11 +277,11 @@ export class InstructionTreeTraversal {
         return mapped
     }
 
-    private invoke(stackHeight: number): Instruction {
+    private invoke(stackHeight: number, calledProgram: string): Instruction {
         let pos = this.pos
         let ins = this.push(stackHeight)
 
-        this.takeInstructionMessages(ins, pos)
+        this.takeInstructionMessages(ins, pos, calledProgram)
 
         if (this.messages.truncated) {
             ins.hasDroppedLogMessages = true
@@ -271,7 +295,7 @@ export class InstructionTreeTraversal {
         let result = this.messages.current
         assert(result.kind === 'invoke-result')
         this.assert(
-            result.programId === ins.programId,
+            result.programId === calledProgram,
             'invoke result message and instruction program ids don\'t match',
             pos
         )
@@ -326,7 +350,7 @@ export class InstructionTreeTraversal {
         }
     }
 
-    private takeInstructionMessages(ins: Instruction, pos: number): void {
+    private takeInstructionMessages(ins: Instruction, pos: number, calledProgram: string): void {
         while (this.messages.unfinished) {
             let msg = this.messages.current
             switch(msg.kind) {
@@ -344,7 +368,7 @@ export class InstructionTreeTraversal {
                     this.messages.advance()
                     break
                 case 'cu':
-                    if (ins.programId == msg.programId) {
+                    if (calledProgram == msg.programId) {
                         ins.computeUnitsConsumed = msg.consumed
                         this.messages.advance()
                     } else {

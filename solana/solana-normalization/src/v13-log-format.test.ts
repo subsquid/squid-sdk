@@ -477,6 +477,29 @@ describe('v1.3 log format', () => {
         expect(logs(block, 1)).toEqual([])
     })
 
+    it('a program run through its loader: the loader instruction takes the call of the program', () => {
+        // the instruction names the loader, the log shows the call of the program it ran
+        let {block, warnings, errors} = map(
+            {
+                instructions: [{program: LOADER}],
+                err: {InstructionError: [0, 'NotEnoughAccountKeys']},
+                logs: [
+                    `Call BPF program ${PROG2}`,
+                    'Program log: node program entrypoint',
+                    'BPF program consumed 323 of 200000 units',
+                    `BPF program ${PROG2} failed: insufficient account keys for instruction`,
+                ]
+            }
+        )
+        expect(warnings).toEqual([])
+        expect(errors).toEqual([])
+        expect(block.transactions[0].hasDroppedLogMessages).toBe(false)
+        expect(instructions(block)).toEqual([
+            {address: [0], program: LOADER, error: 'insufficient account keys for instruction', cu: 323n, dropped: false}
+        ])
+        expect(logs(block).map(l => [l.address, l.program, l.message])).toEqual([[[0], LOADER, 'node program entrypoint']])
+    })
+
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {
         // A (PROG) -> B (PROG2) -> [Token, System]. Old inner instructions have no stackHeight,
         // and System never logs, so nothing places it under B: it is put at depth 2, under A.
