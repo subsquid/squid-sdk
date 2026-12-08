@@ -167,17 +167,19 @@ export class PoolLease<B> {
     }
 }
 
-// The view stays read-only: a pool write, or a slot record's, does not compile through it. Widening
-// `PoolView` (or typing `PoolLease.pool` as the pool again) fails the build here.
-type Lacks<T, K extends PropertyKey> = Extract<keyof T, K> extends never ? true : false
+// The view stays read-only. Every member it may have is listed here, so one more (a pool write, a
+// slot record's, or anything else) fails the build until it is added to this list on purpose; so does
+// typing `PoolLease.pool` as the pool again. Each member listed reads, or is the stream's own source.
+type Only<T, K extends keyof T> = Exclude<keyof T, K> extends never ? true : false
 type Holds<T extends true> = T
 type View = PoolLease<unknown>['pool']
 type Slot = View['slots'][number]
 type PoolViewIsReadOnly = [
-    Holds<Lacks<View, 'activate' | 'condemn' | 'failSource' | 'maybeProbeCapability' | 'nextActive' | 'waitAllDown'>>,
-    Holds<Lacks<View['claims'], 'get' | 'request' | 'refresh'>>,
-    Holds<Lacks<Slot, 'probe' | 'refusals'>>,
-    Holds<Lacks<Slot['health'], 'onFailure' | 'onDelivered' | 'onLivenessPass' | 'onCapabilityConfirmed'>>,
-    Holds<Lacks<Slot['reclaim'], 'fail' | 'foundSlow' | 'release' | 'takenBack'>>,
-    Holds<Lacks<Slot['probation'], 'observe' | 'reset'>>,
+    Holds<Only<View, 'policy' | 'logger' | 'getBlockRef' | 'slots' | 'claims'>>,
+    Holds<Only<View['claims'], 'known' | 'lastFailed'>>,
+    Holds<Only<Slot, 'ranked' | 'health' | 'reclaim' | 'probation'>>,
+    Holds<Only<Slot['ranked'], 'name' | 'source'>>,
+    Holds<Only<Slot['health'], 'state'>>,
+    Holds<Only<Slot['reclaim'], 'keptAway' | 'supplyRate'>>,
+    Holds<Only<Slot['probation'], 'served'>>,
 ]
