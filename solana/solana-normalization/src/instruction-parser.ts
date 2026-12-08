@@ -296,6 +296,14 @@ export class InstructionTreeTraversal {
      * by the loader: the program is one of the instruction's accounts, and the log has more top-level calls
      * of it left than the later executed top-level instructions of it can account for (each of those logs
      * one). Instructions after the failed one never executed, so they can't have logged a call.
+     *
+     * Known limitation: the log does not name the instruction of a call, so the count can pick the wrong one
+     * of two instructions, when a later instruction of P was executed but failed before logging its call.
+     * E.g. `[LOADER(accounts: [P]), P]` failed at instruction 1 with `MissingAccount` (before P's `Call`
+     * line): the loader ran P and logged the only call, but the count (1 call, 1 later P instruction) gives
+     * it to instruction 1. The logs, error and compute units of that call then go to instruction 1
+     * instead of instruction 0, with no warning. It needs a loader running P, a direct call of P in the same
+     * transaction, and a failure before P's call is logged; none was seen in the real v1.3 data checked.
      */
     private isLoaderTarget(ins: rpc.Instruction, program: string): boolean {
         if (!ins.accounts.some(a => this.tx.getAccount(a) === program)) return false

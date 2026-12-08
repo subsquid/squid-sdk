@@ -545,6 +545,21 @@ describe('v1.3 log format', () => {
         expect(logs(failed.block).map(l => [l.address, l.program])).toEqual([[[0], LOADER]])
     })
 
+    it('known limitation: a later instruction of P, that failed before logging, takes the loader\'s call', () => {
+        // [LOADER(accounts: [PROG]), PROG], failed at instruction 1 before PROG logged its call.
+        // The loader ran PROG and logged the only call, but the log does not say which instruction it was:
+        // 1 call left, 1 later executed PROG instruction, so the call goes to instruction 1.
+        // Pinned to document the behaviour, not because it is right.
+        let {block, warnings, errors} = map({
+            instructions: [{program: LOADER, accounts: [PROG]}, {program: PROG}],
+            err: {InstructionError: [1, 'MissingAccount']},
+            logs: [`Call BPF program ${PROG}`, 'Program log: hi', `BPF program ${PROG} success`]
+        })
+        expect(warnings).toEqual([])
+        expect(errors).toEqual([])
+        expect(logs(block).map(l => [l.address, l.program])).toEqual([[[1], PROG]])
+    })
+
     it('depth limitation: a native call after a nested BPF call is placed under the top-level call', () => {
         // A (PROG) -> B (PROG2) -> [Token, System]. Old inner instructions have no stackHeight,
         // and System never logs, so nothing places it under B: it is put at depth 2, under A.
