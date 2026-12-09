@@ -162,6 +162,15 @@ describe('createS3Client', () => {
         expect(body.length).toBe(SIZE)
     }, 30_000)
 
+    // At 6 s or more, the handler arms its own timeout 3 s into the request (@smithy/node-http-handler
+    // 4.x); that must not restart the connection's idle bound.
+    it('fails a request whose response never starts, with a socket timeout of 6 s or more', async () => {
+        let url = await endpoint(() => {})
+        let elapsed = await timeToReject(readBody(client(url, {socketTimeout: 6_500})))
+        expect(elapsed).toBeGreaterThanOrEqual(6_000)
+        expect(elapsed).toBeLessThan(8_000)
+    }, 20_000)
+
     it('fails a request whose response never starts, within the socket timeout', async () => {
         let url = await endpoint(() => {})
         let c = client(url, {socketTimeout: 300})
@@ -254,6 +263,13 @@ describe('createS3Client', () => {
             let elapsed = await timeToReject(readBody(client(url, {socketTimeout: 6_500})))
             expect(elapsed).toBeGreaterThanOrEqual(6_000)
             expect(elapsed).toBeLessThan(9_000)
+        }, 20_000)
+
+        it('fails a request whose response never starts, with a socket timeout of 6 s or more', async () => {
+            let url = await secureEndpoint(() => {})
+            let elapsed = await timeToReject(readBody(client(url, {socketTimeout: 6_500})))
+            expect(elapsed).toBeGreaterThanOrEqual(6_000)
+            expect(elapsed).toBeLessThan(8_000)
         }, 20_000)
 
         // At 6 s or more, so the stall is caught only by the bound the pooled connection keeps.

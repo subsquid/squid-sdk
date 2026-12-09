@@ -94,17 +94,21 @@ function watchIdle<S extends Duplex | null | undefined>(socket: S, idleTimeout: 
     let s = socket as unknown as Socket
     // Node re-applies the agent's timeout to a pooled socket, and the handler arms its own
     // socketTimeout on it, which in 4.x may be shorter than configured (after headers slower than
-    // 3 s it subtracts that deferral) or 0. The connection keeps its own duration; the callbacks of
-    // other callers still register.
-    let setTimeout = s.setTimeout.bind(s)
-    s.setTimeout = (ms: number, callback?: () => void) => {
-        if (ms === 0 && callback) {
-            s.removeListener('timeout', callback)
-            return s
-        }
-        return setTimeout(idleTimeout, callback)
-    }
+    // 3 s it subtracts that deferral) or 0, and comes 3 s into the request for values of 6 s and
+    // more. The connection keeps its own duration, and a caller's call neither changes nor
+    // restarts it: only traffic does, so a deferred call cannot extend a silence. The callbacks
+    // of other callers still register, as in `net.Socket.setTimeout`.
     s.setTimeout(idleTimeout)
+    s.setTimeout = (ms: number, callback?: () => void) => {
+        if (callback) {
+            if (ms === 0) {
+                s.removeListener('timeout', callback)
+            } else {
+                s.once('timeout', callback)
+            }
+        }
+        return s
+    }
     s.on('timeout', () => {
         let err = new Error(`S3 connection was silent for ${idleTimeout} ms`)
         err.name = 'TimeoutError'
