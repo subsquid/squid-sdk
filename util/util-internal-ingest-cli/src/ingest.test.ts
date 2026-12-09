@@ -144,4 +144,38 @@ describe('Ingest service', () => {
         gate.resolve()
         await until(() => closed)
     })
+
+    it('aborts the signal when the client goes away, so a source waiting on it stops at once', async () => {
+        let signals: AbortSignal[] = []
+        let closed = false
+        let port = await start(async function* (_range, signal) {
+            signals.push(signal!)
+            try {
+                yield [{n: 1}]
+                // waits for something that never comes, unless aborted
+                await new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)))
+                yield [{n: 2}]
+            } finally {
+                closed = true
+            }
+        })
+        let req = post(port, {from: 1})
+        expect(await firstLine(await response(req))).toBe('{"n":1}')
+        expect(signals[0].aborted).toBe(false)
+        req.destroy()
+        await until(() => closed)
+        expect(signals[0].aborted).toBe(true)
+    })
+
+    it('does not abort the signal of a request that completed', async () => {
+        let signals: AbortSignal[] = []
+        let port = await start(async function* (_range, signal) {
+            signals.push(signal!)
+            yield [{n: 1}]
+        })
+        let res = await response(post(port, {from: 1, to: 1}))
+        expect(await readText(res)).toBe('{"n":1}\n')
+        await new Promise(r => setTimeout(r, 50))
+        expect(signals[0].aborted).toBe(false)
+    })
 })

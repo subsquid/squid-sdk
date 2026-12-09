@@ -277,8 +277,13 @@ export class ArchiveLayout {
          * Maximum number of chunks to fetch
          */
         chunksLimit?: number
+        /**
+         * Stops the reading: the file being read is destroyed and the iteration fails
+         */
+        signal?: AbortSignal
     }): AsyncIterable<B[]>
     {
+        let signal = args?.signal
         return concurrentWriter(1, async write => {
             let r = args ? {
                 from: args.from ?? 0,
@@ -292,6 +297,7 @@ export class ArchiveLayout {
             let numChunks = 0
             let maxNumChunks = args?.chunksLimit ?? Number.MAX_SAFE_INTEGER
             for await (let chunk of this.getDataChunks(r)) {
+                signal?.throwIfAborted()
                 let file = await this.openRawChunk(chunk)
                 await pipeline(
                     file.stream,
@@ -312,7 +318,9 @@ export class ArchiveLayout {
                                 bytesBuffered = 0
                             }
                         }
-                    }
+                    },
+                    // destroys the file being read, which ends a stalled read too
+                    {signal}
                 )
                 numChunks += 1
                 if (maxNumChunks <= numChunks) {

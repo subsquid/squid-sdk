@@ -32,8 +32,12 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
 
     protected setUpProgram(program: Command): void {}
 
-    protected getBlocks(range: Range): AsyncIterable<object[]> {
-        return this.archive().getRawBlocks(range)
+    /**
+     * @param signal aborted when the client of the data service goes away: a source that waits
+     * on the network should stop then. The iteration is also closed at the source's next step.
+     */
+    protected getBlocks(range: Range, signal?: AbortSignal): AsyncIterable<object[]> {
+        return this.archive().getRawBlocks({...range, signal})
     }
 
     protected getLoggingNamespace(): string {
@@ -129,21 +133,49 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
         return server
     }
 
-    private async ingest(range: Range, writable: Writable): Promise<void> {
+    private async ingest(range: Range, writable: Writable, signal?: AbortSignal): Promise<void> {
         const prometheus = this.prometheus()
 
-        for await (let blocks of this.getBlocks(range)) {
-            await waitDrain(writable)
-            if (blocks.length > 0) {
-                const lastBlock = blocks[blocks.length - 1]
+        let source = this.getBlocks(range, signal)[Symbol.asyncIterator]()
+        let sourceDone = false
+        try {
+            while (true) {
+                let next
+                try {
+                    next = await abortable(source.next(), signal)
+                } catch(err: any) {
+                    // a source that failed is finished; an abandoned one is still in its step
+                    sourceDone = !signal?.aborted
+                    throw err
+                }
+                if (next.done) {
+                    sourceDone = true
+                    return
+                }
+                let blocks = next.value
 
-                const lastBlockHeight = this.getBlockHeight(lastBlock)
-                const lastBlockTimestamp = this.getBlockTimestamp(lastBlock)
-                prometheus.setLastReceivedBlock(lastBlockHeight, lastBlockTimestamp)
-                this.log().debug(`Received block ${lastBlockHeight} at ${lastBlockTimestamp}`)
+                await abortable(waitDrain(writable), signal)
+                if (blocks.length > 0) {
+                    const lastBlock = blocks[blocks.length - 1]
 
-                for (let block of blocks) {
-                    writable.write(JSON.stringify(block) + '\n')
+                    const lastBlockHeight = this.getBlockHeight(lastBlock)
+                    const lastBlockTimestamp = this.getBlockTimestamp(lastBlock)
+                    prometheus.setLastReceivedBlock(lastBlockHeight, lastBlockTimestamp)
+                    this.log().debug(`Received block ${lastBlockHeight} at ${lastBlockTimestamp}`)
+
+                    for (let block of blocks) {
+                        writable.write(JSON.stringify(block) + '\n')
+                    }
+                }
+            }
+        } finally {
+            if (!sourceDone) {
+                let closing = source.return?.()
+                if (signal?.aborted) {
+                    // an abandoned source closes once its step in progress ends; no one waits for that
+                    closing?.catch(err => this.log().debug({err}, 'abandoned source failed while closing'))
+                } else {
+                    await closing
                 }
             }
         }
@@ -173,15 +205,26 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
                 let body = await ctx.getJson()
                 if (!isRange(body)) return ctx.send(400, `invalid block range - ${JSON.stringify(body)}`)
                 ctx.response.setHeader('content-type', 'text/plain')
-                await self.ingest(body, ctx.response).catch(err => {
-                    if (self.isRetryableError(err) && !ctx.response.headersSent) {
+                // The client may go away mid-response (its own timeout, or the socket timeout
+                // above): stop the source then, instead of only at its next write.
+                let abort = new AbortController()
+                ctx.response.once('close', () => {
+                    if (!ctx.response.writableFinished) abort.abort(new Error('client closed the connection'))
+                })
+                let range = body
+                let abandoned = false
+                await self.ingest(range, ctx.response, abort.signal).catch(err => {
+                    if (abort.signal.aborted) {
+                        abandoned = true
+                        log.warn({range}, 'client closed the connection, stopped the request')
+                    } else if (self.isRetryableError(err) && !ctx.response.headersSent) {
                         log.error(err)
                         throw new HttpError(502, err.toString())
                     } else {
                         throw err
                     }
                 })
-                ctx.response.end()
+                if (!abandoned) ctx.response.end()
             }
         })
 
@@ -219,4 +262,30 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
             this.log().fatal(err)
         })
     }
+}
+
+
+/**
+ * `promise`, or a rejection with the signal's reason once it is aborted
+ */
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal == null) return promise
+    return new Promise((resolve, reject) => {
+        let onAbort = () => {
+            promise.catch(() => {}) // settles later, with no one to take it
+            reject(signal.reason)
+        }
+        if (signal.aborted) return onAbort()
+        signal.addEventListener('abort', onAbort, {once: true})
+        promise.then(
+            value => {
+                signal.removeEventListener('abort', onAbort)
+                resolve(value)
+            },
+            err => {
+                signal.removeEventListener('abort', onAbort)
+                reject(err)
+            }
+        )
+    })
 }
