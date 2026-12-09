@@ -299,6 +299,15 @@ export interface RpcOptions extends BlockCheckOptions {
 }
 
 
+/**
+ * Queue priority of head requests (`getHeight`, `getLatestBlockhash`). The client serves lower
+ * values first and data calls use 0, so a head request waits only for a free request slot, not
+ * for every data call queued before it: under `rateLimit` a backlog would otherwise hold the
+ * processor's head check for as long as the backlog takes to drain.
+ */
+const HEAD_REQUEST_PRIORITY = -1
+
+
 export class Rpc {
     private client: EvmRpcClient
     private finalityConfirmation?: number
@@ -413,7 +422,7 @@ export class Rpc {
     }
 
     async getHeight(): Promise<number> {
-        let height: Qty = await this.call('eth_blockNumber')
+        let height: Qty = await this.call('eth_blockNumber', undefined, {priority: HEAD_REQUEST_PRIORITY})
         return qty2Int(height)
     }
 
@@ -426,6 +435,7 @@ export class Rpc {
             qtyOrCommitment = commitment
         }
         let block = await this.call('eth_getBlockByNumber', [qtyOrCommitment, false], {
+            priority: HEAD_REQUEST_PRIORITY,
             validateResult: getResultValidator(GetBlock)
         })
         return {
