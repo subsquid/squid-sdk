@@ -220,8 +220,12 @@ function* mapDebugStateDiff(
     let {pre, post} = debugDiffResult.result
     for (let address in pre) {
         let prev = pre[address]
+        // In prestateTracer diffMode, a deleted account (e.g. via SELFDESTRUCT)
+        // is kept in `pre` and pruned from `post`, whereas an untouched field on
+        // a surviving account is simply omitted from `post[address]`.
+        let deleted = post[address] == null
         let next = post[address] || {}
-        yield* mapDebugStateMap(transactionIndex, address, prev, next)
+        yield* mapDebugStateMap(transactionIndex, address, prev, next, deleted)
     }
     for (let address in post) {
         if (pre[address] == null) {
@@ -235,10 +239,13 @@ function* mapDebugStateMap(
     transactionIndex: number,
     address: Bytes20,
     prev: rpc.DebugStateMap,
-    next: rpc.DebugStateMap
+    next: rpc.DebugStateMap,
+    deleted = false
 ): Iterable<StateDiff> {
     if (next.code) {
         yield makeDebugStateDiffRecord(transactionIndex, address, 'code', prev.code, next.code)
+    } else if (deleted && prev.code) {
+        yield makeDebugStateDiffRecord(transactionIndex, address, 'code', prev.code, undefined)
     }
     if (next.balance) {
         yield makeDebugStateDiffRecord(
@@ -248,6 +255,8 @@ function* mapDebugStateMap(
             prev.balance,
             next.balance
         )
+    } else if (deleted && prev.balance) {
+        yield makeDebugStateDiffRecord(transactionIndex, address, 'balance', prev.balance, undefined)
     }
     if (next.nonce) {
         yield makeDebugStateDiffRecord(
@@ -256,6 +265,14 @@ function* mapDebugStateMap(
             'nonce',
             toQty(prev.nonce ?? 0),
             toQty(next.nonce)
+        )
+    } else if (deleted && prev.nonce != null) {
+        yield makeDebugStateDiffRecord(
+            transactionIndex,
+            address,
+            'nonce',
+            toQty(prev.nonce),
+            undefined
         )
     }
     for (let key in prev.storage) {
