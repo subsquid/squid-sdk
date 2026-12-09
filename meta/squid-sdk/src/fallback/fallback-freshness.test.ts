@@ -143,6 +143,63 @@ describe('FallbackDataSource — freshness (M1)', () => {
         expect(fb.chainStalled).toBe(false)
     }, 5000)
 
+    it('(d3) global stall: the hold ends when the held source delivers, and its gauges reset', async () => {
+        let s0 = new MockSource(
+            async function* () {
+                yield batch([blk(50)])
+                await wait(100) // stalls past maxStalenessMs, then the chain resumes where we are
+                yield batch([blk(51)])
+                await hang()
+            },
+            {head: async () => ({number: 50, hash: '0x'})},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 50, hash: '0x'})}) // same head
+        let fb = fallback([s0, s1], {
+            maxStalenessMs: 30,
+            freshnessTickMs: 5,
+            headTtlMs: 0,
+            maxLagBlocks: null,
+            cooldownMs: 60_000,
+        })
+
+        let it = fb.getStream({from: 50, to: 100})[Symbol.asyncIterator]()
+        expect(numbers((await it.next()).value.blocks)).toEqual([50])
+        expect(fb.staleness).toBe(0) // nothing outstanding while the consumer holds the batch
+
+        let pending = it.next()
+        await wait(60)
+        expect(fb.chainStalled).toBe(true)
+        expect(fb.staleness).toBeGreaterThan(0) // a request is outstanding
+
+        expect(numbers((await pending).value.blocks)).toEqual([51])
+        expect(fb.activeIndex).toBe(0) // held, then resumed on the same source
+        expect(fb.chainStalled).toBe(false)
+        expect(fb.staleness).toBe(0)
+        await it.return!()
+    }, 5000)
+
+    it('(d4) with the staleness trigger disabled, a long wait reports no staleness and no stall', async () => {
+        let s0 = new MockSource(
+            async function* () {
+                yield batch([blk(50)])
+                await wait(60)
+                yield batch([blk(51)])
+            },
+            {head: async () => ({number: 50, hash: '0x'})},
+        )
+        let s1 = new MockSource(async function* () {}, {head: async () => ({number: 50, hash: '0x'})})
+        let fb = fallback([s0, s1], {maxStalenessMs: null, freshnessTickMs: 5, headTtlMs: 0, maxLagBlocks: null})
+
+        let it = fb.getStream({from: 50, to: 51})[Symbol.asyncIterator]()
+        expect(numbers((await it.next()).value.blocks)).toEqual([50])
+        let pending = it.next()
+        await wait(30)
+        expect(fb.staleness).toBe(0)
+        expect(fb.chainStalled).toBe(false)
+        expect(numbers((await pending).value.blocks)).toEqual([51])
+        expect((await it.next()).done).toBe(true)
+    }, 5000)
+
     it('(e) slow-handler immunity: a slow downstream consumer does not mark the source stale', async () => {
         let s0 = new MockSource(
             async function* () {
