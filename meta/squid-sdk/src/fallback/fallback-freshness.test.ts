@@ -1,4 +1,4 @@
-import type {BlockRef} from '@subsquid/util-internal-data-source'
+import type {BlockBatch, BlockRef, BlockStream, DataSource} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
@@ -64,6 +64,46 @@ describe('FallbackDataSource — freshness (M1)', () => {
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
         expect(fb.activeIndex).toBe(1)
+    }, 5000)
+
+    it('(c2) staleness: reads 0 as soon as the stream leaves a stale source, before the next one starts', async () => {
+        let fb!: FallbackDataSource<TestBlock>
+        let atReturn: number[] = []
+        // s0 delivers one batch, then never answers. Its stream's return() runs when the stream leaves
+        // it, before the next source is activated (which would clear the gauges anyway).
+        let s0Stream = (): BlockStream<TestBlock> => {
+            let calls = 0
+            let it: AsyncIterableIterator<BlockBatch<TestBlock>> = {
+                [Symbol.asyncIterator]: () => it,
+                next: () => (calls++ === 0 ? Promise.resolve({done: false, value: batch([blk(1)])}) : (hang() as never)),
+                return: async () => {
+                    atReturn.push(fb.staleness)
+                    return {done: true, value: undefined}
+                },
+            }
+            return it
+        }
+        let s0: DataSource<TestBlock> = {
+            getStream: s0Stream,
+            getFinalizedStream: s0Stream,
+            getHead: async () => ({number: 1, hash: '0x1'}),
+            getFinalizedHead: async () => ({number: 1, hash: '0x1'}),
+        }
+        let s1 = new MockSource(
+            async function* () {
+                yield batch([blk(2)])
+            },
+            {head: async () => ({number: 100, hash: '0x'})},
+        )
+        fb = new FallbackDataSource<TestBlock>({
+            sources: [ranked(s0, 's0'), ranked(s1, 's1')],
+            getBlockRef: (b) => ({number: b.header.number, hash: b.header.hash}),
+            policy: {maxStalenessMs: 30, freshnessTickMs: 5, headTtlMs: 0, maxLagBlocks: null, cooldownMs: 60_000},
+        })
+
+        expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
+        expect(fb.activeIndex).toBe(1)
+        expect(atReturn[0]).toBe(0)
     }, 5000)
 
     it('(d) global stall: no fresher source → holds + flags chainStalled, no churn', async () => {
