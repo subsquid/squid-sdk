@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/util-internal-ingest-cli",
+      "comment": "The data service stops a request when its client goes away: `getBlocks` gets an `AbortSignal` aborted on the response close, the handler returns at once and closes the source, instead of waiting for the source's next batch. The default `getBlocks` passes the signal to the archive read",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/util-internal-ingest-cli"
+}

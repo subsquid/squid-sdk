@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/util-internal-archive-layout",
+      "comment": "`getRawBlocks` takes an optional `signal`: aborting it destroys the file being read, so a stalled read ends at once, and no further file is opened",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/util-internal-archive-layout"
+}

@@ -277,8 +277,13 @@ export class ArchiveLayout {
          * Maximum number of chunks to fetch
          */
         chunksLimit?: number
+        /**
+         * Stops the reading: the file being read is destroyed and the iteration fails
+         */
+        signal?: AbortSignal
     }): AsyncIterable<B[]>
     {
+        let signal = args?.signal
         return concurrentWriter(1, async write => {
             let r = args ? {
                 from: args.from ?? 0,
@@ -292,7 +297,8 @@ export class ArchiveLayout {
             let numChunks = 0
             let maxNumChunks = args?.chunksLimit ?? Number.MAX_SAFE_INTEGER
             for await (let chunk of this.getDataChunks(r)) {
-                let file = await this.openRawChunk(chunk)
+                signal?.throwIfAborted()
+                let file = await this.openRawChunk(chunk, signal)
                 await pipeline(
                     file.stream,
                     createDecompressor(file.compression),
@@ -312,7 +318,9 @@ export class ArchiveLayout {
                                 bytesBuffered = 0
                             }
                         }
-                    }
+                    },
+                    // destroys the file being read, which ends a stalled read too
+                    {signal}
                 )
                 numChunks += 1
                 if (maxNumChunks <= numChunks) {
@@ -325,12 +333,16 @@ export class ArchiveLayout {
         })
     }
 
-    async openRawChunk(chunk: DataChunk): Promise<{stream: Readable, compression: Compression}> {
+    /**
+     * @param signal once aborted, no further read is started
+     */
+    async openRawChunk(chunk: DataChunk, signal?: AbortSignal): Promise<{stream: Readable, compression: Compression}> {
         let fs = this.getChunkFs(chunk)
         let preferred = this.lastReadCompression
         let other = getOtherCompression(preferred)
         // the third attempt covers a .gz replaced by .zst between the first two
         for (let compression of [preferred, other, preferred]) {
+            signal?.throwIfAborted()
             let stream
             try {
                 stream = await fs.readStream(getBlocksFileName(compression))

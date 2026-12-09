@@ -3,7 +3,7 @@ import {createHash} from 'crypto'
 import {mkdtemp, readdir, readFile, rm, stat, unlink, writeFile} from 'fs/promises'
 import {tmpdir} from 'os'
 import path from 'path'
-import type {Readable} from 'stream'
+import {Readable} from 'stream'
 import {gunzipSync, zstdCompressSync} from 'zlib'
 import {afterEach, beforeEach, describe, expect, it} from 'vitest'
 import {Compression, getBlocksFileName} from './compression'
@@ -66,7 +66,10 @@ async function writeBlocks(
 }
 
 
-async function readBlocks(layout: ArchiveLayout, range?: {from: number, to?: number}): Promise<TestBlock[]> {
+async function readBlocks(
+    layout: ArchiveLayout,
+    range?: {from: number, to?: number, signal?: AbortSignal}
+): Promise<TestBlock[]> {
     let blocks: TestBlock[] = []
     for await (let batch of layout.getRawBlocks<any>(range)) {
         blocks.push(...batch)
@@ -91,11 +94,12 @@ async function listBlockFiles(root: string): Promise<string[]> {
 class HookedFs implements Fs {
     constructor(
         private inner: Fs,
-        private onReadStream: (abs: string) => Promise<void>
+        private onReadStream: (abs: string) => Promise<void>,
+        private mapStream: (stream: Readable) => Readable = stream => stream
     ) {}
 
     cd(...path: string[]): Fs {
-        return new HookedFs(this.inner.cd(...path), this.onReadStream)
+        return new HookedFs(this.inner.cd(...path), this.onReadStream, this.mapStream)
     }
 
     abs(...path: string[]): string {
@@ -120,7 +124,7 @@ class HookedFs implements Fs {
 
     async readStream(path: string): Promise<Readable> {
         await this.onReadStream(this.inner.abs(path))
-        return this.inner.readStream(path)
+        return this.mapStream(await this.inner.readStream(path))
     }
 
     readFile(path: string): Promise<Uint8Array>
@@ -208,5 +212,74 @@ describe('ArchiveLayout compression', () => {
         await unlink((await listBlockFiles(root))[1])
 
         await expect(readBlocks(new ArchiveLayout(new LocalFs(root)))).rejects.toThrow(/neither/)
+    })
+})
+
+
+describe('ArchiveLayout.getRawBlocks signal', () => {
+    let root: string
+
+    beforeEach(async () => {
+        root = await mkdtemp(path.join(tmpdir(), 'archive-layout-'))
+        await writeBlocks(new ArchiveLayout(new LocalFs(root)), 599, 'zstd')
+    })
+
+    afterEach(async () => {
+        await rm(root, {recursive: true, force: true})
+    })
+
+    /**
+     * Every file read stalls: it never yields a byte
+     */
+    function stallingFs(opened: Readable[]): Fs {
+        return new HookedFs(new LocalFs(root), async () => {}, stream => {
+            stream.destroy()
+            let stalled = new Readable({read() {}})
+            opened.push(stalled)
+            return stalled
+        })
+    }
+
+    it('reads everything while the signal is not aborted', async () => {
+        let signal = new AbortController().signal
+        expect(await readBlocks(new ArchiveLayout(new LocalFs(root)), {from: 0, signal})).toEqual(makeBlocks(0, 599))
+    })
+
+    it('ends a stalled read when the signal is aborted', async () => {
+        let opened: Readable[] = []
+        let abort = new AbortController()
+        let reading = readBlocks(new ArchiveLayout(stallingFs(opened)), {from: 0, signal: abort.signal})
+        reading.catch(() => {})
+        while (opened.length == 0) await new Promise(r => setTimeout(r, 5))
+        await new Promise(r => setTimeout(r, 50))
+        abort.abort(new Error('stop'))
+        await expect(reading).rejects.toThrow()
+        expect(opened.length).toBe(1)
+        expect(opened[0].destroyed).toBe(true)
+    })
+
+    it('opens no file once the signal is aborted', async () => {
+        let opened: Readable[] = []
+        let abort = new AbortController()
+        abort.abort(new Error('stop'))
+        await expect(
+            readBlocks(new ArchiveLayout(stallingFs(opened)), {from: 0, signal: abort.signal})
+        ).rejects.toThrow('stop')
+        expect(opened.length).toBe(0)
+    })
+
+    it('tries no other file name once the signal is aborted', async () => {
+        let abort = new AbortController()
+        let attempts: string[] = []
+        let fs = new HookedFs(new LocalFs(root), async abs => {
+            attempts.push(abs)
+            // the client goes away while the first name is looked up, and it is missing
+            abort.abort(new Error('stop'))
+            throw Object.assign(new Error('missing'), {code: 'ENOENT'})
+        })
+        await expect(
+            readBlocks(new ArchiveLayout(fs), {from: 0, signal: abort.signal})
+        ).rejects.toThrow('stop')
+        expect(attempts.length).toBe(1)
     })
 })
