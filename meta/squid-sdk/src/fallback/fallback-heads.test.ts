@@ -627,4 +627,37 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect(fb.metrics().sources[0].active).toBe(true)
         await it.return!()
     }, 2000)
+    it('reports no active source once the stream ends while a head request waits for any source', async () => {
+        // As above, but the stream ends while getHead() waits out the all-down poll: from then on no
+        // stream owns the active source, and the next poll finds nothing eligible.
+        let s0 = new MockSource(
+            async function* () {
+                await hang()
+            },
+            {
+                head: async () => {
+                    throw new Error('down')
+                },
+            },
+        )
+        let fb = fallback([s0], {
+            livenessFailThreshold: 1,
+            allDownPollMs: 5,
+            allDownTimeoutMs: 60,
+            cooldownMs: 60_000,
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+        })
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        void it.next()
+        await wait(5)
+        let head = fb.getHead()
+        head.catch(() => {})
+        await wait(15)
+        expect(fb.activeIndex).toBe(0) // the stream is being read: its source stays active
+        await it.return!()
+        await wait(15)
+        expect(fb.activeIndex).toBeUndefined()
+        await expect(head).rejects.toBeInstanceOf(AllSourcesDownError)
+    }, 2000)
 })

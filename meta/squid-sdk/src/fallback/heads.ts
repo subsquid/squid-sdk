@@ -84,16 +84,22 @@ export class HeadDelegation<B> {
      * The source to ask next, see `SourcePool.nextEligible`. Which source is active, and the gauges
      * describing it, belong to the stream being read, which goes on reading its source whatever a head
      * request finds. With no stream being read nobody drives a source: if none is eligible, the
-     * fallback reports none as active, and the last stream's gauges (the ones it reports) are cleared.
+     * fallback reports none as active, and the last stream's gauges (the ones it reports) are cleared,
+     * also when the stream ends while this waits. Otherwise as `SourcePool.nextEligible`.
      */
     async #nextEligible(sweep: Sweep): Promise<number> {
-        let next = this.pool.pick(sweep)
-        if (next != null) return next
-        if (this.streams.current() == null) {
-            this.pool.deactivate()
-            this.streams.last()?.gauges.clear()
+        let allDownSince: number | undefined
+        while (true) {
+            let next = this.pool.pick(sweep)
+            if (next != null) return next
+            // Checked at every poll: the stream may end while this waits.
+            if (this.streams.current() == null) {
+                this.pool.deactivate()
+                this.streams.last()?.gauges.clear()
+            }
+            allDownSince ??= this.pool.policy.clock()
+            if (!(await this.pool.waitAllDown(allDownSince))) throw new AllSourcesDownError()
         }
-        return this.pool.nextEligible(sweep)
     }
 
     /**
