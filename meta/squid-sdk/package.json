@@ -221,7 +221,7 @@
   },
   "scripts": {
     "build": "rm -rf lib && tsc && node scripts/gen-subpath-stubs.cjs",
-    "test": "vitest --run",
+    "test": "npm run test:types && vitest --run",
     "test:lfs": "VITEST_LFS=1 vitest --run",
     "test:types": "tsc -p tsconfig.typetest.json"
   },
