@@ -292,6 +292,7 @@ describe('Claims', () => {
         await older
         expect(t.claims.last(0, 'latest')?.height).toBe(105)
         expect(t.claims.known(0, 'latest')).toBe(105)
+        expect(t.claims.highestHead(0, 'latest')).toEqual({number: 5000, hash: '0x5000'}) // still seen
     })
 
     it('records the answer of a request a caller with a shorter timeout joined and gave up on', async () => {
@@ -306,8 +307,13 @@ describe('Claims', () => {
         }
         let delegated = t.claims.request(0, 'latest', 'delegated')
         expect(await t.claims.get(0, 'latest', 'standby', 'cached')).toBeUndefined()
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: undefined, at: 1000, answeredAt: 1000})
+        t.advance(50)
         expect((await delegated).number).toBe(42)
-        expect(t.claims.last(0, 'latest')?.height).toBe(42)
+        // The request's start, and the answer's arrival.
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: 42, at: 1000, answeredAt: 1050})
+        expect(t.claims.lastFailed(0, 'latest')).toBe(false)
+        expect(t.claims.known(0, 'latest')).toBe(42)
         expect(await t.claims.get(0, 'latest', 'active', 'cached')).toBe(42) // cached, not asked again
         expect(calls).toBe(1)
     })
@@ -347,6 +353,23 @@ describe('Claims', () => {
         await wait(0)
         t.claims.refresh(0, 'latest')
         expect(calls).toBe(MAX_UNSETTLED + 1)
+    })
+
+    it('keeps the highest answer through a lower answer and a failure, unlike the last answer', async () => {
+        let t = setup()
+        expect(t.claims.highestHead(0, 'latest')).toBeUndefined()
+        await t.claims.request(0, 'latest', 'active')
+        t.heads[0] = 90 // a rollback
+        t.advance(1)
+        await t.claims.request(0, 'latest', 'active')
+        expect(t.claims.known(0, 'latest')).toBe(90)
+        expect(t.claims.highestHead(0, 'latest')).toEqual({number: 100, hash: '0x'})
+        t.heads[0] = new Error('down')
+        t.advance(1)
+        await t.claims.request(0, 'latest', 'active').catch(() => {})
+        expect(t.claims.known(0, 'latest')).toBe(90)
+        expect(t.claims.highestHead(0, 'latest')).toEqual({number: 100, hash: '0x'})
+        expect(t.claims.highestHead(0, 'finalized')).toBeUndefined()
     })
 
     it("keeps room for a refresh after head delegation's two retries hang", async () => {
@@ -433,6 +456,79 @@ describe('Claims — joining and the bound, with requests the test settles', () 
         t.pending[MAX_UNSETTLED - 1].resolve({number: 42, hash: '0x'})
         await live
         expect(t.claims.last(0, 'latest')?.height).toBe(42)
+    })
+})
+
+describe('Claims — results that arrive out of order', () => {
+    // Two requests: `older`, sent at 1000, and `newer`, sent at 1010 by a read coeval with that
+    // instant (so it may not join `older`). The newer one settles first; the clock is the test's.
+    function twoRequests() {
+        let now = 1000
+        let pending: {resolve: (h: BlockRef) => void; reject: (e: Error) => void}[] = []
+        let claims = new Claims(
+            1,
+            {headTtlMs: 0, headPollTimeoutMs: 60_000, activeHeadTimeoutMs: 60_000, clock: () => now},
+            {
+                request: () => new Promise<BlockRef>((resolve, reject) => pending.push({resolve, reject})),
+                passed: () => {},
+                failed: () => {},
+            },
+        )
+        let older = claims.request(0, 'latest', 'active').catch(() => undefined)
+        now += 10
+        let newer = claims.get(0, 'latest', 'active', now)
+        expect(pending).toHaveLength(2)
+        return {claims, older, newer, pending, advance: (ms: number) => (now += ms)}
+    }
+
+    it('keeps a newer failure over an older answer, which still counts as the last answer', async () => {
+        let t = twoRequests()
+        t.pending[1].reject(new Error('down'))
+        expect(await t.newer).toBeUndefined()
+        t.advance(5)
+        t.pending[0].resolve({number: 7, hash: '0x7'})
+        await t.older
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: undefined, at: 1010, answeredAt: 1010})
+        expect(t.claims.lastFailed(0, 'latest')).toBe(true)
+        expect(t.claims.known(0, 'latest')).toBe(7)
+        expect(t.claims.highestHead(0, 'latest')).toEqual({number: 7, hash: '0x7'})
+        expect(t.claims.fresh(0, 'latest', 1010)).toBe(true) // the failure, requested at 1010
+        expect(t.claims.fresh(0, 'latest', 1011)).toBe(false)
+    })
+
+    it('keeps a newer answer over an older failure', async () => {
+        let t = twoRequests()
+        t.pending[1].resolve({number: 9, hash: '0x9'})
+        expect(await t.newer).toBe(9)
+        t.advance(5)
+        t.pending[0].reject(new Error('down'))
+        await t.older
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: 9, at: 1010, answeredAt: 1010})
+        expect(t.claims.lastFailed(0, 'latest')).toBe(false)
+        expect(t.claims.known(0, 'latest')).toBe(9)
+    })
+
+    it('keeps a newer failure over an older one', async () => {
+        let t = twoRequests()
+        t.pending[1].reject(new Error('down'))
+        await t.newer
+        t.advance(5)
+        t.pending[0].reject(new Error('down'))
+        await t.older
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: undefined, at: 1010, answeredAt: 1010})
+        expect(t.claims.known(0, 'latest')).toBeUndefined()
+    })
+
+    it('keeps a newer answer over an older one, also as the last answer and the highest', async () => {
+        let t = twoRequests()
+        t.pending[1].resolve({number: 9, hash: '0x9'})
+        await t.newer
+        t.advance(5)
+        t.pending[0].resolve({number: 8, hash: '0x8'})
+        await t.older
+        expect(t.claims.last(0, 'latest')).toMatchObject({height: 9, at: 1010, answeredAt: 1010})
+        expect(t.claims.known(0, 'latest')).toBe(9)
+        expect(t.claims.highestHead(0, 'latest')).toEqual({number: 9, hash: '0x9'})
     })
 })
 
