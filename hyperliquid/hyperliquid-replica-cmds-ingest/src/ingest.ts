@@ -12,7 +12,7 @@ import {addErrorContext, assertNotNull} from '@subsquid/util-internal'
 import {Command, FileOrUrl, Ingest, IngestOptions, positiveInt, Range, Url} from '@subsquid/util-internal-ingest-cli'
 import {toJSON} from '@subsquid/util-internal-json'
 import {def} from '@subsquid/util-internal'
-import {S3Fs} from '@subsquid/util-internal-fs'
+import {createS3Client, S3ClientTimeouts, S3Fs} from '@subsquid/util-internal-fs'
 import {mapRawBlock, Block} from '@subsquid/hyperliquid-replica-cmds-normalization'
 import {HyperliquidArchive} from './archive'
 import {ParallelDownloader} from './download'
@@ -82,9 +82,7 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
     protected hlArchive(): FallbackArchive {
         let options = this.options()
         let log = this.log().child('archive')
-        let client = new S3Client({
-            endpoint: process.env.AWS_S3_ENDPOINT
-        })
+        let client = upstreamS3Client()
         let fs = new S3Fs({
             root: this.options().hlArchive.slice('s3://'.length),
             client,
@@ -173,16 +171,23 @@ export class HyperliquidIngest extends Ingest<HyperliquidIngestOptions> {
 }
 
 
+/**
+ * The upstream archive's client; every network wait is bounded (see `createS3Client`)
+ */
+export function upstreamS3Client(timeouts?: S3ClientTimeouts): S3Client {
+    return createS3Client({endpoint: process.env.AWS_S3_ENDPOINT}, timeouts)
+}
+
 
 /**
  * The raw bucket is ours (R2) while upstream is AWS: separate credentials, so both are usable at once
  */
-function rawS3Client(): S3Client {
+export function rawS3Client(timeouts?: S3ClientTimeouts): S3Client {
     let accessKeyId = process.env.RAW_S3_ACCESS_KEY_ID
     let secretAccessKey = process.env.RAW_S3_SECRET_ACCESS_KEY
-    return new S3Client({
+    return createS3Client({
         endpoint: process.env.RAW_S3_ENDPOINT,
         region: process.env.RAW_S3_REGION ?? 'auto',
         credentials: accessKeyId && secretAccessKey ? {accessKeyId, secretAccessKey} : undefined
-    })
+    }, timeouts)
 }

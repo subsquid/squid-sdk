@@ -1,7 +1,7 @@
-import {S3Client} from '@aws-sdk/client-s3'
 import {Fs} from './interface'
 import {LocalFs} from './local'
 import {S3Fs} from './s3'
+import {createS3Client} from './s3-client'
 import {EventEmitter} from 'events'
 
 
@@ -21,7 +21,7 @@ export function createFs(url: string, eventEmitter?: EventEmitter): Fs {
 
 
 function createS3Fs(root: string, eventEmitter?: EventEmitter): S3Fs {
-    let client = new S3Client({
+    let client = createS3Client({
         endpoint: process.env.AWS_S3_ENDPOINT
     })
     return new S3Fs({
