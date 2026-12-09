@@ -396,7 +396,7 @@ importers:
         version: file:projects/util-internal-dump-stream.tgz(esbuild@0.28.2)(tsx@4.23.15)
       '@rush-temp/util-internal-fs':
         specifier: file:./projects/util-internal-fs.tgz
-        version: file:projects/util-internal-fs.tgz
+        version: file:projects/util-internal-fs.tgz(esbuild@0.28.2)(tsx@4.23.15)
       '@rush-temp/util-internal-hex':
         specifier: file:./projects/util-internal-hex.tgz
         version: file:projects/util-internal-hex.tgz
@@ -454,9 +454,6 @@ importers:
       '@rush-temp/workspace':
         specifier: file:./projects/workspace.tgz
         version: file:projects/workspace.tgz
-      '@smithy/node-http-handler':
-        specifier: ^2.5.0
-        version: 2.5.0
       '@solana/addresses':
         specifier: ^6.10.0
         version: 6.10.0(typescript@5.5.4)
@@ -1531,7 +1528,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/raw-archive-recompress@file:projects/raw-archive-recompress.tgz':
-    resolution: {integrity: sha512-7Up4TKFh6TNwvkr4oyG5HRVQsHgb7vhrO4M4FHXsnVa0Mc7vNb7+VLWujdTtpD049DxQbVgoqBb0bXEPaSqq3w==, tarball: file:projects/raw-archive-recompress.tgz}
+    resolution: {integrity: sha512-Y+lEY5e3OeRIHu3v+25Wko5uCWlsuhr0Ed687yHGnHNU9vzRxUZK0oYgDZ1Pl967i0bvWcNaEaC2k4h5NQHGSQ==, tarball: file:projects/raw-archive-recompress.tgz}
     version: 0.0.0
 
   '@rush-temp/rpc-client@file:projects/rpc-client.tgz':
@@ -1759,7 +1756,7 @@ packages:
     version: 0.0.0
 
   '@rush-temp/util-internal-fs@file:projects/util-internal-fs.tgz':
-    resolution: {integrity: sha512-sE7XXop/amsmmuMmrPOmMKIDs6vM/ZfyYUr6T1fTLu2vYWP/QsXoslLfViO9cVJNOuFLd8UyFYx2tjl7cYH3sA==, tarball: file:projects/util-internal-fs.tgz}
+    resolution: {integrity: sha512-WlY+Gn1w1+0AbDXtPa8jF2GJddpPNSezBScvzVpKoWHGzWLRPYczjT5DWnJLi06ZYrXFQ18vuQtup9UcS2ftKQ==, tarball: file:projects/util-internal-fs.tgz}
     version: 0.0.0
 
   '@rush-temp/util-internal-hex@file:projects/util-internal-hex.tgz':
@@ -1858,10 +1855,6 @@ packages:
     resolution: {integrity: sha512-9NET910DNaIPngYnLLPeg+Ogzqsi9uM4mSboU5y6p8S5DzMTVEsJZrawi+BoDNUVBa2DhJqQYUFvMDfgU062LQ==}
     engines: {node: '>=6'}
 
-  '@smithy/abort-controller@2.2.0':
-    resolution: {integrity: sha512-wRlta7GuLWpTqtFfGo+nZyOO1vEvewdNR1R4rTxpC8XU6vG/NDyrFBhwLZsqg1NUoR1noVaXJPC/7ZK47QCySw==}
-    engines: {node: '>=14.0.0'}
-
   '@smithy/core@3.34.1':
     resolution: {integrity: sha512-dLcOUxz8YCv1RZUMKq6GbyUf95pLbrqh34bPvpCZ1+CByFF31BEAFewZjsGCnVsZTKdThNENfGyAgk2TJqVwSw==}
     engines: {node: '>=18.0.0'}
@@ -1874,37 +1867,17 @@ packages:
     resolution: {integrity: sha512-ycSJu3tFAQ4v04CBB0agqFMVsSQ1iG3yw+SpgxRqKfaURpQD4CZ8Wn0zPMmSnOuTpTh65Vz+EA0rMrw089wvkA==}
     engines: {node: '>=18.0.0'}
 
-  '@smithy/node-http-handler@2.5.0':
-    resolution: {integrity: sha512-mVGyPBzkkGQsPoxQUbxlEfRjrj6FPyA3u3u2VXGr9hT8wilsoQdZdvKpMBFMB8Crfhv5dNkKHIW0Yyuc7eABqA==}
-    engines: {node: '>=14.0.0'}
-
   '@smithy/node-http-handler@4.12.1':
     resolution: {integrity: sha512-ThMkboGeONWXAelq9FvGsuJC4rOi+qyC4/zhUF58xYpxUg5sQKx2VXZYJmtNjr4dSuBJ1HeJXETQILCz3wOHvw==}
     engines: {node: '>=18.0.0'}
-
-  '@smithy/protocol-http@3.3.0':
-    resolution: {integrity: sha512-Xy5XK1AFWW2nlY/biWZXu6/krgbaf2dg0q492D8M5qthsnU2H+UgFeZLbM76FnH7s6RO/xhQRkj+T6KBO3JzgQ==}
-    engines: {node: '>=14.0.0'}
-
-  '@smithy/querystring-builder@2.2.0':
-    resolution: {integrity: sha512-L1kSeviUWL+emq3CUVSgdogoM/D9QMFaqxL/dd0X7PCNWmPXqt+ExtrBjqT0V7HLN03Vs9SuiLrG3zy3JGnE5A==}
-    engines: {node: '>=14.0.0'}
 
   '@smithy/signature-v4@5.7.3':
     resolution: {integrity: sha512-7ImGm+FkHRLcBaRttIAMZ6bzJZWb2cJGoYjq46F2UjycujWzrL9GEN9h4w7eQyXJYnltrUhxbbieBAIRrdqpow==}
     engines: {node: '>=18.0.0'}
 
-  '@smithy/types@2.12.0':
-    resolution: {integrity: sha512-QwYgloJ0sVNBeBuBs65cIkTbfzV/Q6ZNPCJ99EICFEdJYG50nGIY/uYXp+TbsdJReIuPr0a0kXmCvren3MbRRw==}
-    engines: {node: '>=14.0.0'}
-
   '@smithy/types@4.18.0':
     resolution: {integrity: sha512-CgB6HHWer/vrKps24ulRIbpcpb7K4xAU7SkZ7YHzBPlwHsvsrCJFEXK421s+cJzX+ZrqtA/TuU5w1HzI7k9N8A==}
     engines: {node: '>=18.0.0'}
-
-  '@smithy/util-uri-escape@2.2.0':
-    resolution: {integrity: sha512-jtmJMyt1xMD/d8OtbVJ2gFZOSKc+ueYJZPW20ULW1GOp/q/YIM0wNh+u8ZFao9UaIGz4WoPW8hC64qlWLIfoDA==}
-    engines: {node: '>=14.0.0'}
 
   '@solana/addresses@6.10.0':
     resolution: {integrity: sha512-vEoCGBTxG0HCERAn84KXkrJjl+pDaNzOpZ0qbgcPS98fYxP5yzbKB8SNOY2bzrbkRUmmw5Q3hqTRERemUN2Gcw==}
@@ -6201,8 +6174,6 @@ snapshots:
 
   '@rush-temp/raw-archive-recompress@file:projects/raw-archive-recompress.tgz(esbuild@0.28.2)(tsx@4.23.15)':
     dependencies:
-      '@aws-sdk/client-s3': 3.1136.0
-      '@smithy/node-http-handler': 2.5.0
       '@types/node': 24.13.6
       commander: 11.1.0
       typescript: 5.5.4
@@ -7213,12 +7184,36 @@ snapshots:
       - tsx
       - yaml
 
-  '@rush-temp/util-internal-fs@file:projects/util-internal-fs.tgz':
+  '@rush-temp/util-internal-fs@file:projects/util-internal-fs.tgz(esbuild@0.28.2)(tsx@4.23.15)':
     dependencies:
       '@aws-sdk/client-s3': 3.1136.0
       '@types/node': 24.13.6
       typescript: 5.5.4
       upath: 2.0.1
+      vitest: 4.1.5(@types/node@24.13.6)(esbuild@0.28.2)(tsx@4.23.15)
+    transitivePeerDependencies:
+      - '@edge-runtime/vm'
+      - '@opentelemetry/api'
+      - '@vitejs/devtools'
+      - '@vitest/browser-playwright'
+      - '@vitest/browser-preview'
+      - '@vitest/browser-webdriverio'
+      - '@vitest/coverage-istanbul'
+      - '@vitest/coverage-v8'
+      - '@vitest/ui'
+      - esbuild
+      - happy-dom
+      - jiti
+      - jsdom
+      - less
+      - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - terser
+      - tsx
+      - yaml
 
   '@rush-temp/util-internal-hex@file:projects/util-internal-hex.tgz':
     dependencies:
@@ -7500,11 +7495,6 @@ snapshots:
 
   '@sindresorhus/is@0.14.0': {}
 
-  '@smithy/abort-controller@2.2.0':
-    dependencies:
-      '@smithy/types': 2.12.0
-      tslib: 2.6.2
-
   '@smithy/core@3.34.1':
     dependencies:
       '@smithy/types': 4.18.0
@@ -7522,29 +7512,10 @@ snapshots:
       '@smithy/types': 4.18.0
       tslib: 2.6.2
 
-  '@smithy/node-http-handler@2.5.0':
-    dependencies:
-      '@smithy/abort-controller': 2.2.0
-      '@smithy/protocol-http': 3.3.0
-      '@smithy/querystring-builder': 2.2.0
-      '@smithy/types': 2.12.0
-      tslib: 2.6.2
-
   '@smithy/node-http-handler@4.12.1':
     dependencies:
       '@smithy/core': 3.34.1
       '@smithy/types': 4.18.0
-      tslib: 2.6.2
-
-  '@smithy/protocol-http@3.3.0':
-    dependencies:
-      '@smithy/types': 2.12.0
-      tslib: 2.6.2
-
-  '@smithy/querystring-builder@2.2.0':
-    dependencies:
-      '@smithy/types': 2.12.0
-      '@smithy/util-uri-escape': 2.2.0
       tslib: 2.6.2
 
   '@smithy/signature-v4@5.7.3':
@@ -7553,15 +7524,7 @@ snapshots:
       '@smithy/types': 4.18.0
       tslib: 2.6.2
 
-  '@smithy/types@2.12.0':
-    dependencies:
-      tslib: 2.6.2
-
   '@smithy/types@4.18.0':
-    dependencies:
-      tslib: 2.6.2
-
-  '@smithy/util-uri-escape@2.2.0':
     dependencies:
       tslib: 2.6.2
 
