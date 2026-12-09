@@ -66,6 +66,15 @@ export interface RpcApi {
 }
 
 
+/**
+ * Queue priority of head requests (`getLatestBlockhash`). The client serves lower values first
+ * and data calls use 0, so a head request waits only for a free request slot, not for every data
+ * call queued before it: under `rateLimit` a backlog would otherwise hold the processor's head
+ * check for as long as the backlog takes to drain.
+ */
+const HEAD_REQUEST_PRIORITY = -1
+
+
 export class Rpc implements RpcApi {
     private internalErrorAttempts: number
     private internalErrorBackoffMs: number[]
@@ -91,6 +100,7 @@ export class Rpc implements RpcApi {
 
     getLatestBlockhash(commitment: Commitment, minContextSlot?: number): Promise<LatestBlockhash> {
         return this.call('getLatestBlockhash', [{commitment, minContextSlot}], {
+            priority: HEAD_REQUEST_PRIORITY,
             validateResult: getResultValidator(LatestBlockhash)
         })
     }
