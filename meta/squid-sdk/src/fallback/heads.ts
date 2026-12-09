@@ -61,12 +61,10 @@ export class HeadDelegation<B> {
         let sweep = new Sweep()
         // The streaming source first, retried through transient failures: only once they have marked
         // it `unhealthy` does the usual failover order (possibly the parked primary) take over, for
-        // good. `nextActive` throws `AllSourcesDownError` on the all-down timeout.
+        // good. `nextEligible` throws `AllSourcesDownError` on the all-down timeout.
         while (true) {
             if (streaming != null && !eligible(this.pool.slots[streaming])) streaming = undefined
-            // While no source is eligible, the last stream's gauges (the ones the fallback reports)
-            // do not describe the source it drove any more.
-            let source = streaming ?? (await this.pool.nextActive(sweep, () => this.streams.last()?.gauges.clear()))
+            let source = streaming ?? (await this.#nextEligible(sweep))
             try {
                 // Time-boxed by `activeHeadTimeoutMs`, not the standby `headPollTimeoutMs`: the active
                 // source's head request queues behind its own batch requests, so the tight standby
@@ -80,6 +78,22 @@ export class HeadDelegation<B> {
                 sweep.exhaust(source, this.pool.slots[source])
             }
         }
+    }
+
+    /**
+     * The source to ask next, see `SourcePool.nextEligible`. Which source is active, and the gauges
+     * describing it, belong to the stream being read, which goes on reading its source whatever a head
+     * request finds. With no stream being read nobody drives a source: if none is eligible, the
+     * fallback reports none as active, and the last stream's gauges (the ones it reports) are cleared.
+     */
+    async #nextEligible(sweep: Sweep): Promise<number> {
+        let next = this.pool.pick(sweep)
+        if (next != null) return next
+        if (this.streams.current() == null) {
+            this.pool.deactivate()
+            this.streams.last()?.gauges.clear()
+        }
+        return this.pool.nextEligible(sweep)
     }
 
     /**

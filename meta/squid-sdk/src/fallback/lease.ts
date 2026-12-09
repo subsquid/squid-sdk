@@ -84,11 +84,21 @@ export class PoolLease<B> {
     }
 
     /**
-     * The source to drive next, see `SourcePool.nextActive`; `undefined` once the lease is revoked,
+     * The source to drive next, see `SourcePool.nextEligible`; `undefined` once the lease is revoked,
      * which also ends an all-down wait at once.
      */
-    nextActive(sweep: Sweep, onAllDown: () => void): Promise<number | undefined> {
-        return this.#pool.nextActive(sweep, onAllDown, this)
+    nextEligible(sweep: Sweep): Promise<number | undefined> {
+        return this.#pool.nextEligible(sweep, this)
+    }
+
+    /** The eligible source to drive next, if any, without waiting, see `SourcePool.pick`. */
+    pick(sweep: Sweep): number | undefined {
+        return this.#revoked ? undefined : this.#pool.pick(sweep)
+    }
+
+    /** No source is being driven, see `SourcePool.deactivate`. */
+    deactivate(): void {
+        if (!this.#revoked) this.#pool.deactivate()
     }
 
     /** Source `i` becomes the active one, see `SourcePool.activate`. Returns whether that was a switch. */

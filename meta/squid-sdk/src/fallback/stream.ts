@@ -230,8 +230,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         let pool = this.pool
         let sweep = new Sweep()
         while (true) {
-            // Ends the all-down wait at once on a release, see `nextActive`.
-            let active = await this.#lease.nextActive(sweep, () => this.gauges.clear())
+            let active = await this.nextSource(sweep)
             if (active == null || this.released) return
             if (this.#lease.activate(active)) this.gauges.clear() // they described the source it left
             this.#delivered = false // nothing from this source yet
@@ -318,6 +317,20 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 // re-select and resume from the served frontier on the next iteration
             }
         }
+    }
+
+    /**
+     * The source to drive next, see `SourcePool.nextEligible`. While none is eligible, none is
+     * being driven, and the gauges, which described the source the stream left, are cleared. A
+     * release ends the wait at once, and the result is `undefined`.
+     */
+    private async nextSource(sweep: Sweep): Promise<number | undefined> {
+        let next = this.#lease.pick(sweep)
+        if (next != null) return next
+        if (this.released) return undefined
+        this.#lease.deactivate()
+        this.gauges.clear()
+        return this.#lease.nextEligible(sweep)
     }
 
     /**
