@@ -1,7 +1,7 @@
 import {describe, expect, it} from 'vitest'
 
-import {setup, drive} from './starvation-harness'
-import {type TestBlock, blk, batch} from './test-util'
+import {setup, drive} from './starvation.test-util'
+import {type TestBlock, blk, batch} from './fallback.test-util'
 
 describe('FallbackDataSource — a source that claims the tip but does not deliver it: backlogs and spells', () => {
     it('keeps a primary that is working through a backlog and getting closer to the tip', async () => {

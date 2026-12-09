@@ -2,7 +2,7 @@
 import type {BlockBatch, BlockRef, BlockStream, StreamRequest} from '@subsquid/util-internal-data-source'
 
 import type {FallbackPolicy} from './policy'
-import {type TestBlock, blk, batch, MockSource, fallback} from './test-util'
+import {type TestBlock, blk, batch, MockSource, fallback} from './fallback.test-util'
 
 // The clock is the test's: time that passes inside a source's generator is time the stream
 // waited on that source; time that passes in the consumer loop is the consumer's.

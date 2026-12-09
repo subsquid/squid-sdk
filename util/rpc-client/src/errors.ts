@@ -61,4 +61,8 @@ export class RpcResponseTooLargeError extends Error {
  * This error can be thrown from `CallOptions.validateResult()` to invoke built-in
  * retry machinery
  */
-export class RetryError extends Error {}
+export class RetryError extends Error {
+    get name(): string {
+        return 'RetryError'
+    }
+}

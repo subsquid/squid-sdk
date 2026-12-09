@@ -2,7 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {type ClaimRole, Claims, type HeightKind, MAX_UNSETTLED} from './claims'
-import {wait} from './test-util'
+import {wait} from './fallback.test-util'
 
 // Two sources. `heads[i]` is what source `i` answers, a number or an error; `delayMs[i]` delays the
 // answer in real time (for the timeouts). The clock is the test's.

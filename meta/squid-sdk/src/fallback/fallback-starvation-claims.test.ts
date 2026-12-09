@@ -1,8 +1,8 @@
 import {describe, expect, it} from 'vitest'
 
 import {classifyError} from './diagnostics'
-import {setup, drive} from './starvation-harness'
-import {type TestBlock, blk, batch, MockSource, fallback} from './test-util'
+import {setup, drive} from './starvation.test-util'
+import {type TestBlock, blk, batch, MockSource, fallback} from './fallback.test-util'
 
 describe('FallbackDataSource — a source that claims the tip but does not deliver it: head requests and cached claims', () => {
     it("does not count the time of its own head requests as the consumer's", async () => {

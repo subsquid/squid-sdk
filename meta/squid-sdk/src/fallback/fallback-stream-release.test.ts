@@ -4,7 +4,7 @@ import {describe, expect, it} from 'vitest'
 import {safeReturn} from './async'
 import {classifyError} from './diagnostics'
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, MockSource, batch, blk, fallback, hang, wait} from './test-util'
+import {type TestBlock, MockSource, batch, blk, fallback, hang, wait} from './fallback.test-util'
 
 /**
  * A `FallbackDataSource` reads one stream at a time, and a stream ends explicitly: `return()` on

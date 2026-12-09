@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 
 import type {ProbeResult} from './capability'
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, blk, batch, MockSource, ranked, fallback, collect, numbers} from './test-util'
+import {type TestBlock, blk, batch, MockSource, ranked, fallback, collect, numbers} from './fallback.test-util'
 
 describe('FallbackDataSource — served vs claimed heights', () => {
     // A healthy primary whose claim keeps up with the reference, while the consumer is slow: the

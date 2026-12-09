@@ -1,7 +1,7 @@
 import type {BlockBatch, BlockRef, StreamRequest} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
-import {type TestBlock, MockSource, batch, blk, fallback} from './test-util'
+import {type TestBlock, MockSource, batch, blk, fallback} from './fallback.test-util'
 
 /**
  * The batch processor asks the fallback for the head between batches. That time is spent waiting on

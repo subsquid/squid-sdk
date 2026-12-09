@@ -64,7 +64,7 @@ describe('Refusals', () => {
 
 describe('FallbackDataSource — refusals', () => {
     it('reports a source that keeps refusing the data requests, and clears it once it delivers', async () => {
-        let {MockSource, batch, blk, collect, fallback, numbers} = await import('./test-util')
+        let {MockSource, batch, blk, collect, fallback, numbers} = await import('./fallback.test-util')
         let rateLimited = () => Object.assign(new Error('Got 429'), {name: 'HttpError', response: {status: 429}})
         let s0 = new MockSource(async function* (): AsyncGenerator<any> {
             throw new Error('portal down')

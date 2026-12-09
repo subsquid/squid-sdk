@@ -16,7 +16,7 @@ import {
     numbers,
     wait,
     hang,
-} from './test-util'
+} from './fallback.test-util'
 
 describe('FallbackDataSource — selection', () => {
     it('drives the lowest-index source; standbys are untouched', async () => {

@@ -120,6 +120,8 @@ export class HeadDelegation<B> {
         if (this.pool.claims.lastFailed(i, kind)) {
             this.pool.claims.refresh(i, kind)
         } else {
+            // As many tries as a liveness failure is given (see `FallbackPolicy.livenessFailThreshold`),
+            // although these do not count as liveness signals.
             for (let k = 0; k < this.pool.policy.livenessFailThreshold; k++) {
                 try {
                     let head = await this.pool.claims.request(i, kind, 'active')

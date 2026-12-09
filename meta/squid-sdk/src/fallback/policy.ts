@@ -39,7 +39,12 @@ export interface FallbackPolicy {
     allDownPollMs?: number
     /** Cooldown an `unhealthy` source waits before it returns to `unknown` and is re-probed. */
     cooldownMs?: number
-    /** `K` — consecutive failed liveness probes that flip a source `unhealthy`. */
+    /**
+     * `K` — consecutive failed liveness probes that flip a source `unhealthy`. Also how many times
+     * `getHead()` asks the source the stream is reading before it asks the others: those requests
+     * are not liveness probes (the source's batches are), but a head request that fails that many
+     * times in a row is retried no further.
+     */
     livenessFailThreshold?: number
     /** `M` — consecutive liveness passes (with capability confirmed) required to become `healthy`. */
     livenessRecoverThreshold?: number

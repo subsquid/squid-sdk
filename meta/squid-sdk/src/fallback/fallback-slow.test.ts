@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
 import type {FallbackPolicy} from './policy'
-import {type TestBlock, blk, batch, MockSource, ranked, fallback} from './test-util'
+import {type TestBlock, blk, batch, MockSource, ranked, fallback} from './fallback.test-util'
 
 describe('FallbackDataSource — sources that are slower than the chain for a while', () => {
     // The chain makes 4 blocks/s and the stream starts 200_000 blocks behind. Each source delivers

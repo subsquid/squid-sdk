@@ -4,7 +4,7 @@ import {describe, expect, it, vi} from 'vitest'
 import {PoolLease, RELEASED} from './lease'
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
-import {type TestBlock, hang} from './test-util'
+import {type TestBlock, hang} from './fallback.test-util'
 import {PoolWrites} from './writes'
 
 /**
