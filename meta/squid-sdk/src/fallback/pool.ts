@@ -69,7 +69,7 @@ export interface PoolView<B> {
     readonly logger: Logger
     readonly getBlockRef: (block: B) => BlockRef
     readonly slots: readonly SlotView<B>[]
-    readonly claims: Readonly<Pick<Claims, 'known' | 'lastFailed'>>
+    readonly claims: Readonly<Pick<Claims, 'known' | 'lastFailed' | 'last'>>
 }
 
 /**

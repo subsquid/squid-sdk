@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest'
 
+import {classifyError} from './diagnostics'
 import {SourceHealth} from './health'
 import {resolvePolicy} from './policy'
 import type {Health} from './policy'
@@ -13,7 +14,7 @@ function slots(states: ('healthy' | 'unhealthy' | 'unknown')[]) {
     return states.map((state) => {
         let h = new SourceHealth(policy, false)
         if (state === 'healthy') h.onLivenessPass()
-        if (state === 'unhealthy') h.onStreamError()
+        if (state === 'unhealthy') h.onFailure(classifyError('stream', new Error('down')))
         expect(h.state).toBe(state)
         return {health: h, reclaim: new ReclaimBackoff(1000, 8000), probation: new SwitchUpProbation()}
     })
@@ -117,7 +118,7 @@ describe('sourcesToAvoid', () => {
         let health = states.map((s) => {
             let h = new SourceHealth(resolvePolicy({cooldownMs: 1_000_000, livenessRecoverThreshold: 1}), false)
             if (s === 'healthy') h.onLivenessPass()
-            if (s === 'unhealthy') h.onStreamError()
+            if (s === 'unhealthy') h.onFailure(classifyError('stream', new Error('down')))
             return h
         })
         return health.map((h) => ({health: h, reclaim: new ReclaimBackoff(1000, 8000), probation: new SwitchUpProbation()}))

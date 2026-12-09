@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest'
 
+import {classifyError} from './diagnostics'
 import {setup, drive} from './starvation-harness'
 import {type TestBlock, blk, batch, MockSource, fallback} from './test-util'
 
@@ -324,7 +325,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             preferPrimary: 'onFailureOnly',
             clock: () => now,
         })
-        fb.health[2].onStreamError()
+        fb.health[2].onFailure(classifyError('stream', new Error('down')))
 
         for await (let _ of fb.getStream({from: 100})) {
             if (fb.activeIndex !== 0) break

@@ -43,20 +43,55 @@ export interface StreamView {
     readonly deliveredHead: BlockRef | undefined
     readonly delivered: boolean
     readonly awaitingSince: number | undefined
-    readonly released: boolean
     /** Per source, the highest block it delivered on this stream. */
     readonly served: readonly (number | undefined)[]
     readonly gauges: StreamGauges
     /** A head request made through the fallback took `ms`, see `FallbackStream.onHeadWait`. */
     onHeadWait(ms: number): void
+    /** The source lag, for metrics, see `FallbackStream.sourceLag`. */
+    sourceLag(): number
 }
 
-/** How a stream takes its fallback and gives it back: a fallback reads one stream at a time. */
-export interface StreamOwner {
+/**
+ * A fallback's streams: the one being read, and the one started last. A fallback reads one stream
+ * at a time: a stream takes the slot at its first `next()` and gives it back when it ends. The
+ * fallback reports the last stream's state, and head delegation reads it.
+ */
+export class StreamSlot {
+    #current: StreamView | undefined
+    #last: StreamView | undefined
+
+    /** The stream being read, until it ends, fails or its consumer calls `return()`. */
+    get current(): StreamView | undefined {
+        return this.#current
+    }
+
+    /**
+     * The most recently started stream, ended or not. Read when it is needed, not captured: a head
+     * that outlives its stream is judged against the stream that replaced it, since after a
+     * reorganisation the old one's blocks may be orphaned.
+     */
+    get last(): StreamView | undefined {
+        return this.#last
+    }
+
     /** The stream's first `next()`: throws if another stream is still being read. */
-    start(stream: StreamView): void
+    start(stream: StreamView): void {
+        if (this.#current != null) {
+            throw new Error(
+                'FallbackDataSource reads one stream at a time, and the previous stream ' +
+                    'has not been ended: break out of its for-await loop, or call return() ' +
+                    'on its iterator, before reading another (see FallbackDataSource.getStream)',
+            )
+        }
+        this.#current = stream
+        this.#last = stream
+    }
+
     /** The stream ended, failed or was returned. */
-    end(stream: StreamView): void
+    end(stream: StreamView): void {
+        if (this.#current === stream) this.#current = undefined
+    }
 }
 
 /**
@@ -140,7 +175,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         pool: SourcePool<B>,
         private req: StreamRequest,
         kind: HeightKind,
-        private owner: StreamOwner,
+        private slot: Pick<StreamSlot, 'start' | 'end'>,
     ) {
         this.pool = pool
         this.#pool = pool
@@ -167,7 +202,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         if (this.released) return DONE
         if (this.#run == null) {
             try {
-                this.owner.start(this)
+                this.slot.start(this)
             } catch (e) {
                 this.release()
                 throw e
@@ -207,7 +242,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     release(): void {
         if (this.released) return
         this.#lease.revoke()
-        this.owner.end(this)
+        this.slot.end(this)
         this.gauges.close()
         // Close the source's stream now, without waiting: a `return()` on this stream's generator
         // queues behind a `next()` stalled inside that source, and a source that is itself a
@@ -423,6 +458,32 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             if (up != null) return {kind: 'switch_up', to: up}
         }
         return undefined
+    }
+
+    /**
+     * Source lag from the known claims, for metrics: the best claim among the other eligible
+     * sources minus the active source's claim (claimed vs claimed). Derived from the cached claims
+     * only, never requests one; `0` when either side is unknown.
+     *
+     * The active claim is bounded below by what the source served on this stream: at the tip the
+     * fallback does not refresh the active source's claim, so the cached one falls behind the
+     * blocks the source goes on to deliver, and a source that delivered a block can serve at least
+     * that block. Without the bound, a healthy source at the tip reads as many blocks behind.
+     */
+    sourceLag(): number {
+        let active = this.#pool.activeIndex
+        if (active == null) return 0
+        let claims = this.pool.claims
+        let claimed = claims.last(active, this.kind)?.height
+        if (claimed == null) return 0
+        let served = this.#served[active]
+        let mine = served != null && served > claimed ? served : claimed
+        let others: number | undefined
+        for (let i of eligibleOthers(this.pool.slots, active)) {
+            let h = claims.last(i, this.kind)?.height
+            if (h != null && (others == null || h > others)) others = h
+        }
+        return others == null ? 0 : Math.max(0, others - mine)
     }
 
     /**

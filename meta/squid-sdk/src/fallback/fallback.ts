@@ -10,8 +10,7 @@ import {fallbackMetricsSink} from './metrics'
 import type {PaceReport} from './pace'
 import {type FallbackPolicy, type ResolvedPolicy, resolvePolicy} from './policy'
 import {type RankedSource, SourcePool} from './pool'
-import {eligibleOthers} from './selection'
-import {FallbackStream, type StreamView} from './stream'
+import {FallbackStream, StreamSlot} from './stream'
 
 export type {PaceReport} from './pace'
 export type {RankedSource} from './pool'
@@ -119,12 +118,10 @@ export class FallbackDataSource<B> implements DataSource<B> {
     /** Head delegation, see {@link HeadDelegation}. */
     #heads: HeadDelegation<B>
     /**
-     * The most recently started stream (see {@link FallbackStream}): the one being read while
-     * it is `#current`. Metrics and head delegation read its kind, frontier and delivery state.
+     * The stream being read, and the one started last (see {@link FallbackStream}): metrics and
+     * head delegation read the last one's kind, frontier, delivery state and gauges.
      */
-    #lastStream: StreamView | undefined
-    /** The stream being read, until it ends or its consumer calls `return()`, see {@link getStream}. */
-    #current: StreamView | undefined
+    #streams = new StreamSlot()
 
     constructor(options: FallbackDataSourceOptions<B>) {
         if (options.sources.length === 0) {
@@ -133,10 +130,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.policy = resolvePolicy(options.policy)
         this.pool = new SourcePool(options.sources, this.policy, options.getBlockRef)
         this.health = this.pool.slots.map((s) => s.health)
-        this.#heads = new HeadDelegation(this.pool, {
-            current: () => this.#current,
-            last: () => this.#lastStream,
-        })
+        this.#heads = new HeadDelegation(this.pool, this.#streams)
     }
 
     /** The source being driven; `undefined` while every source is unavailable. */
@@ -151,7 +145,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     /** The freshness gauges of the last stream started, see {@link StreamGauges}. */
     get #gauges(): StreamGauges {
-        return this.#lastStream?.gauges ?? NO_GAUGES
+        return this.#streams.last?.gauges ?? NO_GAUGES
     }
 
     /** Delivery lag, see {@link FallbackMetrics}. */
@@ -215,22 +209,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
      * returned, so a second one throws on its first `next()` while the first is in that state.
      */
     #open(req: StreamRequest, kind: HeightKind): FallbackStream<B> {
-        return new FallbackStream(this.pool, req, kind, {
-            start: (stream) => {
-                if (this.#current != null) {
-                    throw new Error(
-                        'FallbackDataSource reads one stream at a time, and the previous stream ' +
-                            'has not been ended: break out of its for-await loop, or call return() ' +
-                            'on its iterator, before reading another (see FallbackDataSource.getStream)',
-                    )
-                }
-                this.#current = stream
-                this.#lastStream = stream
-            },
-            end: (stream) => {
-                if (this.#current === stream) this.#current = undefined
-            },
-        })
+        return new FallbackStream(this.pool, req, kind, this.#streams)
     }
 
     /**
@@ -267,7 +246,7 @@ export class FallbackDataSource<B> implements DataSource<B> {
 
     /** Snapshot of the observable state for export to a metrics surface. */
     metrics(): FallbackMetrics {
-        let stream = this.#lastStream
+        let stream = this.#streams.last
         let kind = stream?.kind ?? 'latest'
         let gauges = this.#gauges
         return {
@@ -290,30 +269,8 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
-    /**
-     * Source lag from the known claims, for metrics: the best claim among the other eligible
-     * sources minus the active source's claim (claimed vs claimed). Derived from the cached claims
-     * only, never requests one; `0` when either side is unknown.
-     *
-     * The active claim is bounded below by what the source served on this stream: at the tip the
-     * fallback does not refresh the active source's claim, so the cached one falls behind the
-     * blocks the source goes on to deliver, and a source that delivered a block can serve at least
-     * that block. Without the bound, a healthy source at the tip reads as many blocks behind.
-     */
+    /** Source lag from the known claims, for metrics, see `FallbackStream.sourceLag`. */
     get sourceLag(): number {
-        let active = this.activeIndex
-        if (active == null) return 0
-        let kind = this.#lastStream?.kind ?? 'latest'
-        let claims = this.pool.claims
-        let claimed = claims.last(active, kind)?.height
-        if (claimed == null) return 0
-        let served = this.#lastStream?.served[active]
-        let mine = served != null && served > claimed ? served : claimed
-        let others: number | undefined
-        for (let i of eligibleOthers(this.pool.slots, active)) {
-            let h = claims.last(i, kind)?.height
-            if (h != null && (others == null || h > others)) others = h
-        }
-        return others == null ? 0 : Math.max(0, others - mine)
+        return this.#streams.last?.sourceLag() ?? 0
     }
 }
