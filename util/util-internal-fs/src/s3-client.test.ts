@@ -131,6 +131,24 @@ describe('createS3Client', () => {
         expect(elapsed).toBeLessThan(9_000)
     }, 20_000)
 
+    // After headers slower than 3 s, the handler re-arms the socket's timeout to its own
+    // socketTimeout minus 3 s (@smithy/node-http-handler 4.x); the bound must stay as configured.
+    it('completes a GET with headers after 3 s and body gaps below the socket timeout', async () => {
+        let url = await endpoint((_req, res) => {
+            let timers = [
+                setTimeout(() => {
+                    sendHead(res)
+                    res.write(Buffer.alloc(10))
+                }, 3_200),
+                setTimeout(() => res.write(Buffer.alloc(10)), 3_200 + 4_000),
+                setTimeout(() => res.end(Buffer.alloc(SIZE - 20)), 3_200 + 8_000)
+            ]
+            res.on('close', () => timers.forEach(clearTimeout))
+        })
+        let body = await readBody(client(url, {socketTimeout: 6_500}))
+        expect(body.length).toBe(SIZE)
+    }, 30_000)
+
     it('fails a request whose response never starts, within the socket timeout', async () => {
         let url = await endpoint(() => {})
         let c = client(url, {socketTimeout: 300})
