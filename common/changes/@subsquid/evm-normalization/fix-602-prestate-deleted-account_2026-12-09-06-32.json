@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-normalization",
+      "comment": "Emit `-` stateDiff records for balance, code and nonce of accounts deleted in prestateTracer diffMode",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/evm-normalization",
+  "email": "bowenyin@tencent.com"
+}
