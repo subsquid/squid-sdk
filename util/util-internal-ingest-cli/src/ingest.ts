@@ -4,7 +4,7 @@ import {assertNotNull, def, runProgram, waitDrain} from '@subsquid/util-internal
 import {ArchiveLayout} from '@subsquid/util-internal-archive-layout'
 import {FileOrUrl, nat, positiveInt, Url} from '@subsquid/util-internal-commander'
 import {createFs} from '@subsquid/util-internal-fs'
-import {HttpApp, HttpContext, HttpError, waitForInterruption} from '@subsquid/util-internal-http-server'
+import {HttpApp, HttpContext, HttpError, ListeningServer, waitForInterruption} from '@subsquid/util-internal-http-server'
 import {assertRange, isRange, Range} from '@subsquid/util-internal-range'
 import {Command} from 'commander'
 import {Writable} from 'stream'
@@ -150,6 +150,11 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
     }
 
     private async runService(): Promise<void> {
+        let server = await this.startService()
+        return waitForInterruption(server)
+    }
+
+    private async startService(): Promise<ListeningServer> {
         let port = this.options().service ?? 0
         let log = this.log().child('service')
         let app = new HttpApp()
@@ -190,7 +195,7 @@ export class Ingest<O extends IngestOptions = IngestOptions> {
             `Data service is listening on port ${server.port}. ` +
             `Note, that this service is dumb and not supposed to be public.`
         )
-        return waitForInterruption(server)
+        return server
     }
 
     run(): void {
