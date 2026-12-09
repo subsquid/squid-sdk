@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/evm-rpc",
+      "comment": "Accept the Tempo configurable account signature (T14), which the node sends as RLP hex: as a 0x76 transaction signature, inside a keychain signature and as a key authorization signature. It enters the transaction hash as 0x05 followed by the RLP, and the account it names is the sender",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/evm-rpc"
+}

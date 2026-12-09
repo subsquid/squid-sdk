@@ -11,7 +11,14 @@ import {
     getChainId
 } from './helpers/fixture-loader'
 import {ChainUtils} from '../src/chain-utils'
-import {BlockAccessList, GetBlock, Transaction} from '../src/rpc-data'
+import {encodeTransaction, transactionHash} from '../src/verification'
+import {
+    BlockAccessList,
+    GetBlock,
+    TempoSignatureObject,
+    TempoSignedKeyAuthorization,
+    Transaction
+} from '../src/rpc-data'
 
 
 describe('Verification Functions', () => {
@@ -186,5 +193,77 @@ describe('Amsterdam header commitments', () => {
         expect(utils.calculateBlockAccessListHash([])).toEqual(
             '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347'
         )
+    })
+})
+
+
+// Tempo T14: a 0x76 transaction signed by a configurable account. The node sends
+// the signature as RLP hex, not as an object.
+describe('Tempo configurable account signature', () => {
+    const utils = new ChainUtils(getChainId('tempo-mainnet'))
+
+    function configurableOrKeychainTx(block: GetBlock): Transaction {
+        let txs = block.transactions as Transaction[]
+        return assertNotNull(txs.find(tx => typeof tx.signature === 'string' || (tx.signature as any)?.userAddress))
+    }
+
+    function configurableTx(block: GetBlock): Transaction {
+        let txs = block.transactions as Transaction[]
+        return assertNotNull(txs.find(tx => typeof tx.signature === 'string'))
+    }
+
+    it('the account is the sender', () => {
+        const tx = configurableTx(loadBlock('tempo-mainnet', 52855031))
+        expect(utils.recoverTxSender(tx)).toEqual(tx.from)
+    })
+
+    it('a forged signature byte fails the transactions root', async () => {
+        const block = loadBlock('tempo-mainnet', 52855031)
+        const tx = configurableTx(block)
+        const signature = tx.signature as string
+        tx.signature = signature.slice(0, -1) + (signature.endsWith('0') ? '1' : '0')
+        expect(await utils.calculateTransactionsRoot(block)).not.toEqual(block.transactionsRoot)
+    })
+
+    it('is accepted inside a keychain and as a key authorization signature', () => {
+        const signature = configurableTx(loadBlock('tempo-mainnet', 52855031)).signature as string
+        const keychain = {userAddress: '0xa94181949a6f79d38019f137859d7a44631fde8a', signature, version: 'v2'}
+        const keyAuthorization = {
+            chainId: '0x1079',
+            keyType: 'secp256k1',
+            keyId: '0xa94181949a6f79d38019f137859d7a44631fde8a',
+            signature
+        }
+        expect(TempoSignatureObject.validate(keychain)).toBeUndefined()
+        expect(TempoSignedKeyAuthorization.validate(keyAuthorization)).toBeUndefined()
+    })
+
+    it('a missing required field fails sender recovery', () => {
+        const fixtures = [['tempo-mainnet', 52855031], ['tempoModerato', 45752197]] as const
+
+        for (const [network, height] of fixtures) {
+            const tx = configurableOrKeychainTx(loadBlock(network, height))
+            delete tx.calls
+
+            const chain = new ChainUtils(getChainId(network))
+            expect(() => chain.recoverTxSender(tx)).toThrow('tx.calls is missing for 0x76 tx')
+        }
+    })
+
+    // No live transaction grants a configurable account key yet. The reference is
+    // the node encoding with the key type byte set to 3, the Tempo enum value.
+    it('encodes the configurable account key type as 3', () => {
+        const block = loadBlock('tempoModerato', 45752197)
+        const tx = assertNotNull((block.transactions as Transaction[]).find(tx => tx.keyAuthorization != null))
+        const keyAuthorization = assertNotNull(tx.keyAuthorization)
+        expect(transactionHash(tx)).toEqual(tx.hash)
+
+        // RLP: chainId 0xa5bf, the key type, the 20-byte keyId
+        const fields = (keyType: string) => `82a5bf${keyType}94${keyAuthorization.keyId.slice(2)}`
+        const secp256k1 = encodeTransaction(tx).toString('hex')
+        expect(secp256k1).toContain(fields('80'))
+
+        keyAuthorization.keyType = 'configurableAccount'
+        expect(encodeTransaction(tx).toString('hex')).toEqual(secp256k1.replace(fields('80'), fields('03')))
     })
 })

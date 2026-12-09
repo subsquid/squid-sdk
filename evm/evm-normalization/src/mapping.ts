@@ -10,6 +10,7 @@ import {
     EIP7702Authorization,
     TempoCall,
     TempoPrimitiveSignature,
+    TempoAccountSignature,
     TempoKeychainSignature,
     TempoSignature,
     TempoSignedAuthorization,
@@ -538,16 +539,22 @@ function mapTempoPrimitiveSignature(src: rpc.TempoPrimitiveSignature): TempoPrim
 }
 
 
+function mapTempoAccountSignature(src: rpc.TempoAccountSignature): TempoAccountSignature {
+    if (typeof src === 'string') return src
+    return mapTempoPrimitiveSignature(src)
+}
+
+
 function mapTempoSignature(src: rpc.TempoSignatureObject): TempoSignature {
-    if ('userAddress' in src) {
+    if (typeof src === 'object' && 'userAddress' in src) {
         let result: TempoKeychainSignature = {
             userAddress: src.userAddress.toLowerCase(),
-            signature: mapTempoPrimitiveSignature(src.signature)
+            signature: mapTempoAccountSignature(src.signature)
         }
         if (src.version != null) result.version = src.version
         return result
     }
-    return mapTempoPrimitiveSignature(src as rpc.TempoPrimitiveSignature)
+    return mapTempoAccountSignature(src)
 }
 
 
@@ -593,7 +600,7 @@ function mapTempoSignedKeyAuthorization(src: rpc.TempoSignedKeyAuthorization): T
         keyId: src.keyId.toLowerCase(),
         expiry: src.expiry ?? undefined,
         limits: src.limits?.map(mapTempoTokenLimit),
-        signature: mapTempoPrimitiveSignature(src.signature),
+        signature: mapTempoAccountSignature(src.signature),
         allowedCalls: src.allowedCalls?.map(mapTempoCallScope),
         witness: src.witness ?? undefined,
         isAdmin: src.isAdmin ?? undefined,
