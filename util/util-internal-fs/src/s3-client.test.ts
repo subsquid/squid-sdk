@@ -1,23 +1,36 @@
 import {GetObjectCommand, HeadObjectCommand, S3Client, S3ClientConfig} from '@aws-sdk/client-s3'
+import * as fs from 'fs'
 import * as http from 'http'
+import * as https from 'https'
 import {AddressInfo} from 'net'
-import {afterEach, describe, expect, it} from 'vitest'
+import * as path from 'path'
+import * as tls from 'tls'
+import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest'
 import {createS3Client, S3ClientTimeouts} from './s3-client'
 import {S3Fs} from './s3'
 
 
+// A self-signed certificate for 127.0.0.1, made for these tests only
+const FIXTURES = path.join(__dirname, '../test/fixtures')
+const TEST_TLS = {
+    key: fs.readFileSync(path.join(FIXTURES, 'localhost-test.key'), 'utf8'),
+    cert: fs.readFileSync(path.join(FIXTURES, 'localhost-test.crt'), 'utf8')
+}
+
+
 /**
- * A local S3 endpoint. `respond` gets each request and writes the response, or part of it, or
- * nothing at all.
+ * A local S3 endpoint, over plain HTTP or over TLS with {@link TEST_TLS}. `respond` gets each
+ * request and writes the response, or part of it, or nothing at all.
  */
 async function fakeEndpoint(
-    respond: (req: http.IncomingMessage, res: http.ServerResponse) => void
+    respond: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+    secure = false
 ): Promise<{url: string, close: () => Promise<void>}> {
-    let server = http.createServer(respond)
+    let server = secure ? https.createServer(TEST_TLS, respond) : http.createServer(respond)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     let port = (server.address() as AddressInfo).port
     return {
-        url: `http://127.0.0.1:${port}`,
+        url: `${secure ? 'https' : 'http'}://127.0.0.1:${port}`,
         close: () => new Promise(resolve => {
             server.closeAllConnections()
             server.close(() => resolve())
@@ -100,8 +113,8 @@ function trickle(interval: number) {
 describe('createS3Client', () => {
     let endpoints: {close: () => Promise<void>}[] = []
 
-    async function endpoint(respond: Parameters<typeof fakeEndpoint>[0]) {
-        let e = await fakeEndpoint(respond)
+    async function endpoint(respond: Parameters<typeof fakeEndpoint>[0], secure = false) {
+        let e = await fakeEndpoint(respond, secure)
         endpoints.push(e)
         return e.url
     }
@@ -158,9 +171,14 @@ describe('createS3Client', () => {
         ).toBeLessThan(2_000)
     })
 
-    it('fails a stalled GET on a reused connection', async () => {
+    /**
+     * The first request completes, every later one stalls mid-body. `connections` collects the
+     * server side of each connection, to check that the second request reused the first's.
+     */
+    function completeThenStall(connections: Set<unknown>) {
         let n = 0
-        let url = await endpoint((req, res) => {
+        return (req: http.IncomingMessage, res: http.ServerResponse) => {
+            connections.add(req.socket)
             n += 1
             if (n == 1) {
                 sendHead(res)
@@ -168,10 +186,16 @@ describe('createS3Client', () => {
             } else {
                 stallMidBody(req, res)
             }
-        })
+        }
+    }
+
+    it('fails a stalled GET on a reused connection', async () => {
+        let connections = new Set()
+        let url = await endpoint(completeThenStall(connections))
         let c = client(url, {socketTimeout: 300})
         expect((await readBody(c)).length).toBe(SIZE)
         expect(await timeToReject(readBody(c))).toBeLessThan(2_000)
+        expect(connections.size).toBe(1)
     })
 
     it('completes a slow but steady GET that takes longer than the socket timeout', async () => {
@@ -186,5 +210,70 @@ describe('createS3Client', () => {
         let url = await endpoint(stallMidBody)
         let fs = new S3Fs({root: 'b', client: client(url, {socketTimeout: 300})})
         expect(await timeToReject(fs.readFile('k'))).toBeLessThan(2_000)
+    })
+
+    // Production endpoints are HTTPS, where the agent's sockets are TLSSockets.
+    describe('over TLS', () => {
+        // Trust the test certificate for this file's process only; verification stays on.
+        let defaultCAs: string[]
+        beforeAll(() => {
+            defaultCAs = tls.getCACertificates('default')
+            tls.setDefaultCACertificates([...defaultCAs, TEST_TLS.cert])
+        })
+        afterAll(() => {
+            tls.setDefaultCACertificates(defaultCAs)
+        })
+
+        function secureEndpoint(respond: Parameters<typeof fakeEndpoint>[0]) {
+            return endpoint(respond, true)
+        }
+
+        it('verifies the certificate', async () => {
+            let url = await secureEndpoint((_req, res) => {
+                sendHead(res)
+                res.end(Buffer.alloc(SIZE))
+            })
+            expect((await readBody(client(url, {socketTimeout: 300}))).length).toBe(SIZE)
+            tls.setDefaultCACertificates(defaultCAs)
+            try {
+                await expect(readBody(client(url, {socketTimeout: 300}))).rejects.toThrow(/self[- ]signed/)
+            } finally {
+                tls.setDefaultCACertificates([...defaultCAs, TEST_TLS.cert])
+            }
+        })
+
+        it('fails a GET whose body stalls, within the socket timeout', async () => {
+            let url = await secureEndpoint(stallMidBody)
+            let elapsed = await timeToReject(readBody(client(url, {socketTimeout: 300})))
+            expect(elapsed).toBeGreaterThanOrEqual(250)
+            expect(elapsed).toBeLessThan(2_000)
+        })
+
+        it('fails a GET whose body stalls after quick headers, with a socket timeout of 6 s or more', async () => {
+            let url = await secureEndpoint(stallMidBody)
+            let elapsed = await timeToReject(readBody(client(url, {socketTimeout: 6_500})))
+            expect(elapsed).toBeGreaterThanOrEqual(6_000)
+            expect(elapsed).toBeLessThan(9_000)
+        }, 20_000)
+
+        // At 6 s or more, so the stall is caught only by the bound the pooled connection keeps.
+        it('fails a stalled GET on a reused connection', async () => {
+            let connections = new Set()
+            let url = await secureEndpoint(completeThenStall(connections))
+            let c = client(url, {socketTimeout: 6_500})
+            expect((await readBody(c)).length).toBe(SIZE)
+            let elapsed = await timeToReject(readBody(c))
+            expect(elapsed).toBeGreaterThanOrEqual(6_000)
+            expect(elapsed).toBeLessThan(9_000)
+            expect(connections.size).toBe(1)
+        }, 20_000)
+
+        it('completes a slow but steady GET that takes longer than the socket timeout', async () => {
+            let url = await secureEndpoint(trickle(10))
+            let start = Date.now()
+            let body = await readBody(client(url, {socketTimeout: 300}))
+            expect(body.length).toBe(SIZE)
+            expect(Date.now() - start).toBeGreaterThan(600)
+        })
     })
 })
