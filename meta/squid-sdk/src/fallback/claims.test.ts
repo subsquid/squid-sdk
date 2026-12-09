@@ -52,24 +52,24 @@ function setup(
 describe('Claims', () => {
     it('reuses a claim recorded at or after `since`, and requests an older one again', async () => {
         let t = setup()
-        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
+        expect(await t.claims.get(0, 'latest', 'standby', {since: t.now()})).toBe(100)
         expect(t.claims.last(0, 'latest')).toMatchObject({height: 100, at: 1000, answeredAt: 1000})
 
         t.heads[0] = 101
         t.advance(10)
-        expect(await t.claims.get(0, 'latest', 'standby', 1000)).toBe(100) // recorded at 1000: reused
-        expect(await t.claims.get(0, 'latest', 'standby', 1001)).toBe(101) // older than that: asked
+        expect(await t.claims.get(0, 'latest', 'standby', {since: 1000})).toBe(100) // recorded at 1000: reused
+        expect(await t.claims.get(0, 'latest', 'standby', {since: 1001})).toBe(101) // older than that: asked
         expect(t.requests).toHaveLength(2)
     })
 
     it('says whether the last request got no answer, while the last answer is kept', async () => {
         let t = setup()
         expect(t.claims.lastFailed(0, 'latest')).toBe(false) // never asked
-        await t.claims.get(0, 'latest', 'standby', t.now())
+        await t.claims.get(0, 'latest', 'standby', {since: t.now()})
         expect(t.claims.lastFailed(0, 'latest')).toBe(false)
         t.heads[0] = new Error('down')
         t.advance(10)
-        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBeUndefined()
+        expect(await t.claims.get(0, 'latest', 'standby', {since: t.now()})).toBeUndefined()
         expect(t.claims.lastFailed(0, 'latest')).toBe(true)
         expect(t.claims.known(0, 'latest')).toBe(100)
         expect(t.claims.lastFailed(0, 'finalized')).toBe(false)
@@ -77,9 +77,9 @@ describe('Claims', () => {
 
     it('keeps the two kinds apart', async () => {
         let t = setup()
-        await t.claims.get(0, 'latest', 'standby', t.now())
+        await t.claims.get(0, 'latest', 'standby', {since: t.now()})
         expect(t.claims.last(0, 'finalized')).toBeUndefined()
-        await t.claims.get(0, 'finalized', 'standby', t.now())
+        await t.claims.get(0, 'finalized', 'standby', {since: t.now()})
         expect(t.requests.map((r) => r.kind)).toEqual(['latest', 'finalized'])
     })
 
@@ -132,13 +132,13 @@ describe('Claims', () => {
     it('returns claims coeval with an earlier read when read with the same `since`', async () => {
         // Source 0 was polled a while ago; with the bound of a later read, both are asked after it.
         let t = setup()
-        await t.claims.get(0, 'latest', 'standby', t.now())
+        await t.claims.get(0, 'latest', 'standby', {since: t.now()})
         t.advance(3000)
         let since = t.now()
         t.heads[0] = 150
         t.heads[1] = 250
-        expect(await t.claims.get(1, 'latest', 'standby', since)).toBe(250)
-        expect(await t.claims.get(0, 'latest', 'active', since)).toBe(150) // asked again, not the old 100
+        expect(await t.claims.get(1, 'latest', 'standby', {since})).toBe(250)
+        expect(await t.claims.get(0, 'latest', 'active', {since})).toBe(150) // asked again, not the old 100
         expect(t.requests).toHaveLength(3)
         for (let i of [0, 1]) expect(t.claims.last(i, 'latest')!.at).toBeGreaterThanOrEqual(since)
     })
@@ -182,12 +182,12 @@ describe('Claims', () => {
         let t = setup()
         t.heads[0] = new Error('down')
         let since = t.now()
-        expect(await t.claims.get(0, 'latest', role, since)).toBeUndefined()
-        expect(await t.claims.get(0, 'latest', role, since)).toBeUndefined() // not asked again
+        expect(await t.claims.get(0, 'latest', role, {since})).toBeUndefined()
+        expect(await t.claims.get(0, 'latest', role, {since})).toBeUndefined() // not asked again
         expect(t.requests).toHaveLength(1)
         t.heads[0] = 100
         t.advance(1)
-        expect(await t.claims.get(0, 'latest', role, t.now())).toBe(100)
+        expect(await t.claims.get(0, 'latest', role, {since: t.now()})).toBe(100)
         expect(t.requests).toHaveLength(2)
     })
 
@@ -203,7 +203,7 @@ describe('Claims', () => {
     it('reads an active failure as unknown without reporting it', async () => {
         let t = setup()
         t.heads[0] = new Error('down')
-        expect(await t.claims.get(0, 'latest', 'active', t.now())).toBeUndefined()
+        expect(await t.claims.get(0, 'latest', 'active', {since: t.now()})).toBeUndefined()
         expect(t.claims.last(0, 'latest')?.height).toBeUndefined()
         expect(t.failed).toEqual([])
     })
@@ -237,7 +237,7 @@ describe('Claims', () => {
     it('waits for the client with a null timeout', async () => {
         let t = setup({headPollTimeoutMs: null})
         t.delayMs[0] = 30
-        expect(await t.claims.get(0, 'latest', 'standby', t.now())).toBe(100)
+        expect(await t.claims.get(0, 'latest', 'standby', {since: t.now()})).toBe(100)
     })
 
     it('lets callers join a request in flight instead of sending another', async () => {
@@ -264,7 +264,7 @@ describe('Claims', () => {
         void t.claims.request(0, 'latest', 'active').catch(() => {})
         t.advance(10)
         let since = t.now()
-        let coeval = t.claims.get(0, 'latest', 'active', since)
+        let coeval = t.claims.get(0, 'latest', 'active', {since})
         expect(answers).toHaveLength(2) // a request of its own, sent at `since`
         answers[1]({number: 150, hash: '0x'})
         expect(await coeval).toBe(150)
@@ -417,7 +417,7 @@ describe('Claims — joining and the bound, with requests the test settles', () 
         let first = t.claims.request(0, 'latest', 'active') // live, 60 s timeout
         // A coeval standby read may not join `first` (sent before it): it sends its own and gives up.
         t.advance(1)
-        await t.claims.get(0, 'latest', 'standby', 1001) // times out after 20 ms of real time
+        await t.claims.get(0, 'latest', 'standby', {since: 1001}) // times out after 20 ms of real time
         expect(t.pending).toHaveLength(2)
         let joiner = t.claims.request(0, 'latest', 'active')
         expect(t.pending).toHaveLength(2) // joined `first`, no third request
@@ -442,15 +442,15 @@ describe('Claims — joining and the bound, with requests the test settles', () 
         let t = manual({headPollTimeoutMs: 10})
         // Two requests given up on, and a live one from a caller that waits longer.
         t.advance(1)
-        await t.claims.get(0, 'latest', 'standby', 1001)
+        await t.claims.get(0, 'latest', 'standby', {since: 1001})
         t.advance(1)
-        await t.claims.get(0, 'latest', 'standby', 1002)
+        await t.claims.get(0, 'latest', 'standby', {since: 1002})
         let live = t.claims.request(0, 'latest', 'active')
         expect(t.pending).toHaveLength(MAX_UNSETTLED)
         // A read coeval with a later one may not join the live request (sent before it), and may
         // not send another: it fails without a request.
         let since = t.advance(100)
-        expect(await t.claims.get(0, 'latest', 'standby', since)).toBeUndefined()
+        expect(await t.claims.get(0, 'latest', 'standby', {since})).toBeUndefined()
         expect(t.pending).toHaveLength(MAX_UNSETTLED)
         // The live request answers: that is the source's claim now.
         t.pending[MAX_UNSETTLED - 1].resolve({number: 42, hash: '0x'})
@@ -476,9 +476,12 @@ describe('Claims — results that arrive out of order', () => {
         )
         let older = claims.request(0, 'latest', 'active').catch(() => undefined)
         now += 10
-        let newer = claims.get(0, 'latest', 'active', now)
+        let newer = claims.get(0, 'latest', 'active', {since: now})
         expect(pending).toHaveLength(2)
-        return {claims, older, newer, pending, advance: (ms: number) => (now += ms)}
+        let advance = (ms: number) => {
+            now += ms
+        }
+        return {claims, older, newer, pending, advance}
     }
 
     it('keeps a newer failure over an older answer, which still counts as the last answer', async () => {
@@ -492,8 +495,8 @@ describe('Claims — results that arrive out of order', () => {
         expect(t.claims.lastFailed(0, 'latest')).toBe(true)
         expect(t.claims.known(0, 'latest')).toBe(7)
         expect(t.claims.highestHead(0, 'latest')).toEqual({number: 7, hash: '0x7'})
-        expect(t.claims.fresh(0, 'latest', 1010)).toBe(true) // the failure, requested at 1010
-        expect(t.claims.fresh(0, 'latest', 1011)).toBe(false)
+        expect(t.claims.fresh(0, 'latest', {since: 1010})).toBe(true) // the failure, requested at 1010
+        expect(t.claims.fresh(0, 'latest', {since: 1011})).toBe(false)
     })
 
     it('keeps a newer answer over an older failure', async () => {

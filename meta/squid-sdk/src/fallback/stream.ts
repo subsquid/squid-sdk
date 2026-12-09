@@ -521,7 +521,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * requests took; a whole finality step on a finalized stream).
      */
     private async exactDeliveryLag(active: number, writes: PoolWrites<B>): Promise<number | undefined> {
-        return this.publishReference(await this.othersBestClaim(active, this.pool.policy.clock(), writes))
+        return this.publishReference(await this.othersBestClaim(active, {since: this.pool.policy.clock()}, writes))
     }
 
     /**
@@ -587,7 +587,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         // active claim can show a deficit that is only the age difference. Before failing the source
         // over on a cached claim, read it coeval with the reference (one requested since is reused).
         if (judgeLag({...input, activeClaim: claim}) === 'behind') {
-            claim = await this.#lease.claim(active, 'active', ref.askedAt)
+            claim = await this.#lease.claim(active, 'active', {since: ref.askedAt})
         }
         return {claim, waitedMs: this.pool.policy.clock() - asked}
     }

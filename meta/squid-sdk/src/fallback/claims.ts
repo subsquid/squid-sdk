@@ -14,14 +14,33 @@ interface Unsettled {
     abandoned: boolean
 }
 
-/** Everything `Claims` keeps for one source and one {@link HeightKind}. */
+/** An answer to a request, with the stamps of {@link Claim}. */
+interface Answer {
+    head: BlockRef
+    /** The request's {@link Claim.seq}. */
+    seq: number
+    /** When the request started. */
+    at: number
+    /** When the answer came. */
+    answeredAt: number
+}
+
+/** A request that got no answer: when it failed, and its {@link Claim.seq}. */
+interface Failure {
+    seq: number
+    at: number
+}
+
+/**
+ * Everything `Claims` keeps for one source and one {@link HeightKind}. The last claim is not kept
+ * but derived: whichever of `lastAnswer` and `lastFailure` comes from the later-started request,
+ * the answer on a tie (see {@link Claims.request}).
+ */
 interface SourceClaims {
-    /** The last recorded claim, an answer or a failure. */
-    claim: Claim | undefined
-    /** The last head the source answered with, kept when a later request fails. */
-    known: BlockRef | undefined
-    /** The `seq` of the request behind `known`. */
-    knownSeq: number
+    /** The answer of the latest-started request that answered, kept when a later one fails. */
+    lastAnswer: Answer | undefined
+    /** The failure of the latest-started request that failed and records failures. */
+    lastFailure: Failure | undefined
     /** The highest head the source has ever answered with. */
     highest: BlockRef | undefined
     /**
@@ -54,10 +73,10 @@ export interface Claim {
 }
 
 /**
- * How fresh a read has to be: `'cached'` for a claim answered within `headTtlMs`, or an instant,
- * `since`, for a claim requested at or after it (coeval with another read that used it).
+ * How fresh a read has to be: `'cached'` for a claim answered within `headTtlMs`, or `{since}` for
+ * a claim requested at or after that instant (coeval with another read that used it).
  */
-export type Freshness = 'cached' | number
+export type Freshness = 'cached' | {since: number}
 
 /**
  * Who asks, which decides the timeout and what a result means for the source's health:
@@ -126,8 +145,8 @@ export const MAX_UNSETTLED = 3
  * Reads take a {@link Freshness}, and anything recorded that is not fresh enough is requested
  * again:
  * - `'cached'`: a claim answered within `headTtlMs`;
- * - `since = now`: a request now;
- * - coeval with an earlier read: the `since` that read used. Two claims read with the same `since`
+ * - `{since: now}`: a request now;
+ * - coeval with an earlier read: the `{since}` that read used. Two claims read with the same `since`
  *   were both answered after that instant, so comparing them compares the chain at the same moment,
  *   give or take the requests' own duration. Claims of different ages would differ by what the chain
  *   made in between.
@@ -146,9 +165,8 @@ export class Claims {
         private hooks: ClaimHooks,
     ) {
         let empty = (): SourceClaims => ({
-            claim: undefined,
-            known: undefined,
-            knownSeq: 0,
+            lastAnswer: undefined,
+            lastFailure: undefined,
             highest: undefined,
             unsettled: [],
         })
@@ -157,13 +175,12 @@ export class Claims {
 
     /** The last recorded claim of source `i`, without a request. */
     last(i: number, kind: HeightKind): Claim | undefined {
-        return this.#records[i][kind].claim
+        return lastClaim(this.#records[i][kind])
     }
 
     /** Whether source `i`'s last recorded claim is a failure: its last request got no answer. */
     lastFailed(i: number, kind: HeightKind): boolean {
-        let claim = this.#records[i][kind].claim
-        return claim != null && claim.height == null
+        return failedLast(this.#records[i][kind])
     }
 
     /**
@@ -172,7 +189,7 @@ export class Claims {
      * than a reorganisation, so this is a lower bound on what it can serve now.
      */
     known(i: number, kind: HeightKind): number | undefined {
-        return this.#records[i][kind].known?.number
+        return this.#records[i][kind].lastAnswer?.head.number
     }
 
     /**
@@ -186,13 +203,13 @@ export class Claims {
 
     /** Whether source `i`'s recorded claim (or failure) is as fresh as `freshness` asks. */
     fresh(i: number, kind: HeightKind, freshness: Freshness): boolean {
-        let claim = this.#records[i][kind].claim
+        let claim = this.last(i, kind)
         if (claim == null) return false
         if (freshness === 'cached') {
             // `now - answeredAt < headTtlMs` for the millisecond clock (`0` caches nothing).
             return claim.answeredAt > this.policy.clock() - this.policy.headTtlMs
         }
-        return claim.at >= freshness
+        return claim.at >= freshness.since
     }
 
     /**
@@ -200,10 +217,10 @@ export class Claims {
      * fresh as `freshness` asks. `undefined` when unknown (the request failed).
      */
     async get(i: number, kind: HeightKind, role: 'standby' | 'active', freshness: Freshness): Promise<number | undefined> {
-        if (this.fresh(i, kind, freshness)) return this.#records[i][kind].claim!.height
+        if (this.fresh(i, kind, freshness)) return this.last(i, kind)!.height
         try {
             // A read coeval with an earlier one may join only a request sent since that one.
-            return (await this.#ask(i, kind, role, freshness === 'cached' ? undefined : freshness)).number
+            return (await this.#ask(i, kind, role, freshness === 'cached' ? undefined : freshness.since)).number
         } catch {
             return undefined // reported through the hooks where it is a liveness signal
         }
@@ -275,27 +292,22 @@ export class Claims {
     }
 
     /**
-     * Record `head`, the answer of request `req`, unless a request started after it has been
-     * recorded already (see {@link request}). Idempotent: the same answer recorded twice changes
-     * nothing.
+     * Record `head`, the answer of request `req`, unless an answer to a request started after it has
+     * been recorded already (see {@link request}). Idempotent: the same answer recorded twice
+     * changes nothing.
      */
     #recordAnswer(record: SourceClaims, req: {seq: number; at: number}, head: BlockRef): void {
-        let recorded = record.claim
-        if (recorded == null || req.seq > recorded.seq || (req.seq === recorded.seq && recorded.height == null)) {
-            record.claim = {height: head.number, at: req.at, answeredAt: this.policy.clock(), seq: req.seq}
+        if (req.seq > (record.lastAnswer?.seq ?? 0)) {
+            record.lastAnswer = {head, seq: req.seq, at: req.at, answeredAt: this.policy.clock()}
         }
         if (record.highest == null || head.number > record.highest.number) record.highest = head
-        if (req.seq > record.knownSeq) {
-            record.known = head
-            record.knownSeq = req.seq
-        }
     }
 
     /**
      * Request source `i`'s claim now and record it. Throws when the request fails. Results can
-     * arrive out of order (a background refresh and a delegated request may overlap): a result is
-     * recorded only if no request started after it has been recorded already, so an older answer
-     * never replaces a newer one (a rollback the newer one saw, say). An answer does replace a
+     * arrive out of order (a background refresh and a delegated request may overlap): the last
+     * claim is the result of the latest-started request, so an older answer never replaces a newer
+     * one (a rollback the newer one saw, say), nor a newer failure. An answer does replace a
      * failure of the same request: a caller with a shorter timeout that joined it may have recorded
      * one before the answer came.
      */
@@ -330,12 +342,31 @@ export class Claims {
             if (liveness) this.hooks.passed(i)
             return head
         } catch (e) {
-            if (recordsFailure && req.seq > (record.claim?.seq ?? 0)) {
-                let now = this.policy.clock()
-                record.claim = {height: undefined, at: now, answeredAt: now, seq: req.seq}
+            if (recordsFailure && req.seq > (record.lastFailure?.seq ?? 0)) {
+                record.lastFailure = {seq: req.seq, at: this.policy.clock()}
             }
             if (liveness) this.hooks.failed(i, e)
             throw e
         }
     }
+}
+
+/**
+ * Whether `record`'s last claim is its failure: it came from a later-started request than its last
+ * answer. A tie is one request that both failed (a caller with a shorter timeout gave up on it)
+ * and answered (to a caller that waited longer): the answer stands.
+ */
+function failedLast(record: SourceClaims): boolean {
+    let {lastAnswer, lastFailure} = record
+    return lastFailure != null && lastFailure.seq > (lastAnswer?.seq ?? 0)
+}
+
+/** `record`'s last claim: its last answer or its last failure, whichever is later (see {@link failedLast}). */
+function lastClaim(record: SourceClaims): Claim | undefined {
+    if (failedLast(record)) {
+        let {seq, at} = record.lastFailure!
+        return {height: undefined, at, answeredAt: at, seq}
+    }
+    let answer = record.lastAnswer
+    return answer && {height: answer.head.number, at: answer.at, answeredAt: answer.answeredAt, seq: answer.seq}
 }

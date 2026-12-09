@@ -42,7 +42,7 @@ export class SwitchUp<B> {
         let due = this.#dueRechecks(active, frontier, now)
         if (due.length > 0) {
             // A claim requested at or after `now`: fresh, not the cached one.
-            let heights = await this.lease.pollStandbys(due, now, writes)
+            let heights = await this.lease.pollStandbys(due, {since: now}, writes)
             this.#recordRechecks(due, heights, now, frontier)
         }
         return this.#target(active, frontier, writes)
