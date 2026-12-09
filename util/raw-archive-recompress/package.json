@@ -20,8 +20,6 @@
     "test": "vitest --run"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1136.0",
-    "@smithy/node-http-handler": "^2.5.0",
     "@subsquid/logger": "^1.6.0",
     "@subsquid/util-internal": "^3.3.1",
     "@subsquid/util-internal-archive-layout": "^2.2.0",
