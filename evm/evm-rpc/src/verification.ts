@@ -12,6 +12,8 @@ import {
     TempoCall,
     TempoSignatureObject,
     TempoPrimitiveSignature,
+    TempoAccountSignature,
+    TempoConfigurableAccountSignature,
     TempoKeychainSignature,
     TempoSignedAuthorization,
     TempoSignedKeyAuthorization,
@@ -270,7 +272,7 @@ function decodeAuthorizationList(authorizationList: EIP7702AuthorizationItem[]) 
 }
 
 
-function encodeTransaction(tx: Transaction): Buffer {
+export function encodeTransaction(tx: Transaction): Buffer {
     if (tx.type == '0x0') {
         return Buffer.from(
             RLP.encode([
@@ -544,8 +546,31 @@ function encodeTempoPrimitiveSignatureBytes(sig: TempoPrimitiveSignature): Uint8
 }
 
 
+// Tempo SIGNATURE_TYPE_CONFIGURABLE_ACCOUNT
+const TEMPO_CONFIGURABLE_ACCOUNT_TYPE = 0x05
+
+
 /**
- * Encode a Tempo signature (primitive or Keychain) as raw bytes.
+ * The node leaves the type byte out of the JSON, but the wire form has it:
+ * 0x05 || rlp(account, config, signatures, ...)
+ *
+ * https://github.com/tempoxyz/tempo/blob/main/crates/primitives/src/transaction/configurable_account/mod.rs
+ */
+function encodeTempoConfigurableAccountBytes(sig: TempoConfigurableAccountSignature): Uint8Array {
+    return concatBytes(new Uint8Array([TEMPO_CONFIGURABLE_ACCOUNT_TYPE]), decodeHex(sig))
+}
+
+
+function encodeTempoAccountSignatureBytes(sig: TempoAccountSignature): Uint8Array {
+    if (isConfigurableAccountSignature(sig)) {
+        return encodeTempoConfigurableAccountBytes(sig)
+    }
+    return encodeTempoPrimitiveSignatureBytes(sig)
+}
+
+
+/**
+ * Encode a Tempo signature (primitive, Keychain or configurable account) as raw bytes.
  *
  * Keychain format: type_byte(0x03 or 0x04) || userAddress(20) || innerSignatureBytes
  *
@@ -556,15 +581,22 @@ function encodeTempoSignatureBytes(sig: TempoSignatureObject): Uint8Array {
         // Keychain V1 (0x03) is the serde default; V2 (0x04) only when explicit
         let typeByte = sig.version === 'v2' ? 0x04 : 0x03
         let userAddress = decodeHex(sig.userAddress)
-        let innerBytes = encodeTempoPrimitiveSignatureBytes(sig.signature)
+        let innerBytes = encodeTempoAccountSignatureBytes(sig.signature)
         return concatBytes(new Uint8Array([typeByte]), userAddress, innerBytes)
     }
-    return encodeTempoPrimitiveSignatureBytes(sig)
+    return encodeTempoAccountSignatureBytes(sig)
+}
+
+
+function isConfigurableAccountSignature(
+    sig: TempoSignatureObject | TempoAccountSignature
+): sig is TempoConfigurableAccountSignature {
+    return typeof sig === 'string'
 }
 
 
 function isKeychainSignature(sig: TempoSignatureObject): sig is TempoKeychainSignature {
-    return 'userAddress' in sig && sig.userAddress != null
+    return typeof sig === 'object' && 'userAddress' in sig && sig.userAddress != null
 }
 
 
@@ -592,6 +624,7 @@ function tempoSignatureTypeToU8(keyType: string): number {
         case 'secp256k1': return 0
         case 'p256': return 1
         case 'webAuthn': return 2
+        case 'configurableAccount': return 3
         default: throw unexpectedCase(keyType)
     }
 }
@@ -679,7 +712,7 @@ function encodeTempoSignedKeyAuthorization(auth: TempoSignedKeyAuthorization): a
 
     return [
         authFields,
-        encodeTempoPrimitiveSignatureBytes(auth.signature),
+        encodeTempoAccountSignatureBytes(auth.signature),
     ]
 }
 
@@ -1080,12 +1113,31 @@ function calculateSigRecovery(tx: Transaction) {
  * https://github.com/tempoxyz/tempo/blob/main/crates/primitives/src/transaction/tt_signature.rs
  */
 function recoverTempoSender(sig: TempoSignatureObject, sigHash: Uint8Array): Bytes20 | undefined {
+    if (isConfigurableAccountSignature(sig)) {
+        return tempoConfigurableAccountAddress(sig)
+    }
+
     if (isKeychainSignature(sig)) {
         // For Keychain signatures, the sender is always the userAddress
         // (the root account this transaction is executed for)
         return toHex(decodeHex(sig.userAddress)) as Bytes20
     }
+
     return recoverTempoPrimitiveSender(sig, sigHash)
+}
+
+
+/**
+ * The sender is the account that the owner quorum signs for: the first RLP field.
+ * The quorum itself is not checked.
+ */
+function tempoConfigurableAccountAddress(sig: TempoConfigurableAccountSignature): Bytes20 {
+    let fields = RLP.decode(decodeHex(sig))
+    let account = Array.isArray(fields) ? fields[0] : undefined
+    if (!(account instanceof Uint8Array) || account.length !== 20) {
+        throw new Error('Tempo configurable account signature does not start with a 20-byte account')
+    }
+    return toHex(account) as Bytes20
 }
 
 
@@ -1116,12 +1168,13 @@ function recoverTempoPrimitiveSender(sig: TempoPrimitiveSignature, messageHash: 
 
 
 export function recoverTxSender(tx: Transaction): Bytes20 | undefined {
+    // Also for a signature that names its sender: the 0x76 schema leaves required
+    // fields optional, and the signing payload is the only check for them.
     let message = serializeTransaction(tx)
     if (message == null) return
     let messageHash = keccak256(message)
 
     if (tx.type == '0x76') {
-        // Tempo 0x76: signature is in tx.signature object
         let sig = assertNotNull(tx.signature, 'tx.signature is missing for 0x76 tx')
         return recoverTempoSender(sig, messageHash)
     }

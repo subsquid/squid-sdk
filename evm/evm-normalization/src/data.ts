@@ -140,14 +140,23 @@ export type TempoPrimitiveSignature =
     | TempoWebAuthnSignature
 
 
+/**
+ * RLP hex without the 0x05 type byte, as the node sends it.
+ */
+export type TempoConfigurableAccountSignature = Bytes
+
+
+export type TempoAccountSignature = TempoPrimitiveSignature | TempoConfigurableAccountSignature
+
+
 export interface TempoKeychainSignature {
     userAddress: Bytes20,
-    signature: TempoPrimitiveSignature,
+    signature: TempoAccountSignature,
     version?: string
 }
 
 
-export type TempoSignature = TempoPrimitiveSignature | TempoKeychainSignature
+export type TempoSignature = TempoPrimitiveSignature | TempoKeychainSignature | TempoConfigurableAccountSignature
 
 
 export interface TempoSignedAuthorization {
@@ -187,7 +196,7 @@ export interface TempoSignedKeyAuthorization {
     witness?: Bytes,
     isAdmin?: boolean,
     account?: Bytes20,
-    signature: TempoPrimitiveSignature
+    signature: TempoAccountSignature
 }
 
 

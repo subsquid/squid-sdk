@@ -134,3 +134,27 @@ describe('Tempo uint64 nonce', () => {
         expect(() => mapRpcBlock(blockWith({nonce: '0x10000000000000000'}))).toThrow()
     })
 })
+
+
+describe('Tempo configurable account signature', () => {
+    // Tempo mainnet block 52855031, transaction 0: the node sends the signature as RLP hex.
+    const SIGNATURE = '0xf89794eda3990216062a58fb3948626f183ebb6477f1b0f83ba000000000000000000000000000000000000000000000000000000000000000008001d7d6942adb6acf2952c2c7a2fe15a4bfb0d8f219bf366c01f843b841619f9a0cb08e406a3e87963e391d20b9ea52b525bbebfa2f756a18a741027ffa2163976f6003e1119d18274461b07f8bf0d3651963eb7a217393ff10d382e2b01c'
+
+    it('keeps a top-level signature as the hex string', () => {
+        let block = mapRpcBlock(blockWith({signature: SIGNATURE}))
+
+        expect(block.transactions[0].signature).toBe(SIGNATURE)
+    })
+
+    it('keeps the inner signature of a keychain as the hex string', () => {
+        let signature = {userAddress: '0xEDA3990216062A58FB3948626F183EBB6477F1B0', signature: SIGNATURE, version: 'v2'}
+
+        let block = mapRpcBlock(blockWith({signature}))
+
+        expect(block.transactions[0].signature).toEqual({
+            userAddress: '0xeda3990216062a58fb3948626f183ebb6477f1b0',
+            signature: SIGNATURE,
+            version: 'v2'
+        })
+    })
+})

@@ -153,12 +153,31 @@ export type TempoPrimitiveSignature =
     | TempoWebAuthnSignature
 
 
-// Tempo 0x76 Keychain signature — wraps a primitive signature with user address
-// JSON shape: { userAddress, signature: { type, r, s, ... }, keyId?, version? }
+// Tempo configurable account signature (T14): an owner quorum for one account.
+// The node sends it as RLP hex without the 0x05 type byte.
+// https://github.com/tempoxyz/tempo/blob/main/crates/primitives/src/transaction/configurable_account/mod.rs
+export const TempoConfigurableAccountSignature = BYTES
+
+
+export type TempoConfigurableAccountSignature = Bytes
+
+
+// Tempo AccountSignature: a primitive signature or a configurable account signature
+export const TempoAccountSignature = oneOf({
+    primitive: TempoPrimitiveSignature,
+    configurableAccount: TempoConfigurableAccountSignature,
+})
+
+
+export type TempoAccountSignature = TempoPrimitiveSignature | TempoConfigurableAccountSignature
+
+
+// Tempo 0x76 Keychain signature — wraps an account signature with user address
+// JSON shape: { userAddress, signature: { type, r, s, ... } | "0x...", keyId?, version? }
 // https://github.com/tempoxyz/tempo/blob/main/crates/primitives/src/transaction/tt_signature.rs
 export const TempoKeychainSignature = object({
     userAddress: BYTES,
-    signature: TempoPrimitiveSignature,
+    signature: TempoAccountSignature,
     // version is optional (defaults to V1 when absent)
     version: option(STRING),
 })
@@ -167,15 +186,19 @@ export const TempoKeychainSignature = object({
 export type TempoKeychainSignature = GetSrcType<typeof TempoKeychainSignature>
 
 
-// Tempo 0x76 transaction signature (untagged: primitive or Keychain)
+// Tempo 0x76 transaction signature (untagged: primitive, Keychain or configurable account)
 // https://github.com/tempoxyz/tempo/blob/main/crates/primitives/src/transaction/tt_signature.rs
 export const TempoSignatureObject = oneOf({
     primitive: TempoPrimitiveSignature,
     keychain: TempoKeychainSignature,
+    configurableAccount: TempoConfigurableAccountSignature,
 })
 
 
-export type TempoSignatureObject = TempoPrimitiveSignature | TempoKeychainSignature
+export type TempoSignatureObject =
+    | TempoPrimitiveSignature
+    | TempoKeychainSignature
+    | TempoConfigurableAccountSignature
 
 
 // Tempo EIP-7702-style signed authorization with AA signature support
@@ -237,7 +260,7 @@ export const TempoSignedKeyAuthorization = object({
     witness: option(BYTES),
     isAdmin: option(BOOLEAN),
     account: option(BYTES),
-    signature: TempoPrimitiveSignature,
+    signature: TempoAccountSignature,
 })
 
 
