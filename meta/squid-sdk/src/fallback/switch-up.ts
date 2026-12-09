@@ -1,10 +1,12 @@
 import type {HeightKind} from './claims'
 import type {PoolLease} from './lease'
 import {eligibleOthers, switchUpCandidates} from './selection'
+import type {PoolWrites} from './writes'
 
 /**
  * Eager switch-up for one stream: which more-preferred source the stream should move to at a batch
- * boundary (see {@link boundary}). It polls the sources through the stream's lease.
+ * boundary (see {@link boundary}). It polls the sources through the stream's lease, and records
+ * what it saw of each candidate in the boundary's `PoolWrites`, which the stream applies.
  *
  * A candidate qualifies when it can continue the stream (see {@link #canContinue}) and has been
  * seen able to for `switchUpProbationMs` without a break (its `SwitchUpProbation`).
@@ -32,24 +34,24 @@ export class SwitchUp<B> {
      * whose cached claim rules them out are asked afresh ({@link #dueRechecks}), and the choice is
      * made ({@link #target}).
      */
-    async boundary(active: number, frontier: number): Promise<number | undefined> {
+    async boundary(active: number, frontier: number, writes: PoolWrites<B>): Promise<number | undefined> {
         let {pool} = this.lease
         let higher = eligibleOthers(pool.slots, active).filter((i) => i < active)
-        if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached')
+        if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached', writes)
         let now = pool.policy.clock()
         let due = this.#dueRechecks(active, frontier, now)
         if (due.length > 0) {
             // A claim requested at or after `now`: fresh, not the cached one.
-            let heights = await this.lease.pollStandbys(due, now)
+            let heights = await this.lease.pollStandbys(due, now, writes)
             this.#recordRechecks(due, heights, now, frontier)
         }
-        return this.#target(active, frontier)
+        return this.#target(active, frontier, writes)
     }
 
     /**
      * The most-preferred `healthy` source above `active` that can continue the stream from
      * `frontier`, and has been seen able to for `switchUpProbationMs` without a break. Records what
-     * this boundary saw of each candidate in its probation first.
+     * this boundary saw of each candidate in its probation (in `writes`), and chooses as if made.
      *
      * Claimed vs served, on purpose: the question is whether the candidate can serve the block
      * after the served frontier, so its claim is compared with the frontier, not with the active
@@ -63,13 +65,13 @@ export class SwitchUp<B> {
      * got, and taking it as "unknown" let a source parked far below the frontier be reclaimed. A
      * source that never answered is not blocked by its claim.
      */
-    #target(active: number, frontier: number): number | undefined {
+    #target(active: number, frontier: number, writes: PoolWrites<B>): number | undefined {
         let {slots, policy} = this.lease.pool
         let now = policy.clock()
         let candidates = switchUpCandidates(slots, active, now).map((i) => ({i, ok: this.#canContinue(i, frontier)}))
-        // First what this boundary saw of each candidate, then the choice, which only reads it.
-        for (let c of candidates) this.lease.observeProbation(c.i, c.ok, now)
-        return candidates.find((c) => c.ok && slots[c.i].probation.served(now, policy.switchUpProbationMs))?.i
+        // What this boundary saw of each candidate is recorded, and the choice is made as if it were.
+        for (let c of candidates) writes.observeProbation(c.i, c.ok, now)
+        return candidates.find((c) => slots[c.i].probation.servedAfter(c.ok, now, policy.switchUpProbationMs))?.i
     }
 
     /**

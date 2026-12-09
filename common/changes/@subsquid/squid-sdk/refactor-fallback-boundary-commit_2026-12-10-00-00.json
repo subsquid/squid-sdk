@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: internal restructuring: a stream decides at a batch boundary first and makes the boundary's changes to the shared source state at once, so a stream ended mid-boundary changes nothing; capability probes of standbys a boundary polled start once the boundary is decided",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

@@ -11,10 +11,11 @@ import {type SourceErrorInfo, classifyError, freshnessFailure} from './diagnosti
 import {StreamGauges} from './gauges'
 import {type LagVerdict, judgeLag, needsActiveClaim} from './lag'
 import {PoolLease, RELEASED} from './lease'
-import {PaceMonitor} from './pace-monitor'
+import {PaceMonitor, type TooSlow} from './pace-monitor'
 import type {PoolView, SourcePool} from './pool'
 import {Sweep, eligibleOthers} from './selection'
 import {SwitchUp} from './switch-up'
+import {PoolWrites} from './writes'
 
 /** Returned by the staleness-aware fetch when the active source must be failed over. */
 const STALE = Symbol('stale')
@@ -110,7 +111,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * The stream has ended: it finished, failed, or its consumer called `return()`. It may still be
      * waiting inside a source's `next()`, which a `return()` cannot interrupt; when that wait ends
      * it stops, without touching anything shared with the next stream (health, the active source):
-     * its lease is revoked, see {@link PoolLease}.
+     * its lease is revoked (see {@link PoolLease}), and it {@link commit}s nothing.
      */
     get released(): boolean {
         return this.#lease.revoked
@@ -123,15 +124,17 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     #served: (number | undefined)[]
     /** This stream's freshness gauges, see {@link StreamGauges}. */
     readonly gauges = new StreamGauges()
-    /** Every wait, request and shared write of this stream goes through it, see {@link PoolLease}. */
+    /** Every wait and request of this stream goes through it, see {@link PoolLease}. */
     #lease: PoolLease<B>
     /** The pace check, see {@link PaceMonitor}. */
     #pace: PaceMonitor<B>
     /** Eager switch-up, see {@link SwitchUp}. */
     #switchUp: SwitchUp<B>
 
-    /** What it reads of the source pool; it changes nothing there except through {@link PoolLease}. */
+    /** What it reads of the source pool; it changes nothing there except in {@link commit}. */
     private pool: PoolView<B>
+    /** The source pool, written only in {@link commit}. */
+    #pool: SourcePool<B>
 
     constructor(
         pool: SourcePool<B>,
@@ -140,6 +143,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         private owner: StreamOwner,
     ) {
         this.pool = pool
+        this.#pool = pool
         this.kind = kind
         this.#frontier = req.from - 1
         this.#frontierHash = req.parentHash
@@ -219,6 +223,18 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     /** The stream of the source being driven, while it is. */
     #source: AsyncIterator<BlockBatch<B>> | undefined
     /**
+     * The one way the stream changes what the next stream shares (the active source, source health
+     * and refusals, capability probes, switch-up probation, reclaim backoff): synchronously, and only
+     * while it has not been released. A released stream throws {@link RELEASED} here, which ends
+     * {@link run}. Each step reads and waits first, recording its writes (see {@link PoolWrites}),
+     * and commits them at once: a release that lands while it waits leaves nothing half-written.
+     */
+    private commit<T>(write: (pool: SourcePool<B>) => T): T {
+        if (this.released) throw RELEASED
+        return write(this.#pool)
+    }
+
+    /**
      * A head request made through the fallback took `ms`. Counted only while the consumer holds a
      * batch: that is the time the pace check would otherwise charge to the consumer.
      */
@@ -232,7 +248,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         while (true) {
             let active = await this.nextSource(sweep)
             if (active == null || this.released) return
-            if (this.#lease.activate(active)) this.gauges.clear() // they described the source it left
+            if (this.commit((p) => p.activate(active))) this.gauges.clear() // they described the source it left
             this.#delivered = false // nothing from this source yet
             this.#awaitingSince = undefined
             this.#lagExceededSince = undefined // a switch ends the lag episode
@@ -260,13 +276,13 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                         if (next === STALE) {
                             // Source stopped delivering while a fresher source is ahead.
                             let detail = 'no batch progress while a fresher source was ahead'
-                            this.#lease.condemn(active, freshnessFailure('stream', 'stale', detail), sweep)
+                            this.commit((p) => p.condemn(active, freshnessFailure('stream', 'stale', detail), sweep))
                             break
                         }
                         if (next.done) return // bounded stream finished
                         let batch = next.value
 
-                        this.#lease.delivered(active)
+                        this.commit((p) => p.delivered(active))
                         this.#delivered = true
                         sweep.end() // a delivered batch ends the failover sweep
                         let lastRef = batch.blocks.length
@@ -292,11 +308,18 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                             this.#frontierHash = lastRef.hash
                         }
 
-                        let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs)
-                        if (verdict?.kind === 'fail') {
-                            this.#lease.condemn(active, verdict.cause, sweep)
-                            break
-                        }
+                        let writes = new PoolWrites<B>()
+                        let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs, writes)
+                        // What the boundary decided, written at once.
+                        this.commit((p) => {
+                            writes.apply(p)
+                            if (verdict?.kind === 'fail') p.condemn(active, verdict.cause, sweep)
+                            if (verdict?.kind === 'too_slow') {
+                                let keptAwayMs = p.slots[active].reclaim.fail(verdict.supplyRate, verdict.now)
+                                p.condemn(active, verdict.cause(keptAwayMs), sweep)
+                            }
+                        })
+                        if (verdict?.kind === 'fail' || verdict?.kind === 'too_slow') break
                         if (verdict?.kind === 'switch_up') {
                             sweep.switchUpTo(verdict.to)
                             break
@@ -313,7 +336,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 // to our own abandoning of its stream): no longer this stream's to act on.
                 if (this.released) return
                 if (isForkException(e)) throw e // propagate; do NOT switch
-                this.#lease.condemn(active, classifyError('stream', e), sweep)
+                this.commit((p) => p.condemn(active, classifyError('stream', e), sweep))
                 // re-select and resume from the served frontier on the next iteration
             }
         }
@@ -325,10 +348,10 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * release ends the wait at once, and the result is `undefined`.
      */
     private async nextSource(sweep: Sweep): Promise<number | undefined> {
-        let next = this.#lease.pick(sweep)
-        if (next != null) return next
         if (this.released) return undefined
-        this.#lease.deactivate()
+        let next = this.#pool.pick(sweep)
+        if (next != null) return next
+        this.commit((p) => p.deactivate())
         this.gauges.clear()
         return this.#lease.nextEligible(sweep)
     }
@@ -336,6 +359,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     /**
      * Everything decided at a batch boundary, in this order: the lag trigger, then starvation, then
      * eager switch-up. Returns the first verdict that ends the stream on this source, or nothing.
+     * It decides only: what it changes in the pool goes to `writes`, which the stream commits.
      *
      * The other sources' claims (the reference) are read once, here, and handed to both checks.
      */
@@ -344,14 +368,20 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         batch: BlockBatch<B>,
         waitedMs: number,
         consumerMs: number,
-    ): Promise<{kind: 'fail'; cause: SourceErrorInfo} | {kind: 'switch_up'; to: number} | undefined> {
+        writes: PoolWrites<B>,
+    ): Promise<
+        | {kind: 'fail'; cause: SourceErrorInfo}
+        | ({kind: 'too_slow'} & TooSlow)
+        | {kind: 'switch_up'; to: number}
+        | undefined
+    > {
         let maxLag = this.pool.policy.maxLagBlocks
         if (maxLag == null) {
             // Both the lag trigger and the pace check need `maxLagBlocks`.
             this.#pace.stop()
         } else {
-            let ref = await this.readReference(active)
-            let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0)
+            let ref = await this.readReference(active, writes)
+            let head = await this.activeClaim(active, ref, maxLag, batch.blocks.length === 0, writes)
             if (this.lagGrace(judgeLag({others: ref.others, frontier: this.#frontier, maxLag, activeClaim: head.claim}))) {
                 let detail = `fell behind the chain head by more than ${maxLag} blocks`
                 return {kind: 'fail', cause: freshnessFailure('stream', 'lag', detail)}
@@ -359,22 +389,25 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             // The source may claim the tip and still not deliver it. The boundary's own wait for
             // the active source's head is time spent on that source: the stream reads nothing
             // meanwhile, so the pace check has to see it.
-            let starved = await this.#pace.boundary({
-                active,
-                frontier: this.#frontier,
-                deliveryLag: ref.deliveryLag,
-                maxLag,
-                waitedMs: waitedMs + head.waitedMs,
-                consumerMs,
-                exactLag: () => this.exactDeliveryLag(active),
-            })
-            if (starved != null) return {kind: 'fail', cause: starved}
+            let tooSlow = await this.#pace.boundary(
+                {
+                    active,
+                    frontier: this.#frontier,
+                    deliveryLag: ref.deliveryLag,
+                    maxLag,
+                    waitedMs: waitedMs + head.waitedMs,
+                    consumerMs,
+                    exactLag: () => this.exactDeliveryLag(active, writes),
+                },
+                writes,
+            )
+            if (tooSlow != null) return {kind: 'too_slow', ...tooSlow}
         }
 
         // Eager switch-up: reclaim a recovered higher-preference source at the batch boundary
         // (never mid-batch), see `SwitchUp.boundary`.
         if (this.pool.policy.preferPrimary === 'eager') {
-            let up = await this.#switchUp.boundary(active, this.#frontier)
+            let up = await this.#switchUp.boundary(active, this.#frontier, writes)
             if (up != null) return {kind: 'switch_up', to: up}
         }
         return undefined
@@ -385,10 +418,14 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * the circular-lag trap (a source that stalls head and data together reads lag ≈ 0 against its
      * own claim). Excludes `unhealthy` sources so a flagged-bad one can't define the tip. Read with
      * `freshness` (see `Claims`): cached for `headTtlMs` by default to bound the probe rate. The
-     * polls are standby polls, see `PoolLease.pollStandbys`.
+     * polls are standby polls, see `PoolLease.pollStandbys`; what they lead to goes to `writes`.
      */
-    private async othersBestClaim(active: number, freshness: Freshness = 'cached'): Promise<number | undefined> {
-        let heights = await this.#lease.pollStandbys(eligibleOthers(this.pool.slots, active), freshness)
+    private async othersBestClaim(
+        active: number,
+        freshness: Freshness,
+        writes: PoolWrites<B>,
+    ): Promise<number | undefined> {
+        let heights = await this.#lease.pollStandbys(eligibleOthers(this.pool.slots, active), freshness, writes)
         let known = heights.filter((h): h is number => h != null)
         return known.length ? Math.max(...known) : undefined
     }
@@ -398,9 +435,9 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * lag against it (`undefined` without a reference), with the instant it was read, for a later
      * read that has to be coeval with it. The lag gauges follow it.
      */
-    private async readReference(active: number): Promise<Reference> {
+    private async readReference(active: number, writes: PoolWrites<B>): Promise<Reference> {
         let askedAt = this.pool.policy.clock()
-        let others = await this.othersBestClaim(active)
+        let others = await this.othersBestClaim(active, 'cached', writes)
         return {others, deliveryLag: this.publishReference(others), askedAt}
     }
 
@@ -410,8 +447,8 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * what the chain produced in the meantime (up to `headTtlMs`, plus the time the boundary's own
      * requests took; a whole finality step on a finalized stream).
      */
-    private async exactDeliveryLag(active: number): Promise<number | undefined> {
-        return this.publishReference(await this.othersBestClaim(active, this.pool.policy.clock()))
+    private async exactDeliveryLag(active: number, writes: PoolWrites<B>): Promise<number | undefined> {
+        return this.publishReference(await this.othersBestClaim(active, this.pool.policy.clock(), writes))
     }
 
     /**
@@ -440,6 +477,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         ref: Reference,
         maxLag: number,
         emptyBatch: boolean,
+        writes: PoolWrites<B>,
     ): Promise<{claim: number | undefined; waitedMs: number}> {
         let frontier = this.#frontier
         let input = {others: ref.others, frontier, maxLag}
@@ -456,14 +494,14 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         // a later boundary judges by the new answer.
         let known = claims.known(active, this.kind)
         if (known != null && known - frontier > maxLag) {
-            if (emptyBatch) this.#lease.refresh(active)
+            if (emptyBatch) writes.refresh(active, this.kind)
             return {claim: known, waitedMs: 0}
         }
         // It has never answered and its last request failed: an unknown claim decides nothing,
         // after an empty batch too, so the boundary does not wait for another failure. Ask in the
         // background once the recorded failure has expired; a later boundary reads the answer.
         if (known == null && claims.lastFailed(active, this.kind)) {
-            this.#lease.refresh(active)
+            writes.refresh(active, this.kind)
             return {claim: undefined, waitedMs: 0}
         }
         // The stream has read the source to within `maxLagBlocks` of its last answer (or it never
@@ -551,7 +589,9 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 if (policy.maxStalenessMs != null && elapsed > policy.maxStalenessMs) {
                     // Re-polling the other sources both decides failover and (re)probes their
                     // liveness/capability, so a held source keeps noticing when the chain comes back.
-                    let others = await this.othersBestClaim(active)
+                    let writes = new PoolWrites<B>()
+                    let others = await this.othersBestClaim(active, 'cached', writes)
+                    this.commit((p) => writes.apply(p))
                     // Claimed vs served, on purpose: the active source has served nothing for
                     // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
                     // matters is that another source claims blocks the stream does not have yet.

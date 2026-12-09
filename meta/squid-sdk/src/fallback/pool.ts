@@ -6,7 +6,6 @@ import type {ProbeResult} from './capability'
 import {Claims, type HeightKind} from './claims'
 import {type SourceErrorInfo, capabilityFailure, classifyError, isTransientError} from './diagnostics'
 import {SourceHealth} from './health'
-import type {PoolLease} from './lease'
 import {AllSourcesDownError, type ResolvedPolicy} from './policy'
 import {ProbeSchedule} from './probe-schedule'
 import {SwitchUpProbation} from './probation'
@@ -48,12 +47,19 @@ export interface SourceSlot<B> {
 export interface SlotView<B> extends SelectionSlot {
     readonly ranked: Readonly<Pick<RankedSource<B>, 'name' | 'source'>>
     readonly reclaim: Readonly<Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>>
+    readonly probation: Readonly<Pick<SwitchUpProbation, 'served' | 'servedAfter'>>
+}
+
+/** A wait that ends early, see `SourcePool.nextEligible`: a stream's `PoolLease`. */
+export interface Revocable {
+    readonly revoked: boolean
+    race<T>(promise: Promise<T>): Promise<unknown>
 }
 
 /**
  * What a stream and its per-stream collaborators read of the source pool: nothing through which
- * they could change what the next stream shares. Those changes go through the stream's `PoolLease`,
- * which drops them once the stream is released; the compiler keeps them from going anywhere else.
+ * they could change what the next stream shares. The stream records its changes in a `PoolWrites`,
+ * and applies them only while it has not been released (`FallbackStream.commit`).
  *
  * One read moves state: `SourceHealth.state` turns an `unhealthy` source `unknown` once its
  * cooldown is over. That is driven by time, and happens at the next read by anyone, whoever reads.
@@ -150,8 +156,8 @@ export class SourcePool<B> implements PoolView<B> {
      * chain reorganisation) as soon as its cooldown ends.
      */
     nextEligible(sweep: Sweep): Promise<number>
-    nextEligible(sweep: Sweep, lease: PoolLease<B>): Promise<number | undefined>
-    async nextEligible(sweep: Sweep, lease?: PoolLease<B>): Promise<number | undefined> {
+    nextEligible(sweep: Sweep, lease: Revocable): Promise<number | undefined>
+    async nextEligible(sweep: Sweep, lease?: Revocable): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: waiting out the all-down poll is the next
@@ -190,7 +196,7 @@ export class SourcePool<B> implements PoolView<B> {
      * Wait one `allDownPollMs`. Returns true if it waited (should retry), false if the all-down
      * timeout has elapsed since `since`. The wait ends early when `lease` is revoked.
      */
-    async waitAllDown(since: number, lease?: PoolLease<B>): Promise<boolean> {
+    async waitAllDown(since: number, lease?: Revocable): Promise<boolean> {
         if (this.policy.allDownTimeoutMs != null && this.policy.clock() - since >= this.policy.allDownTimeoutMs) {
             return false
         }
@@ -225,6 +231,13 @@ export class SourcePool<B> implements PoolView<B> {
     /** No source is being driven: none is eligible, and the stream waits for one to recover. */
     deactivate(): void {
         this.#active = undefined
+    }
+
+    /** Source `i` delivered a batch: its health and refusals record it. */
+    delivered(i: number): void {
+        let slot = this.slots[i]
+        slot.health.onDelivered()
+        slot.refusals.onDelivered()
     }
 
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */

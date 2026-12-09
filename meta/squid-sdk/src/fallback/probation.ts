@@ -25,4 +25,12 @@ export class SwitchUpProbation {
     served(now: number, probationMs: number): boolean {
         return this.#since != null && now - this.#since >= probationMs
     }
+
+    /**
+     * Whether it would have served `probationMs` of probation at `now` once a boundary at `now`
+     * saw it `able` (or not): {@link served} after {@link observe}, without recording the observation.
+     */
+    servedAfter(able: boolean, now: number, probationMs: number): boolean {
+        return able && now - (this.#since ?? now) >= probationMs
+    }
 }

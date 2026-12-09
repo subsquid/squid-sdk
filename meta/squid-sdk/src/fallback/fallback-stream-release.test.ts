@@ -229,6 +229,56 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         expect(probes).toBe(0)
     })
 
+    it("records no switch-up probation from a boundary still waiting when the stream ended", async () => {
+        // s0 fails the first stream, s1 takes over. Once s0's cooldown is over, a boundary polls it (it
+        // becomes healthy) and, since its claim reads far below the frontier, asks it afresh. The
+        // stream ends while that request is out; s0's answer would let it continue the stream, but the
+        // ended stream must not start its probation.
+        let heads = 0
+        let answer!: (h: BlockRef) => void
+        let s0 = new MockSource(
+            async function* () {
+                throw new Error('s0 down')
+            },
+            {
+                head: () => {
+                    // The first answer takes a moment, so the fresh re-check (requested at or after
+                    // the boundary's clock) cannot reuse it.
+                    if (heads++ === 0) return wait(5).then(() => ({number: 0, hash: '0x'}))
+                    return new Promise<BlockRef>((resolve) => {
+                        answer = resolve
+                    })
+                },
+            },
+        )
+        let s1 = new MockSource(async function* (req) {
+            for (let n = req.from; ; n++) yield batch([blk(n)])
+        })
+        let fb = fallback([s0, s1], {
+            preferPrimary: 'eager',
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+            headTtlMs: 0,
+            headPollTimeoutMs: null,
+            cooldownMs: 30,
+            livenessRecoverThreshold: 1,
+            switchUpProbationMs: 0,
+        })
+        let it = fb.getStream({from: 5})[Symbol.asyncIterator]()
+        await it.next() // block 5, from s1
+        expect(fb.activeIndex).toBe(1)
+        await wait(40) // s0's cooldown is over
+        let pending = it.next() // the boundary asks s0 afresh, and waits
+        await wait(10)
+        expect(heads).toBe(2)
+        await it.return!()
+        await pending
+        answer({number: 1000, hash: '0x'})
+        await wait(10)
+        let probation = (fb as any).pool.slots[0].probation
+        expect(probation.served(Date.now(), 0)).toBe(false)
+    })
+
     it('is its own iterator, with next(), return() and throw(), like the generator it replaced', async () => {
         let s0 = new MockSource(async function* (req) {
             for (let n = req.from; ; n++) yield batch([blk(n)])
