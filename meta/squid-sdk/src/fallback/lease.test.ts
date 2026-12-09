@@ -96,7 +96,7 @@ describe('PoolLease', () => {
         answer({number: 10, hash: '0x'})
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(passes).toHaveBeenCalledTimes(1) // a fact about the source, whoever asked
-        writes.apply(pool)
+        writes.callOut(pool, () => false)
         expect(pool.maybeProbeCapability).not.toHaveBeenCalled() // the poll recorded nothing
     })
 
@@ -105,7 +105,7 @@ describe('PoolLease', () => {
         let writes = new PoolWrites<TestBlock>()
         expect(await lease.pollStandbys([1], 'cached', writes)).toEqual([10])
         expect(pool.maybeProbeCapability).not.toHaveBeenCalled()
-        writes.apply(pool)
+        writes.callOut(pool, () => false)
         expect(pool.maybeProbeCapability).toHaveBeenCalledWith(1, 'latest', 5)
     })
 })

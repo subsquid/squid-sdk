@@ -235,6 +235,19 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
     }
 
     /**
+     * Commit `writes`, with `then` (a verdict acted on): first every change to the pool's records,
+     * then the requests, probes and reports it recorded. Those call out of the pool, and stop if
+     * what they call releases the stream.
+     */
+    private commitWrites(writes: PoolWrites<B>, then?: (pool: SourcePool<B>) => void): void {
+        this.commit((p) => {
+            writes.apply(p)
+            then?.(p)
+        })
+        writes.callOut(this.#pool, () => this.released)
+    }
+
+    /**
      * A head request made through the fallback took `ms`. Counted only while the consumer holds a
      * batch: that is the time the pace check would otherwise charge to the consumer.
      */
@@ -311,8 +324,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                         let writes = new PoolWrites<B>()
                         let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs, writes)
                         // What the boundary decided, written at once.
-                        this.commit((p) => {
-                            writes.apply(p)
+                        this.commitWrites(writes, (p) => {
                             if (verdict?.kind === 'fail') p.condemn(active, verdict.cause, sweep)
                             if (verdict?.kind === 'too_slow') {
                                 let keptAwayMs = p.slots[active].reclaim.fail(verdict.supplyRate, verdict.now)
@@ -591,7 +603,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                     // liveness/capability, so a held source keeps noticing when the chain comes back.
                     let writes = new PoolWrites<B>()
                     let others = await this.othersBestClaim(active, 'cached', writes)
-                    this.commit((p) => writes.apply(p))
+                    this.commitWrites(writes)
                     // Claimed vs served, on purpose: the active source has served nothing for
                     // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
                     // matters is that another source claims blocks the stream does not have yet.

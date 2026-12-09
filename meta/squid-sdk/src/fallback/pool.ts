@@ -47,7 +47,7 @@ export interface SourceSlot<B> {
 export interface SlotView<B> extends SelectionSlot {
     readonly ranked: Readonly<Pick<RankedSource<B>, 'name' | 'source'>>
     readonly reclaim: Readonly<Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>>
-    readonly probation: Readonly<Pick<SwitchUpProbation, 'served' | 'servedAfter'>>
+    readonly probation: Readonly<Pick<SwitchUpProbation, 'served' | 'servedAfter' | 'resets'>>
 }
 
 /** A wait that ends early, see `SourcePool.nextEligible`: a stream's `PoolLease`. */

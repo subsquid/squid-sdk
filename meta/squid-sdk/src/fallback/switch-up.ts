@@ -70,7 +70,7 @@ export class SwitchUp<B> {
         let now = policy.clock()
         let candidates = switchUpCandidates(slots, active, now).map((i) => ({i, ok: this.#canContinue(i, frontier)}))
         // What this boundary saw of each candidate is recorded, and the choice is made as if it were.
-        for (let c of candidates) writes.observeProbation(c.i, c.ok, now)
+        for (let c of candidates) writes.observeProbation(c.i, c.ok, now, slots[c.i].probation.resets)
         return candidates.find((c) => slots[c.i].probation.servedAfter(c.ok, now, policy.switchUpProbationMs))?.i
     }
 
