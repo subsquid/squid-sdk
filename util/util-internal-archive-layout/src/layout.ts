@@ -298,7 +298,7 @@ export class ArchiveLayout {
             let maxNumChunks = args?.chunksLimit ?? Number.MAX_SAFE_INTEGER
             for await (let chunk of this.getDataChunks(r)) {
                 signal?.throwIfAborted()
-                let file = await this.openRawChunk(chunk)
+                let file = await this.openRawChunk(chunk, signal)
                 await pipeline(
                     file.stream,
                     createDecompressor(file.compression),
@@ -333,12 +333,16 @@ export class ArchiveLayout {
         })
     }
 
-    async openRawChunk(chunk: DataChunk): Promise<{stream: Readable, compression: Compression}> {
+    /**
+     * @param signal once aborted, no further read is started
+     */
+    async openRawChunk(chunk: DataChunk, signal?: AbortSignal): Promise<{stream: Readable, compression: Compression}> {
         let fs = this.getChunkFs(chunk)
         let preferred = this.lastReadCompression
         let other = getOtherCompression(preferred)
         // the third attempt covers a .gz replaced by .zst between the first two
         for (let compression of [preferred, other, preferred]) {
+            signal?.throwIfAborted()
             let stream
             try {
                 stream = await fs.readStream(getBlocksFileName(compression))

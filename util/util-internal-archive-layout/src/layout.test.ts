@@ -267,4 +267,19 @@ describe('ArchiveLayout.getRawBlocks signal', () => {
         ).rejects.toThrow('stop')
         expect(opened.length).toBe(0)
     })
+
+    it('tries no other file name once the signal is aborted', async () => {
+        let abort = new AbortController()
+        let attempts: string[] = []
+        let fs = new HookedFs(new LocalFs(root), async abs => {
+            attempts.push(abs)
+            // the client goes away while the first name is looked up, and it is missing
+            abort.abort(new Error('stop'))
+            throw Object.assign(new Error('missing'), {code: 'ENOENT'})
+        })
+        await expect(
+            readBlocks(new ArchiveLayout(fs), {from: 0, signal: abort.signal})
+        ).rejects.toThrow('stop')
+        expect(attempts.length).toBe(1)
+    })
 })
