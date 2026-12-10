@@ -1,11 +1,17 @@
 import type {PortalClientOptions} from '@subsquid/portal-client'
-import {type Block, DataSourceBuilder, type DataRequest, type EVMDataSource, type FieldSelection} from '@subsquid/evm-stream'
+import {
+    type Block,
+    DataSourceBuilder,
+    type DataRequest,
+    type EVMDataSource,
+    type FieldSelection,
+} from '@subsquid/evm-stream'
 import type {RangeRequestList} from '@subsquid/util-internal-range'
 
 import {EvmQueryBuilder} from '../query-builder'
 import type {EvmRpcOptions} from '../rpc'
 import type {CapabilityProbeOptions} from '../../fallback/capability'
-import {buildFallback, portalOptions, rpcOptions} from '../../fallback/downstream'
+import {FallbackSourcesConfig} from '../../fallback/downstream'
 import type {FallbackDataSource} from '../../fallback/fallback'
 import type {FallbackPolicy} from '../../fallback/policy'
 import {loadRpcStream} from './load-rpc-stream'
@@ -36,6 +42,30 @@ export interface EvmCustomSourceConfig {
  */
 export type EvmFallbackSourceConfig = EvmPortalSourceConfig | EvmRpcSourceConfig | EvmCustomSourceConfig
 
+/** How an EVM fallback builds its Portal and RPC sources from the shared query. */
+const EVM_SOURCES = {
+    portal<F extends FieldSelection>(
+        options: PortalClientOptions,
+        fields: F,
+        requests: RangeRequestList<DataRequest>,
+    ): EVMDataSource<F> {
+        // Drive a fresh canonical Portal builder — never wrap it. The requests are already merged
+        // (by getRequests()); re-adding them via addQuery is safe because DataSourceBuilder merges
+        // again internally and the ranges are disjoint, so that re-merge is a no-op.
+        let builder = new DataSourceBuilder().setPortal(options).setFields(fields)
+        for (let req of requests) builder.addQuery(req)
+        return builder.build()
+    },
+    rpc<F extends FieldSelection>(
+        options: EvmRpcOptions,
+        fields: F,
+        requests: RangeRequestList<DataRequest>,
+    ): EVMDataSource<F> {
+        // Lazy: this is the only point that touches the optional @subsquid/evm-rpc peer.
+        return loadRpcStream().evmRpcStream({...options, fields, requests})
+    },
+}
+
 /**
  * Fluent builder for an EVM fallback data source, shaped like `@subsquid/evm-stream`'s
  * `DataSourceBuilder`: define the field selection + query **once** here (`setFields`, `addLog`, …),
@@ -54,9 +84,12 @@ export type EvmFallbackSourceConfig = EvmPortalSourceConfig | EvmRpcSourceConfig
  *     .build()
  */
 export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends EvmQueryBuilder {
-    private downstream: EvmFallbackSourceConfig[] = []
-    private policy?: FallbackPolicy
-    private capabilityProbe: boolean | CapabilityProbeOptions = true
+    private readonly fallback = new FallbackSourcesConfig<
+        PortalClientOptions,
+        EvmRpcOptions,
+        FieldSelection,
+        DataRequest
+    >()
 
     /**
      * The ordered list of downstream sources, most-preferred first — the fallback drives the first
@@ -86,13 +119,13 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
      * ])
      */
     setDownstreamSources(sources: EvmFallbackSourceConfig[]): this {
-        this.downstream = sources
+        this.fallback.sources = sources
         return this
     }
 
     /** Failover/switch-up policy (lag/staleness thresholds, cooldowns, …). Defaults are sensible. */
     setPolicy(policy: FallbackPolicy): this {
-        this.policy = policy
+        this.fallback.policy = policy
         return this
     }
 
@@ -104,7 +137,7 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
      * tune the probe.
      */
     setCapabilityProbe(probe: boolean | CapabilityProbeOptions): this {
-        this.capabilityProbe = probe
+        this.fallback.capabilityProbe = probe
         return this
     }
 
@@ -114,34 +147,8 @@ export class EvmFallbackDataSourceBuilder<F extends FieldSelection = {}> extends
         return this as unknown as EvmFallbackDataSourceBuilder<T>
     }
 
-    /** Build one downstream source from its config, applying the shared field selection + query. */
-    private buildDownstream(cfg: EvmFallbackSourceConfig, fields: F, requests: RangeRequestList<DataRequest>): EVMDataSource<F> {
-        switch (cfg.type) {
-            case 'portal': {
-                // Drive a fresh canonical Portal builder — never wrap it. The requests are already merged
-                // (by getRequests()); re-adding them via addQuery is safe because DataSourceBuilder merges
-                // again internally and the ranges are disjoint, so that re-merge is a no-op.
-                let builder = new DataSourceBuilder().setPortal(portalOptions(cfg)).setFields(fields)
-                for (let req of requests) builder.addQuery(req)
-                return builder.build()
-            }
-            case 'rpc':
-                // Lazy: this is the only point that touches the optional @subsquid/evm-rpc peer.
-                return loadRpcStream().evmRpcStream({...rpcOptions(cfg), fields, requests})
-            case 'custom':
-                return cfg.buildSource(fields, requests)
-        }
-    }
-
     /** Build the fallback data source. Requires at least one downstream source. */
     build(): FallbackDataSource<Block<F>> {
-        let fields = this.fields as F
-        let requests = this.getRequests()
-        return buildFallback({
-            configs: this.downstream,
-            build: (cfg) => this.buildDownstream(cfg, fields, requests),
-            capabilityProbe: this.capabilityProbe,
-            policy: this.policy,
-        })
+        return this.fallback.build<F, Block<F>>(EVM_SOURCES, this.fields as F, this.getRequests())
     }
 }

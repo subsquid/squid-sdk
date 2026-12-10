@@ -1,4 +1,4 @@
-import {translateMissingPeer} from '../../fallback/downstream'
+import {requireRpcStack, translateMissingPeer} from '../../fallback/downstream'
 
 const RPC_PEERS = ['@subsquid/solana-rpc', '@subsquid/solana-normalization']
 
@@ -12,13 +12,9 @@ const RPC_PEERS = ['@subsquid/solana-rpc', '@subsquid/solana-normalization']
  * actionable message instead of a raw `MODULE_NOT_FOUND` thrown from deep inside the stack.
  */
 export function loadRpcStream(): typeof import('../rpc/builder') {
-    try {
-        // Require the builder module directly (not the barrel) so we can reach the internal
-        // `solanaRpcStream` construction primitive, which the barrel intentionally does not re-export.
-        return require('../rpc/builder')
-    } catch (e) {
-        throw translateMissingRpcPeer(e)
-    }
+    // Require the builder module directly (not the barrel) so we can reach the internal
+    // `solanaRpcStream` construction primitive, which the barrel intentionally does not re-export.
+    return requireRpcStack(() => require('../rpc/builder'), RPC_PEERS)
 }
 
 /** An actionable error if `e` says an optional Solana RPC peer is missing, see `translateMissingPeer`. */
