@@ -22,7 +22,7 @@ const CLEAR: Readonly<GaugeValues> = {lag: 0, staleness: 0, chainHead: undefined
  * gap {@link clear} them until the stream's next batch or head poll repopulates them.
  *
  * Once its stream is released, a stream may still finish the step it was in (see
- * `PoolLease`); what it writes then describes nothing, and is dropped.
+ * `FallbackStream.released`); what it writes then describes nothing, and is dropped.
  */
 export class StreamGauges implements Readonly<GaugeValues> {
     #values: GaugeValues = {...CLEAR}

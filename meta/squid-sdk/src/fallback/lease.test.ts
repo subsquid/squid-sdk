@@ -1,17 +1,16 @@
 import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it, vi} from 'vitest'
 
-import {freshnessFailure} from './diagnostics'
 import {PoolLease, RELEASED} from './lease'
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
-import {Sweep} from './selection'
 import {type TestBlock, hang} from './test-util'
+import {PoolWrites} from './writes'
 
 /**
- * A stream waits, sends requests and writes what the next stream shares only through its lease
- * (see `PoolLease`). Once the stream is released, the lease is revoked: waits end at once, nothing is
- * sent, and every write is dropped.
+ * A stream waits and sends requests through its lease (see `PoolLease`). Once the stream is
+ * released, the lease is revoked: waits end at once, and nothing is sent. Its writes are recorded,
+ * and made by the stream only while it is not released (`FallbackStream.commit`).
  */
 describe('PoolLease', () => {
     function setup(o: {head?: () => Promise<BlockRef>; probe?: boolean} = {}) {
@@ -65,8 +64,7 @@ describe('PoolLease', () => {
         let {lease, heads} = setup()
         lease.revoke()
         await expect(lease.claim(0, 'active', 'cached')).rejects.toBe(RELEASED)
-        await expect(lease.pollStandbys([0, 1], 'cached')).rejects.toBe(RELEASED)
-        lease.refresh(0)
+        await expect(lease.pollStandbys([0, 1], 'cached', new PoolWrites())).rejects.toBe(RELEASED)
         await Promise.resolve()
         expect(heads()).toBe(0)
     })
@@ -81,33 +79,6 @@ describe('PoolLease', () => {
         expect(sent).toBe(1)
     })
 
-    it('drops every write once revoked', () => {
-        let {pool, lease} = setup()
-        pool.slots[0].health.onLivenessPass()
-        lease.revoke()
-
-        expect(lease.activate(0)).toBe(false)
-        expect(pool.activeIndex).toBeUndefined()
-        lease.condemn(0, freshnessFailure('stream', 'lag', 'x'), new Sweep())
-        expect(pool.condemn).not.toHaveBeenCalled()
-        lease.observeProbation(0, true, 0)
-        expect(pool.slots[0].probation.served(1, 0)).toBe(false)
-        lease.foundSlow(0, 0, 1)
-        expect(lease.failReclaim(0, 1, 2)).toBe(0)
-        expect(pool.slots[0].reclaim.keptAway(3)).toBe(false)
-    })
-
-    it('makes the same writes while not revoked', () => {
-        let {pool, lease} = setup()
-        expect(lease.activate(0)).toBe(false) // the first source driven: not a switch
-        expect(lease.activate(1)).toBe(true)
-        expect(pool.activeIndex).toBe(1)
-        lease.condemn(0, freshnessFailure('stream', 'lag', 'x'), new Sweep())
-        expect(pool.condemn).toHaveBeenCalledTimes(1)
-        lease.observeProbation(0, true, 0)
-        expect(pool.slots[0].probation.served(1, 0)).toBe(true)
-    })
-
     it("keeps a standby poll's liveness result, but aims no probe, when revoked while it is out", async () => {
         let answer!: (h: BlockRef) => void
         let {pool, lease} = setup({
@@ -117,32 +88,24 @@ describe('PoolLease', () => {
                     answer = resolve
                 }),
         })
-        let poll = lease.pollStandbys([1], 'cached')
+        let writes = new PoolWrites<TestBlock>()
+        let poll = lease.pollStandbys([1], 'cached', writes)
         lease.revoke()
         await expect(poll).rejects.toBe(RELEASED)
         let passes = vi.spyOn(pool.slots[1].health, 'onLivenessPass')
         answer({number: 10, hash: '0x'})
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(passes).toHaveBeenCalledTimes(1) // a fact about the source, whoever asked
-        expect(pool.maybeProbeCapability).not.toHaveBeenCalled()
+        writes.callOut(pool, () => false)
+        expect(pool.maybeProbeCapability).not.toHaveBeenCalled() // the poll recorded nothing
     })
 
-    it('starts no probe once revoked, wherever in a poll the revocation lands', async () => {
-        // Including after the poll's wait has returned and before the poll resumes (see `PoolLease`).
-        for (let ticks = 0; ticks < 16; ticks++) {
-            let {pool, lease} = setup({probe: true})
-            let poll = lease.pollStandbys([1], 'cached').catch(() => undefined)
-            for (let k = 0; k < ticks; k++) await Promise.resolve()
-            let before = vi.mocked(pool.maybeProbeCapability).mock.calls.length
-            lease.revoke()
-            await poll
-            expect(vi.mocked(pool.maybeProbeCapability).mock.calls.length, `revoked after ${ticks} ticks`).toBe(before)
-        }
-    })
-
-    it('probes a standby that answered a poll while not revoked', async () => {
+    it('records a probe for a standby that answered a poll, made when the writes are applied', async () => {
         let {pool, lease} = setup({probe: true})
-        expect(await lease.pollStandbys([1], 'cached')).toEqual([10])
+        let writes = new PoolWrites<TestBlock>()
+        expect(await lease.pollStandbys([1], 'cached', writes)).toEqual([10])
+        expect(pool.maybeProbeCapability).not.toHaveBeenCalled()
+        writes.callOut(pool, () => false)
         expect(pool.maybeProbeCapability).toHaveBeenCalledWith(1, 'latest', 5)
     })
 })
