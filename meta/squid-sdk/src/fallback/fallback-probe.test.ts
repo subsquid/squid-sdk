@@ -67,7 +67,7 @@ describe('FallbackDataSource — a standby whose capability probe fails', () => 
         let states = await run(3)
 
         expect(probes).toHaveLength(1)
-        expect(states.at(-1)).toBe('unhealthy')
+        expect(states[states.length - 1]).toBe('unhealthy')
     })
 
     it('treats a custom probe that throws a transient error as a liveness failure', async () => {
