@@ -3,7 +3,7 @@ import type {Freshness} from './claims'
 import type {PoolView, SourcePool} from './pool'
 import type {Sweep} from './selection'
 import type {StreamView} from './stream'
-import type {PoolWrites} from './writes'
+import type {DeferredCalls} from './deferred-calls'
 
 /**
  * Thrown by the waits of a revoked {@link PoolLease}: it unwinds whatever the stream was doing, up to
@@ -14,7 +14,7 @@ export const RELEASED = Symbol('released')
 /**
  * How one stream waits on the sources and sends them requests while it is being read. What it reads
  * of the pool (the policy, the slots, known claims) it reads through {@link pool}, a read-only view;
- * what it changes there it records in a `PoolWrites` and applies at once (`FallbackStream.commit`).
+ * what it changes there it changes when a step commits (`FallbackStream.commit`).
  *
  * The lease is revoked when its stream is released, which can happen while the stream waits at any
  * point, since `return()` does not queue behind a stalled `next()`. From then on every wait throws
@@ -24,7 +24,7 @@ export const RELEASED = Symbol('released')
  * What a request finds out about a source stands even if the lease is revoked before the answer: the
  * liveness signal of a head poll (see `Claims`) is a fact about the source, whoever asked. Only what
  * the stream would do with it (a capability probe aimed at its frontier, say) is dropped, with the
- * rest of its writes.
+ * rest of what it does at that step.
  */
 export class PoolLease<B> {
     #revoked = false
@@ -100,14 +100,14 @@ export class PoolLease<B> {
      * that promote a standby to `healthy` (without which it could never be switched up to); a
      * failure counts as a liveness failure. A standby with a known claim (it is reachable) is also
      * given its capability probe, if it still needs one, aimed at the stream's frontier: recorded in
-     * `writes`. `null` timeout defers to the underlying client's own request timeout.
+     * `calls`. `null` timeout defers to the underlying client's own request timeout.
      */
-    async pollStandbys(which: number[], freshness: Freshness, writes: PoolWrites<B>): Promise<(number | undefined)[]> {
+    async pollStandbys(which: number[], freshness: Freshness, calls: DeferredCalls<B>): Promise<(number | undefined)[]> {
         if (this.#revoked) throw RELEASED
         let kind = this.stream.kind
         let heights = await this.wait(Promise.all(which.map((i) => this.#pool.claims.get(i, kind, 'standby', freshness))))
         which.forEach((i, k) => {
-            if (heights[k] != null) writes.probeCapability(i, kind, this.stream.frontier)
+            if (heights[k] != null) calls.probeCapability(i, kind, this.stream.frontier)
         })
         return heights
     }

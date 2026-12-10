@@ -5,11 +5,11 @@ import {PoolLease, RELEASED} from './lease'
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
 import {type TestBlock, hang} from './fallback.test-util'
-import {PoolWrites} from './writes'
+import {DeferredCalls} from './deferred-calls'
 
 /**
  * A stream waits and sends requests through its lease (see `PoolLease`). Once the stream is
- * released, the lease is revoked: waits end at once, and nothing is sent. Its writes are recorded,
+ * released, the lease is revoked: waits end at once, and nothing is sent. What it asks for is recorded,
  * and made by the stream only while it is not released (`FallbackStream.commit`).
  */
 describe('PoolLease', () => {
@@ -64,7 +64,7 @@ describe('PoolLease', () => {
         let {lease, heads} = setup()
         lease.revoke()
         await expect(lease.claim(0, 'active', 'cached')).rejects.toBe(RELEASED)
-        await expect(lease.pollStandbys([0, 1], 'cached', new PoolWrites())).rejects.toBe(RELEASED)
+        await expect(lease.pollStandbys([0, 1], 'cached', new DeferredCalls())).rejects.toBe(RELEASED)
         await Promise.resolve()
         expect(heads()).toBe(0)
     })
@@ -88,24 +88,24 @@ describe('PoolLease', () => {
                     answer = resolve
                 }),
         })
-        let writes = new PoolWrites<TestBlock>()
-        let poll = lease.pollStandbys([1], 'cached', writes)
+        let calls = new DeferredCalls<TestBlock>()
+        let poll = lease.pollStandbys([1], 'cached', calls)
         lease.revoke()
         await expect(poll).rejects.toBe(RELEASED)
         let passes = vi.spyOn(pool.slots[1].health, 'onLivenessPass')
         answer({number: 10, hash: '0x'})
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(passes).toHaveBeenCalledTimes(1) // a fact about the source, whoever asked
-        writes.callOut(pool, () => false)
+        calls.run(pool, () => false)
         expect(pool.maybeProbeCapability).not.toHaveBeenCalled() // the poll recorded nothing
     })
 
-    it('records a probe for a standby that answered a poll, made when the writes are applied', async () => {
+    it('records a probe for a standby that answered a poll, made when the calls are run', async () => {
         let {pool, lease} = setup({probe: true})
-        let writes = new PoolWrites<TestBlock>()
-        expect(await lease.pollStandbys([1], 'cached', writes)).toEqual([10])
+        let calls = new DeferredCalls<TestBlock>()
+        expect(await lease.pollStandbys([1], 'cached', calls)).toEqual([10])
         expect(pool.maybeProbeCapability).not.toHaveBeenCalled()
-        writes.callOut(pool, () => false)
+        calls.run(pool, () => false)
         expect(pool.maybeProbeCapability).toHaveBeenCalledWith(1, 'latest', 5)
     })
 })
