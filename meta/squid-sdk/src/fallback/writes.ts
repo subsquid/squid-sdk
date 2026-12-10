@@ -4,8 +4,8 @@ import type {SourcePool} from './pool'
 /**
  * What a stream changes in the source pool at one step (a batch boundary, a poll in the staleness
  * hold), recorded while it reads and waits, and applied together by `FallbackStream.commit`, which
- * applies nothing once the stream is released. The deciders (`PaceMonitor`, `SwitchUp`) and the
- * standby polls record here: they read the pool through a `PoolView`, and write nothing themselves.
+ * applies nothing once the stream is released. The pace check (`PaceMonitor`) and the standby polls
+ * record here: they read the pool through a `PoolView`, and write nothing themselves.
  *
  * Recording first and writing once means a step's writes land together or not at all: a release
  * that comes while the step waits on a source (a `return()` does not queue behind a stalled `next()`)
@@ -16,18 +16,6 @@ export class PoolWrites<B> {
     #writes: ((pool: SourcePool<B>) => void)[] = []
     /** Requests, probes and reports: they call out of the pool (into a source, a logger). */
     #calls: ((pool: SourcePool<B>) => void)[] = []
-
-    /**
-     * What switch-up saw of candidate `i` at this boundary, see `SwitchUpProbation.observe`, decided
-     * when its probation had been reset `resets` times. If it is reset again before the write (the
-     * candidate fell `unhealthy` meanwhile), the observation is dropped: it was made before the break.
-     */
-    observeProbation(i: number, canContinue: boolean, now: number, resets: number): void {
-        this.#writes.push((pool) => {
-            let probation = pool.slots[i].probation
-            if (probation.resets === resets) probation.observe(canContinue, now)
-        })
-    }
 
     /** Source `i` was found too slow over a window that opened at `since`, see `ReclaimBackoff.foundSlow`. */
     foundSlow(i: number, since: number, now: number): void {

@@ -1,7 +1,8 @@
 import {type SourceErrorInfo, freshnessFailure} from './diagnostics'
 import type {StreamGauges} from './gauges'
 import type {PoolLease} from './lease'
-import {type PaceAssessment, type PaceReport, describePace} from './pace'
+import {type PaceAssessment, type PaceReport, type TooSlowPace, describePace} from './pace'
+import type {SourcePool} from './pool'
 import {afterTooSlow} from './reclaim'
 import {eligibleOthers} from './selection'
 import {StarvationWindow} from './starvation'
@@ -25,14 +26,16 @@ export interface PaceBoundary {
 }
 
 /**
- * The active source is too slow and is failed over, see {@link PaceMonitor.boundary}. Failing it over
- * also keeps it away (`ReclaimBackoff.fail`, at `now`, with the rate it supplied blocks at), for a
- * time the failure's cause reports: `cause(keptAwayMs)`.
+ * The active source is too slow and is failed over, see {@link PaceMonitor.boundary}: the judgement
+ * {@link PaceMonitor.failOver} acts on when the boundary commits.
  */
 export interface TooSlow {
+    /** How fast it supplied blocks (per millisecond waited). */
     supplyRate: number
+    /** When it was judged. */
     now: number
-    cause(keptAwayMs: number): SourceErrorInfo
+    pace: TooSlowPace
+    maxLag: number
 }
 
 /**
@@ -174,19 +177,23 @@ export class PaceMonitor<B> {
 
         this.#window = undefined
         this.#report(writes, active, j.pace, {verdict: 'failed_over', shortfall: j.pace.shortfall, rates: j.pace.rates})
-        let {pace} = j
-        return {
-            supplyRate: j.supplyRate,
-            now,
-            cause: (keptAwayMs) => {
-                let detail = [
-                    `stayed more than ${maxLag} blocks behind the chain head, and over`,
-                    `${policy.paceWindowMs}ms of waiting on it ${describePace(pace)}`,
-                ]
-                if (keptAwayMs > 0) detail.push(`(not preferred again for ${keptAwayMs}ms)`)
-                return freshnessFailure('stream', pace.shortfall, detail.join(' '))
-            },
-        }
+        return {supplyRate: j.supplyRate, now, pace: j.pace, maxLag}
+    }
+
+    /**
+     * Fail active source `i` over for being {@link TooSlow}, in `pool`: called when the boundary
+     * commits (`FallbackStream.commit`). It is kept away as `ReclaimBackoff` says; returns the cause
+     * to condemn it with, which says for how long.
+     */
+    failOver(pool: SourcePool<B>, i: number, tooSlow: TooSlow): SourceErrorInfo {
+        let {pace, maxLag} = tooSlow
+        let keptAwayMs = pool.slots[i].reclaim.fail(tooSlow.supplyRate, tooSlow.now)
+        let detail = [
+            `stayed more than ${maxLag} blocks behind the chain head, and over`,
+            `${pool.policy.paceWindowMs}ms of waiting on it ${describePace(pace)}`,
+        ]
+        if (keptAwayMs > 0) detail.push(`(not preferred again for ${keptAwayMs}ms)`)
+        return freshnessFailure('stream', pace.shortfall, detail.join(' '))
     }
 
     /** The next window of the same spell, from now; the wait for this batch is not counted in it. */

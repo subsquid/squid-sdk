@@ -274,12 +274,13 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * then the requests, probes and reports it recorded. Those call out of the pool, and stop if
      * what they call releases the stream.
      */
-    private commitWrites(writes: PoolWrites<B>, then?: (pool: SourcePool<B>) => void): void {
-        this.commit((p) => {
+    private commitWrites<T>(writes: PoolWrites<B>, then?: (pool: SourcePool<B>) => T): T | undefined {
+        let result = this.commit((p) => {
             writes.apply(p)
-            then?.(p)
+            return then?.(p)
         })
         writes.callOut(this.#pool, () => this.released)
+        return result
     }
 
     /**
@@ -358,19 +359,19 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
 
                         let writes = new PoolWrites<B>()
                         let verdict = await this.judgeBoundary(active, batch, waitedMs, consumerMs, writes)
-                        // What the boundary decided, written at once.
-                        this.commitWrites(writes, (p) => {
+                        // What the boundary decided, written at once; switch-up chooses here, so
+                        // nothing changes what it saw of a candidate before its choice is written.
+                        let leave = this.commitWrites(writes, (p) => {
                             if (verdict?.kind === 'fail') p.condemn(active, verdict.cause, sweep)
-                            if (verdict?.kind === 'too_slow') {
-                                let keptAwayMs = p.slots[active].reclaim.fail(verdict.supplyRate, verdict.now)
-                                p.condemn(active, verdict.cause(keptAwayMs), sweep)
-                            }
+                            else if (verdict?.kind === 'too_slow') p.condemn(active, this.#pace.failOver(p, active, verdict.tooSlow), sweep)
+                            else if (verdict?.kind === 'switch_up') {
+                                let up = this.#switchUp.choose(p, active, this.#frontier)
+                                if (up == null) return false
+                                sweep.switchUpTo(up)
+                            } else return false
+                            return true
                         })
-                        if (verdict?.kind === 'fail' || verdict?.kind === 'too_slow') break
-                        if (verdict?.kind === 'switch_up') {
-                            sweep.switchUpTo(verdict.to)
-                            break
-                        }
+                        if (leave) break
                     }
                 } finally {
                     // Fire-and-forget: a *stalled* source's `return()` can itself hang on the
@@ -405,7 +406,8 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
 
     /**
      * Everything decided at a batch boundary, in this order: the lag trigger, then starvation, then
-     * eager switch-up. Returns the first verdict that ends the stream on this source, or nothing.
+     * eager switch-up. Returns the first verdict that ends the stream on this source, or, with eager
+     * switch-up, `switch_up`: its candidates were asked, and it chooses when the boundary commits.
      * It decides only: what it changes in the pool goes to `writes`, which the stream commits.
      *
      * The other sources' claims (the reference) are read once, here, and handed to both checks.
@@ -417,10 +419,7 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
         consumerMs: number,
         writes: PoolWrites<B>,
     ): Promise<
-        | {kind: 'fail'; cause: SourceErrorInfo}
-        | ({kind: 'too_slow'} & TooSlow)
-        | {kind: 'switch_up'; to: number}
-        | undefined
+        {kind: 'fail'; cause: SourceErrorInfo} | {kind: 'too_slow'; tooSlow: TooSlow} | {kind: 'switch_up'} | undefined
     > {
         let maxLag = this.pool.policy.maxLagBlocks
         if (maxLag == null) {
@@ -448,14 +447,15 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
                 },
                 writes,
             )
-            if (tooSlow != null) return {kind: 'too_slow', ...tooSlow}
+            if (tooSlow != null) return {kind: 'too_slow', tooSlow}
         }
 
         // Eager switch-up: reclaim a recovered higher-preference source at the batch boundary
-        // (never mid-batch), see `SwitchUp.boundary`.
+        // (never mid-batch), see `SwitchUp`.
         if (this.pool.policy.preferPrimary === 'eager') {
-            let up = await this.#switchUp.boundary(active, this.#frontier, writes)
-            if (up != null) return {kind: 'switch_up', to: up}
+            // The candidates are asked now; the choice is made when the boundary commits.
+            await this.#switchUp.poll(active, this.#frontier, writes)
+            return {kind: 'switch_up'}
         }
         return undefined
     }

@@ -75,19 +75,15 @@ export class HeadDelegation<B> {
      * fallback reports none as active, and the last stream's gauges (the ones it reports) are cleared,
      * also when the stream ends while this waits. Otherwise as `SourcePool.nextEligible`.
      */
-    async #nextEligible(sweep: Sweep): Promise<number> {
-        let allDownSince: number | undefined
-        while (true) {
-            let next = this.pool.pick(sweep)
-            if (next != null) return next
+    #nextEligible(sweep: Sweep): Promise<number> {
+        return this.pool.nextEligible(sweep, {
             // Checked at every poll: the stream may end while this waits.
-            if (this.streams.current == null) {
+            whileAllDown: () => {
+                if (this.streams.current != null) return
                 this.pool.deactivate()
                 this.streams.last?.gauges.clear()
-            }
-            allDownSince ??= this.pool.policy.clock()
-            if (!(await this.pool.waitAllDown(allDownSince))) throw new AllSourcesDownError()
-        }
+            },
+        })
     }
 
     /**

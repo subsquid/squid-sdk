@@ -47,7 +47,6 @@ export interface SourceSlot<B> {
 export interface SlotView<B> extends SelectionSlot {
     readonly ranked: Readonly<Pick<RankedSource<B>, 'name' | 'source'>>
     readonly reclaim: Readonly<Pick<ReclaimBackoff, 'keptAway' | 'supplyRate'>>
-    readonly probation: Readonly<Pick<SwitchUpProbation, 'served' | 'servedAfter' | 'resets'>>
 }
 
 /** A wait that ends early, see `SourcePool.nextEligible`: a stream's `PoolLease`. */
@@ -76,7 +75,8 @@ export interface PoolView<B> {
  * The ranked sources of a `FallbackDataSource` and everything that outlives a stream: each source's
  * health, claims, probation, reclaim backoff, refusals and capability probe, which source is
  * active, and how the next one is picked. The streams (`stream.ts`) and head delegation (`heads.ts`)
- * act through it; only a stream changes which source is active.
+ * act through it. Which source is active changes with the stream being read; head delegation
+ * reports none active only while no stream is being read (see `HeadDelegation`).
  */
 export class SourcePool<B> implements PoolView<B> {
     /** One record per source, in the ranked order of the options. Claims are kept in {@link claims}. */
@@ -138,6 +138,7 @@ export class SourcePool<B> implements PoolView<B> {
      * When nothing is eligible it waits out the all-down poll, retrying until a source recovers, or
      * throws `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this
      * call). For a stream (its `lease`) that is released meanwhile it resolves `undefined`.
+     * `whileAllDown` is called at each poll that finds nothing eligible, before it waits.
      *
      * `sweep` skips the sources the caller condemned during the current sweep (see `Sweep.exhaust`)
      * until every other candidate has been tried. Without this, a
@@ -155,9 +156,12 @@ export class SourcePool<B> implements PoolView<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    nextEligible(sweep: Sweep): Promise<number>
-    nextEligible(sweep: Sweep, lease: Revocable): Promise<number | undefined>
-    async nextEligible(sweep: Sweep, lease?: Revocable): Promise<number | undefined> {
+    nextEligible(sweep: Sweep, o?: {whileAllDown?: () => void}): Promise<number>
+    nextEligible(sweep: Sweep, o: {lease: Revocable; whileAllDown?: () => void}): Promise<number | undefined>
+    async nextEligible(
+        sweep: Sweep,
+        {lease, whileAllDown}: {lease?: Revocable; whileAllDown?: () => void} = {},
+    ): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
             // A stream that has ended stops here: waiting out the all-down poll is the next
@@ -165,6 +169,7 @@ export class SourcePool<B> implements PoolView<B> {
             if (lease?.revoked) return undefined
             let next = this.pick(sweep)
             if (next != null) return next
+            whileAllDown?.()
             allDownSince ??= this.policy.clock()
             if (!(await this.waitAllDown(allDownSince, lease))) throw new AllSourcesDownError()
         }

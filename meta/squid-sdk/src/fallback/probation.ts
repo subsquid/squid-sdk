@@ -9,15 +9,6 @@
 export class SwitchUpProbation {
     /** Since when the source has been seen able to continue the stream, without a break. */
     #since: number | undefined
-    #resets = 0
-
-    /**
-     * How many times the probation was {@link reset}. An observation decided before a reset (and
-     * recorded after it, see `PoolWrites.observeProbation`) must not restart the probation then.
-     */
-    get resets(): number {
-        return this.#resets
-    }
 
     /** At a batch boundary at `now`, the source was seen able (or not) to continue the stream. */
     observe(able: boolean, now: number): void {
@@ -27,20 +18,11 @@ export class SwitchUpProbation {
 
     /** The probation starts over: the source fell back, or it is the one being driven. */
     reset(): void {
-        this.#resets++
         this.#since = undefined
     }
 
     /** Whether it has served `probationMs` of probation at `now`. */
     served(now: number, probationMs: number): boolean {
         return this.#since != null && now - this.#since >= probationMs
-    }
-
-    /**
-     * Whether it would have served `probationMs` of probation at `now` once a boundary at `now`
-     * saw it `able` (or not): {@link served} after {@link observe}, without recording the observation.
-     */
-    servedAfter(able: boolean, now: number, probationMs: number): boolean {
-        return able && now - (this.#since ?? now) >= probationMs
     }
 }

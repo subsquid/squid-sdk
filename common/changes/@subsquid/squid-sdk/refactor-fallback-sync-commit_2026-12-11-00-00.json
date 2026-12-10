@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: internal restructuring with no behaviour change: eager switch-up chooses when the batch boundary commits, and the all-down wait is one loop shared by streams and head requests",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

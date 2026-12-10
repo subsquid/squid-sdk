@@ -24,28 +24,20 @@ describe('PoolWrites', () => {
         let refresh = vi.spyOn(pool.claims, 'refresh')
         let report = vi.fn()
         let writes = new PoolWrites<TestBlock>()
-        writes.observeProbation(0, true, 100, pool.slots[0].probation.resets)
+        pool.slots[0].reclaim.fail(1, 0) // kept away for reclaimBackoffMs
+        writes.releaseReclaim(0, 0)
         writes.refresh(1, 'latest')
         writes.report(report)
 
+        expect(pool.slots[0].reclaim.keptAway(1)).toBe(true) // recorded, not made yet
         writes.apply(pool)
-        expect(pool.slots[0].probation.served(100, 0)).toBe(true)
+        expect(pool.slots[0].reclaim.keptAway(1)).toBe(false)
         expect(refresh).not.toHaveBeenCalled()
         expect(report).not.toHaveBeenCalled()
 
         writes.callOut(pool, () => false)
         expect(refresh).toHaveBeenCalledWith(1, 'latest')
         expect(report).toHaveBeenCalledTimes(1)
-    })
-
-    it('drops a probation observation decided before the probation was reset', () => {
-        let {pool} = setup()
-        let probation = pool.slots[0].probation
-        let writes = new PoolWrites<TestBlock>()
-        writes.observeProbation(0, true, 100, probation.resets)
-        probation.reset() // the candidate fell unhealthy between the decision and the write
-        writes.apply(pool)
-        expect(probation.served(1_000, 0)).toBe(false)
     })
 
     it('stops calling out once what it called released the stream', () => {
