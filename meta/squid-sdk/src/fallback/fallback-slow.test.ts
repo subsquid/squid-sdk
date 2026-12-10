@@ -43,10 +43,10 @@ describe('FallbackDataSource — sources that are slower than the chain for a wh
         let prevNow = 0
         let last = -1
         for await (let b of fb.getStream({from: 0})) {
-            let active = fb.activeIndex!
+            let active = fb.metrics().activeIndex!
             if (prev != null && active !== prev) {
                 switches.push({at: prevNow, to: active})
-                failures.push(fb.health[prev].cause?.detail ?? '')
+                failures.push(fb.metrics().sources[prev].cause?.detail ?? '')
             }
             activeMs[active] += now - prevNow
             prev = active
@@ -129,7 +129,7 @@ describe('FallbackDataSource — sources that are slower than the chain for a wh
         expect(failed.to).toBe(1)
         expect(failed.at - enteredAt).toBeGreaterThan(900_000)
         expect(failed.at - enteredAt).toBeLessThan(1_300_000)
-        expect(r.fb.activeIndex).toBe(1)
+        expect(r.fb.metrics().activeIndex).toBe(1)
         expect(r.switches).toHaveLength(1)
     })
 

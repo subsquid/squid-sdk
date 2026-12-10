@@ -3,6 +3,7 @@ import {LogLevel, setLogLevelCallback} from '@subsquid/logger'
 import type {BlockBatch, BlockRef, BlockStream, DataSource, StreamRequest} from '@subsquid/util-internal-data-source'
 
 import {FallbackDataSource, type RankedSource} from './fallback'
+import type {SourceHealth} from './health'
 import type {FallbackPolicy} from './policy'
 
 // The supervisor logs its (static) cause logger at WARN; raise the floor to ERROR for the
@@ -58,6 +59,14 @@ export class MockSource implements DataSource<TestBlock> {
 
 export function ranked(source: DataSource<TestBlock>, name: string): RankedSource<TestBlock> {
     return {name, source}
+}
+
+/**
+ * Source `i`'s health state machine, to force a state in a test. Read from the pool because
+ * `FallbackDataSource` exposes health only as a snapshot (`metrics().sources[i]`).
+ */
+export function healthOf<B>(fb: FallbackDataSource<B>, i: number): SourceHealth {
+    return (fb as any).pool.slots[i].health
 }
 
 export function fallback(sources: DataSource<TestBlock>[], policy?: FallbackPolicy) {

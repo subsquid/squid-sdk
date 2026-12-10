@@ -66,7 +66,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         let prevNow = 0
         let prevActive: number | undefined
         for await (let b of fb.getStream({from: 100})) {
-            let active = fb.activeIndex!
+            let active = fb.metrics().activeIndex!
             if (prevActive != null && active !== prevActive) switches.push({at: prevNow, to: active})
             if (active === 0) onPrimaryMs += now - prevNow
             if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
@@ -88,7 +88,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         expect(r.switches.map((s) => s.to)).toEqual([1, 0, 1]) // failed, tried once more, failed again
         expect(r.switches[1].at - r.switches[0].at).toBeGreaterThanOrEqual(1_800_000) // default delay
         expect(r.primaryShare).toBeLessThan(0.15)
-        expect(r.fb.activeIndex).toBe(1)
+        expect(r.fb.metrics().activeIndex).toBe(1)
     })
 
     it('stops doubling the delay at maxReclaimBackoffMs', async () => {
@@ -253,7 +253,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             while (now < 700_000) {
                 let startedAt = now
                 for await (let b of fb.getStream({from: last + 1})) {
-                    let active = fb.activeIndex!
+                    let active = fb.metrics().activeIndex!
                     if (prev === 0 && active === 1) failedAt.push(now)
                     if (prev === 1 && active === 0) reclaimedAt.push(now)
                     prev = active
@@ -312,16 +312,16 @@ describe('FallbackDataSource — taking back a source that was failed over for n
         let last = 99
         for await (let b of fb.getStream({from: 100})) {
             if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
-            if (fb.activeIndex === 1 && b.blocks.length) break
+            if (fb.metrics().activeIndex === 1 && b.blocks.length) break
         }
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         let primaryStreams = s0.calls.length
 
         now += 10_000 // the primary's cooldown is long over
         for await (let b of fb.getStream({from: last + 1})) {
             if (b.blocks.length) break
         }
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(s0.calls).toHaveLength(primaryStreams)
     })
 
@@ -380,7 +380,7 @@ describe('FallbackDataSource — taking back a source that was failed over for n
             if (c.calls.length > 0 && batch.blocks.length) break
         }
         expect(c.calls).toHaveLength(1)
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(a.calls).toHaveLength(1)
         expect(b.calls).toHaveLength(2)
     })

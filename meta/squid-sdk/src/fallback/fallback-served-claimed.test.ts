@@ -44,10 +44,10 @@ describe('FallbackDataSource — served vs claimed heights', () => {
             let {fb, s1, stream} = slowConsumer(finalized)
             let got = numbers(await collect(stream))
             expect(got).toEqual([90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100])
-            expect(fb.activeIndex).toBe(0)
+            expect(fb.metrics().activeIndex).toBe(0)
             expect(s1.calls).toHaveLength(0)
-            expect(fb.lag).toBeGreaterThan(10) // the stream is behind...
-            expect(fb.sourceLag).toBe(0) // ...but the source is not
+            expect(fb.metrics().lag).toBeGreaterThan(10) // the stream is behind...
+            expect(fb.metrics().sourceLag).toBe(0) // ...but the source is not
         })
     }
 
@@ -66,7 +66,7 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 90, to: 92})))).toEqual([90, 91, 92])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     })
 
     it('refreshes a cached active claim before acting on a deficit against a fresher standby claim', async () => {
@@ -102,7 +102,7 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         })
 
         expect(numbers(await collect(fb.getStream({from: 110, to: 113})))).toEqual([110, 111, 112, 113])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s1.calls).toHaveLength(0)
     })
 
@@ -129,7 +129,7 @@ describe('FallbackDataSource — served vs claimed heights', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         await collect(fb.getStream({from: 90, to: 92}))
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(activeCalls).toBe(1) // one boundary needed the claim, and asked once
     })
 

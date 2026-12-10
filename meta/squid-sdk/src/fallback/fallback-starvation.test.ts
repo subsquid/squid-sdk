@@ -18,8 +18,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         })
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
         // not before `maxStalenessMs` of waiting on the source has passed
         expect(t.now()).toBeGreaterThan(180_000)
         expect(t.now()).toBeLessThan(240_000)
@@ -36,8 +36,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         })
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
     })
 
     for (let finalized of [false, true]) {
@@ -55,7 +55,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             let stream = finalized ? t.fb.getFinalizedStream(req) : t.fb.getStream(req)
             expect(await drive(t, stream, 10_000)).toBe(299)
 
-            expect(t.fb.activeIndex).toBe(0)
+            expect(t.fb.metrics().activeIndex).toBe(0)
             expect(t.s1.calls).toHaveLength(0)
             expect(t.now()).toBeGreaterThan(1_800_000) // half an hour behind, never failed over
         })
@@ -82,7 +82,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             t.consume(9000)
         }
         expect(last).toBe(499)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect([...verdicts]).toEqual(['consumer_too_slow/'])
     })
 
@@ -108,9 +108,9 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         let t: ReturnType<typeof setup> = setup((req, env) => pipeline(env, 2800)(req))
         await drive(t, t.fb.getStream({from: 100}), 2800)
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
-        expect(t.fb.health[0].cause?.detail).toContain('too slow for the consumer: needs 19 blocks/s')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('too_slow_for_pipeline')
+        expect(t.fb.metrics().sources[0].cause?.detail).toContain('too slow for the consumer: needs 19 blocks/s')
     })
 
     it("fails over a source below twice the chain's rate when the consumer is slower than that", async () => {
@@ -119,9 +119,9 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         let t: ReturnType<typeof setup> = setup((req, env) => pipeline(env, 4000)(req))
         await drive(t, t.fb.getStream({from: 100}), 4000)
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
-        expect(t.fb.health[0].cause?.detail).toContain('needs with a slow consumer')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('too_slow_for_pipeline')
+        expect(t.fb.metrics().sources[0].cause?.detail).toContain('needs with a slow consumer')
     })
 
     for (let [consumerHeadroom, kept] of [
@@ -150,16 +150,16 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             for await (let _ of t.fb.getStream({from: 100})) {
                 let p = t.fb.metrics().pace
                 if (p) verdicts.add(p.verdict)
-                if (t.fb.activeIndex !== 0) break
+                if (t.fb.metrics().activeIndex !== 0) break
                 t.consume(8000) // 81 blocks in 8 s: about the chain's rate
             }
             if (kept) {
-                expect(t.fb.activeIndex).toBe(0)
+                expect(t.fb.metrics().activeIndex).toBe(0)
                 expect([...verdicts]).toEqual(['consumer_too_slow'])
             } else {
-                expect(t.fb.activeIndex).toBe(1)
-                expect(t.fb.health[0].cause?.reason).toBe('too_slow_for_pipeline')
-                expect(t.fb.health[0].cause?.detail).toContain('it needs with a slow consumer, 3x the chain')
+                expect(t.fb.metrics().activeIndex).toBe(1)
+                expect(t.fb.metrics().sources[0].cause?.reason).toBe('too_slow_for_pipeline')
+                expect(t.fb.metrics().sources[0].cause?.detail).toContain('it needs with a slow consumer, 3x the chain')
             }
         })
     }
@@ -179,9 +179,9 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         let t = setup(emptyBatches, {maxStalenessMs: 600_000, paceWindowMs: 60_000})
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
-        expect(t.fb.health[0].cause?.detail).toContain('over 60000ms of waiting on it')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.metrics().sources[0].cause?.detail).toContain('over 60000ms of waiting on it')
         // The window opens once the stream is more than 10 blocks behind (t=15 s); 60 s later it is
         // judged. With maxStalenessMs as the window it would take ten times as long.
         expect(t.now()).toBeGreaterThanOrEqual(75_000)
@@ -191,14 +191,14 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
     it('is off with paceWindowMs: null', async () => {
         let t = setup(emptyBatches, {paceWindowMs: null})
         await drive(t, t.fb.getStream({from: 100}))
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
     it('stays on with the staleness trigger disabled', async () => {
         let t = setup(emptyBatches, {maxStalenessMs: null})
         await drive(t, t.fb.getStream({from: 100}))
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
     })
 })

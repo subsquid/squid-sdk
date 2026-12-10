@@ -70,9 +70,9 @@ describe.skipIf(!ENABLED)('EVM fallback — live', () => {
     it('fails over to the RPC source when the primary is down', async () => {
         let fb = fallback(brokenPrimary)
 
-        expect(fb.activeIndex).toBeUndefined()
+        expect(fb.metrics().activeIndex).toBeUndefined()
         expect(await streamNumbers(fb)).toEqual([FROM, FROM + 1, TO])
-        expect(fb.activeIndex).toBe(1) // RPC took over
-        expect(fb.switchCount).toBeGreaterThanOrEqual(1)
+        expect(fb.metrics().activeIndex).toBe(1) // RPC took over
+        expect(fb.metrics().switchCount).toBeGreaterThanOrEqual(1)
     }, 120_000)
 })

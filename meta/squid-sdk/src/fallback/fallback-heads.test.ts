@@ -131,7 +131,7 @@ describe('FallbackDataSource — getHead delegation', () => {
         // Retried on s0 (still eligible below the threshold) rather than failed over to s1...
         expect(await fb.getHead()).toEqual({number: 5, hash: '0x5'})
         // ...and the blip left s0 usable for streaming, not unhealthy + in cooldown.
-        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
     })
 
     it('records a liveness pass on a successful head query, so non-consecutive blips do not condemn it', async () => {
@@ -156,7 +156,7 @@ describe('FallbackDataSource — getHead delegation', () => {
         // #1 again (not #2) — s0 stays eligible and serves the next head instead of being condemned
         // and forcing a failover to s1. Pre-fix (no pass recorded) the second blip trips the threshold.
         expect(await fb.getHead()).toEqual({number: 6, hash: '0x6'})
-        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
     })
 
     it('throws AllSourcesDown after the timeout when every source fails its head fetch', async () => {
@@ -314,7 +314,7 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         }
 
         expect(both).toBe(0)
-        expect(w.fb.activeIndex).toBe(0)
+        expect(w.fb.metrics().activeIndex).toBe(0)
         expect(w.s1.calls).toHaveLength(0)
     })
 
@@ -356,8 +356,8 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         // Its head fails now and nothing else answers: not the block just served, which would tell
         // the processor it is at the head (`isHead`) in the middle of a backfill.
         expect(await fb.getHead()).toEqual({number: 5000, hash: '0x5000'})
-        expect(fb.health[0].state).not.toBe('unhealthy')
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
+        expect(fb.metrics().activeIndex).toBe(0)
         await it.return?.()
     })
 
@@ -366,8 +366,8 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         let it = fb.getStream({from: 100})[Symbol.asyncIterator]()
         for (let i = 0; i < 3; i++) await it.next()
         await expect(fb.getHead()).rejects.toThrow(AllSourcesDownError) // allDownTimeoutMs: 0
-        expect(fb.health[0].state).not.toBe('unhealthy')
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
+        expect(fb.metrics().activeIndex).toBe(0)
         await it.return?.()
     })
 
@@ -408,7 +408,7 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect(settled).toBe(false) // still waiting
         expect(warn).toHaveBeenCalledTimes(1) // once, when the wait started
         expect(String(warn.mock.calls[0][1])).toMatch(/no source has answered a head request yet/)
-        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
 
         answer = true
         expect((await head).number).toBe(5000) // the background request found an answer
@@ -430,7 +430,7 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         await it.next()
         await it.return?.()
         await expect(fb.getHead()).rejects.toThrow(AllSourcesDownError)
-        expect(fb.health[0].state).toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).toBe('unhealthy')
     })
 
     /**
@@ -532,7 +532,7 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
             heads.push((await fb.getHead()).number)
         }
         expect(heads).toContain(5000)
-        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
         void it.return?.()
     })
 
@@ -617,13 +617,13 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
         let first = it.next()
         await wait(5)
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         await expect(fb.getHead()).rejects.toBeInstanceOf(AllSourcesDownError)
         expect(fb.metrics().sources[0].health).toBe('unhealthy')
 
         release()
         expect((await first).value.blocks.map((b: any) => b.header.number)).toEqual([1])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(fb.metrics().sources[0].active).toBe(true)
         await it.return!()
     }, 2000)
@@ -654,10 +654,10 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         let head = fb.getHead()
         head.catch(() => {})
         await wait(15)
-        expect(fb.activeIndex).toBe(0) // the stream is being read: its source stays active
+        expect(fb.metrics().activeIndex).toBe(0) // the stream is being read: its source stays active
         await it.return!()
         await wait(15)
-        expect(fb.activeIndex).toBeUndefined()
+        expect(fb.metrics().activeIndex).toBeUndefined()
         await expect(head).rejects.toBeInstanceOf(AllSourcesDownError)
     }, 2000)
 })

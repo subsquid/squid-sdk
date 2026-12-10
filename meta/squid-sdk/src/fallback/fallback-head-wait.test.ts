@@ -51,7 +51,7 @@ describe('FallbackDataSource — time in getHead() between batches', () => {
             await fb.getHead()
             let v = fb.metrics().pace?.verdict
             if (v) verdicts.add(v)
-            if (fb.activeIndex !== 0 || ++n >= batches) break
+            if (fb.metrics().activeIndex !== 0 || ++n >= batches) break
         }
         return verdicts
     }
@@ -61,13 +61,13 @@ describe('FallbackDataSource — time in getHead() between batches', () => {
         let {fb} = world(20_000)
         let verdicts = await read(fb, 50)
         expect(verdicts).not.toContain('consumer_too_slow')
-        expect(fb.activeIndex).toBe(1) // the stream supplied one block per 20 s: s0 was failed over
+        expect(fb.metrics().activeIndex).toBe(1) // the stream supplied one block per 20 s: s0 was failed over
     })
 
     it('keeps a source whose head is fast', async () => {
         let {fb} = world(0)
         let verdicts = await read(fb, 300)
         expect(verdicts).not.toContain('consumer_too_slow')
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     })
 })

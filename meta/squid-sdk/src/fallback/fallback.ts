@@ -111,7 +111,10 @@ const NO_GAUGES = new StreamGauges()
  */
 export class FallbackDataSource<B> implements DataSource<B> {
     readonly policy: ResolvedPolicy
-    /** Each source's health, for metrics and tests. */
+    /**
+     * Each source's health.
+     * @deprecated Use `metrics().sources[i].health` and `metrics().sources[i].cause`.
+     */
     readonly health: readonly SourceHealth[]
     /** The sources and everything that outlives a stream, see {@link SourcePool}. */
     private readonly pool: SourcePool<B>
@@ -133,12 +136,18 @@ export class FallbackDataSource<B> implements DataSource<B> {
         this.#heads = new HeadDelegation(this.pool, this.#streams)
     }
 
-    /** The source being driven; `undefined` while every source is unavailable. */
+    /**
+     * The source being driven; `undefined` while every source is unavailable.
+     * @deprecated Use `metrics().activeIndex`.
+     */
     get activeIndex(): number | undefined {
         return this.pool.activeIndex
     }
 
-    /** How many times the driven source changed. */
+    /**
+     * How many times the driven source changed.
+     * @deprecated Use `metrics().switchCount`.
+     */
     get switchCount(): number {
         return this.pool.switchCount
     }
@@ -148,22 +157,34 @@ export class FallbackDataSource<B> implements DataSource<B> {
         return this.#streams.last?.gauges ?? NO_GAUGES
     }
 
-    /** Delivery lag, see {@link FallbackMetrics}. */
+    /**
+     * Delivery lag, see {@link FallbackMetrics}.
+     * @deprecated Use `metrics().lag`.
+     */
     get lag(): number {
         return this.#gauges.lag
     }
 
-    /** How long the active source has had a batch request outstanding (ms). */
+    /**
+     * How long the active source has had a batch request outstanding (ms).
+     * @deprecated Use `metrics().staleness`.
+     */
     get staleness(): number {
         return this.#gauges.staleness
     }
 
-    /** Best known chain height, see {@link FallbackMetrics}. */
+    /**
+     * Best known chain height, see {@link FallbackMetrics}.
+     * @deprecated Use `metrics().chainHead`.
+     */
     get chainHead(): number | undefined {
         return this.#gauges.chainHead
     }
 
-    /** Set when every source is stuck at the same head (no fresher alternative to switch to). */
+    /**
+     * Set when every source is stuck at the same head (no fresher alternative to switch to).
+     * @deprecated Use `metrics().chainStalled`.
+     */
     get chainStalled(): boolean {
         return this.#gauges.chainStalled
     }
@@ -249,18 +270,19 @@ export class FallbackDataSource<B> implements DataSource<B> {
         let stream = this.#streams.last
         let kind = stream?.kind ?? 'latest'
         let gauges = this.#gauges
+        let activeIndex = this.pool.activeIndex
         return {
-            activeIndex: this.activeIndex,
-            switchCount: this.switchCount,
+            activeIndex,
+            switchCount: this.pool.switchCount,
             lag: gauges.lag,
-            sourceLag: this.sourceLag,
+            sourceLag: this.#sourceLag,
             staleness: gauges.staleness,
             chainStalled: gauges.chainStalled,
             chainHead: gauges.chainHead,
             sources: this.pool.slots.map((s, i) => ({
                 name: s.ranked.name,
                 ...s.health.status,
-                active: this.activeIndex === i,
+                active: activeIndex === i,
                 servedHeight: stream?.served[i],
                 claimedHeight: this.pool.claims.last(i, kind)?.height,
                 refusals: s.refusals.count,
@@ -269,8 +291,16 @@ export class FallbackDataSource<B> implements DataSource<B> {
         }
     }
 
-    /** Source lag from the known claims, for metrics, see `FallbackStream.sourceLag`. */
+    /**
+     * Source lag from the known claims, see {@link FallbackMetrics}.
+     * @deprecated Use `metrics().sourceLag`.
+     */
     get sourceLag(): number {
+        return this.#sourceLag
+    }
+
+    /** Source lag from the known claims, see `FallbackStream.sourceLag`. */
+    get #sourceLag(): number {
         return this.#streams.last?.sourceLag() ?? 0
     }
 }

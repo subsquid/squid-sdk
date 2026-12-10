@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 
 import {classifyError} from './diagnostics'
 import {setup, drive} from './starvation.test-util'
-import {type TestBlock, blk, batch, MockSource, fallback} from './fallback.test-util'
+import {type TestBlock, blk, batch, MockSource, fallback, healthOf} from './fallback.test-util'
 
 describe('FallbackDataSource — a source that claims the tip but does not deliver it: head requests and cached claims', () => {
     it("does not count the time of its own head requests as the consumer's", async () => {
@@ -28,8 +28,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         )
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
     })
 
     it('does not let a slow head endpoint excuse a source slower than the chain', async () => {
@@ -56,12 +56,12 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             },
         )
         for await (let _ of t.fb.getStream({from: 100})) {
-            if (t.fb.activeIndex !== 0) break
+            if (t.fb.metrics().activeIndex !== 0) break
             await t.fb.getHead()
         }
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
     })
 
     it('fails over a source slower than the chain even when the consumer is slower still', async () => {
@@ -78,8 +78,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         })
         await drive(t, t.fb.getStream({from: 100}), 9000)
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
     })
 
     it('reports the lag it acts on, not the one a cached claim suggests', async () => {
@@ -143,7 +143,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.now()).toBe(370_000)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -181,7 +181,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getFinalizedStream({from: 100}))
 
         expect(t.now()).toBe(370_000)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -217,7 +217,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         await drive(t, t.fb.getStream({from: 100}))
 
         expect(t.now()).toBe(242_000)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -241,8 +241,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         )
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
         // the window is neither closed nor judged early when the cached claim is corrected
         expect(t.now()).toBeGreaterThan(180_000)
         expect(t.now()).toBeLessThan(200_000)
@@ -266,8 +266,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         )
         await drive(t, t.fb.getStream({from: 100, to: 2099}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('lag')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('lag')
         expect(t.now()).toBeLessThan(10_000)
     })
 
@@ -325,12 +325,12 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             preferPrimary: 'onFailureOnly',
             clock: () => now,
         })
-        fb.health[2].onFailure(classifyError('stream', new Error('down')))
+        healthOf(fb, 2).onFailure(classifyError('stream', new Error('down')))
 
         for await (let _ of fb.getStream({from: 100})) {
-            if (fb.activeIndex !== 0) break
+            if (fb.metrics().activeIndex !== 0) break
         }
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.health[0].cause?.reason).toBe('lag')
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().sources[0].cause?.reason).toBe('lag')
     })
 })
