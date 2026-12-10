@@ -82,7 +82,7 @@ export class PoolLease<B> {
      * which also ends an all-down wait at once.
      */
     nextEligible(sweep: Sweep): Promise<number | undefined> {
-        return this.#pool.nextEligible(sweep, this)
+        return this.#pool.nextEligible(sweep, {lease: this})
     }
 
     /**

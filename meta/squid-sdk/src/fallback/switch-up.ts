@@ -1,12 +1,13 @@
 import type {HeightKind} from './claims'
+import type {SourcePool} from './pool'
 import type {PoolLease} from './lease'
 import {eligibleOthers, switchUpCandidates} from './selection'
 import type {PoolWrites} from './writes'
 
 /**
  * Eager switch-up for one stream: which more-preferred source the stream should move to at a batch
- * boundary (see {@link boundary}). It polls the sources through the stream's lease, and records
- * what it saw of each candidate in the boundary's `PoolWrites`, which the stream applies.
+ * boundary: it asks the sources through the stream's lease ({@link poll}), then chooses when the
+ * boundary commits ({@link choose}).
  *
  * A candidate qualifies when it can continue the stream (see {@link #canContinue}) and has been
  * seen able to for `switchUpProbationMs` without a break (its `SwitchUpProbation`).
@@ -24,17 +25,17 @@ export class SwitchUp<B> {
     ) {}
 
     /**
-     * The source the stream at `frontier` should move to from `active` at this batch boundary, if any.
+     * What eager switch-up needs to know at this boundary, asked of the sources; {@link choose} then
+     * decides, when the boundary commits.
      *
      * First the not-yet-active *higher-preference* sources are polled, so a recovered one can reach
      * `healthy` (liveness, capability) and be reclaimed even when the freshness head polls are
      * disabled: switch-up must not depend on that machinery. When the active source is the primary
      * (index 0) there are none, so this costs nothing on the hot path; it only does work after a
      * failover, which is exactly when a recovered primary needs to be noticed. Then the candidates
-     * whose cached claim rules them out are asked afresh ({@link #dueRechecks}), and the choice is
-     * made ({@link #target}).
+     * whose cached claim rules them out are asked afresh ({@link #dueRechecks}).
      */
-    async boundary(active: number, frontier: number, writes: PoolWrites<B>): Promise<number | undefined> {
+    async poll(active: number, frontier: number, writes: PoolWrites<B>): Promise<void> {
         let {pool} = this.lease
         let higher = eligibleOthers(pool.slots, active).filter((i) => i < active)
         if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached', writes)
@@ -45,13 +46,14 @@ export class SwitchUp<B> {
             let heights = await this.lease.pollStandbys(due, {since: now}, writes)
             this.#recordRechecks(due, heights, now, frontier)
         }
-        return this.#target(active, frontier, writes)
     }
 
     /**
      * The most-preferred `healthy` source above `active` that can continue the stream from
-     * `frontier`, and has been seen able to for `switchUpProbationMs` without a break. Records what
-     * this boundary saw of each candidate in its probation (in `writes`), and chooses as if made.
+     * `frontier`, and has been seen able to for `switchUpProbationMs` without a break, if any.
+     * Records what this boundary saw of each candidate in its probation first, in `pool`: called
+     * when the boundary commits (`FallbackStream.commit`), so nothing changes the probation between
+     * what is seen and what is chosen.
      *
      * Claimed vs served, on purpose: the question is whether the candidate can serve the block
      * after the served frontier, so its claim is compared with the frontier, not with the active
@@ -65,13 +67,13 @@ export class SwitchUp<B> {
      * got, and taking it as "unknown" let a source parked far below the frontier be reclaimed. A
      * source that never answered is not blocked by its claim.
      */
-    #target(active: number, frontier: number, writes: PoolWrites<B>): number | undefined {
-        let {slots, policy} = this.lease.pool
+    choose(pool: SourcePool<B>, active: number, frontier: number): number | undefined {
+        let {slots, policy} = pool
         let now = policy.clock()
         let candidates = switchUpCandidates(slots, active, now).map((i) => ({i, ok: this.#canContinue(i, frontier)}))
-        // What this boundary saw of each candidate is recorded, and the choice is made as if it were.
-        for (let c of candidates) writes.observeProbation(c.i, c.ok, now, slots[c.i].probation.resets)
-        return candidates.find((c) => slots[c.i].probation.servedAfter(c.ok, now, policy.switchUpProbationMs))?.i
+        // First what this boundary saw of each candidate, then the choice, which only reads it.
+        for (let c of candidates) slots[c.i].probation.observe(c.ok, now)
+        return candidates.find((c) => c.ok && slots[c.i].probation.served(now, policy.switchUpProbationMs))?.i
     }
 
     /**
@@ -106,7 +108,7 @@ export class SwitchUp<B> {
 
     /**
      * Whether source `i` can continue the stream from `frontier`: its last answered claim is within
-     * `maxLagBlocks` of it, or it never answered (see {@link #target}), or its last re-check, still
+     * `maxLagBlocks` of it, or it never answered (see {@link choose}), or its last re-check, still
      * standing, found it could.
      */
     #canContinue(i: number, frontier: number): boolean {
