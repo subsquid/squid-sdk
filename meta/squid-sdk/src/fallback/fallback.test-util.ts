@@ -63,10 +63,12 @@ export function ranked(source: DataSource<TestBlock>, name: string): RankedSourc
 
 /**
  * Source `i`'s health state machine, to force a state in a test. Read from the pool because
- * `FallbackDataSource` exposes health only as a snapshot (`metrics().sources[i]`).
+ * `FallbackDataSource` exposes health only as a snapshot (`metrics().sources[i]`). The bracket
+ * access to the private `pool` is type-checked (`npm run test:types`), so renaming it fails the
+ * tests' type check rather than this helper at run time.
  */
 export function healthOf<B>(fb: FallbackDataSource<B>, i: number): SourceHealth {
-    return (fb as any).pool.slots[i].health
+    return fb['pool'].slots[i].health
 }
 
 export function fallback(sources: DataSource<TestBlock>[], policy?: FallbackPolicy) {

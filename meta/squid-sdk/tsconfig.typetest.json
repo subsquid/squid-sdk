@@ -3,6 +3,11 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["src/fallback/builders.test.ts"],
+  "include": [
+    "src/fallback/**/*.test.ts",
+    "src/fallback/**/*.test-util.ts",
+    "src/evm/fallback/**/*.test.ts",
+    "src/solana/fallback/**/*.test.ts"
+  ],
   "exclude": []
 }
