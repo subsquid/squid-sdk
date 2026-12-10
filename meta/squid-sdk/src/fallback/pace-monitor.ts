@@ -6,7 +6,7 @@ import type {SourcePool} from './pool'
 import {afterTooSlow} from './reclaim'
 import {eligibleOthers} from './selection'
 import {StarvationWindow} from './starvation'
-import type {PoolWrites} from './writes'
+import type {DeferredCalls} from './deferred-calls'
 
 /** A batch boundary, as the pace check sees it, see {@link PaceMonitor.boundary}. */
 export interface PaceBoundary {
@@ -26,16 +26,17 @@ export interface PaceBoundary {
 }
 
 /**
- * The active source is too slow and is failed over, see {@link PaceMonitor.boundary}: the judgement
- * {@link PaceMonitor.failOver} acts on when the boundary commits.
+ * What a judged window changes in the pool, made when the boundary commits, see
+ * {@link PaceMonitor.commit}. Only a window that did not pass has one.
  */
-export interface TooSlow {
-    /** How fast it supplied blocks (per millisecond waited). */
-    supplyRate: number
-    /** When it was judged. */
+export interface PaceJudgement {
+    /** The window that opened at `since` found the active source too slow, at `now`. */
+    since: number
     now: number
-    pace: TooSlowPace
-    maxLag: number
+    /** Every other source is kept away, and this one supplied blocks faster: take it back. */
+    backTo?: number
+    /** The active source is failed over for it, see {@link PaceMonitor.commit}. */
+    failOver?: {supplyRate: number; pace: TooSlowPace; maxLag: number}
 }
 
 /**
@@ -72,8 +73,8 @@ export interface TooSlow {
  * freshly polled claims too: against a cached claim a stream that keeps a steady distance looks as
  * if it caught up shortly before every new poll. Needs both `maxLagBlocks` and `paceWindowMs`.
  *
- * The stream calls {@link boundary} at each batch boundary. It decides, and records what it changes
- * in the pool in the boundary's `PoolWrites`; the stream makes those writes.
+ * The stream calls {@link boundary} at each batch boundary, which judges, and then {@link commit},
+ * which makes what the judgement changes in the pool when the boundary commits.
  */
 export class PaceMonitor<B> {
     /** Open while the stream stays more than `maxLagBlocks` behind. */
@@ -99,10 +100,10 @@ export class PaceMonitor<B> {
 
     /**
      * A batch boundary (see {@link PaceBoundary}): adds the batch's time to the open window; opens,
-     * closes or judges it against the exact delivery lag where needed. Returns what to fail the
-     * active source over with, if it is too slow; what else it changes goes to `writes`.
+     * closes or judges it against the exact delivery lag where needed. Returns the judgement of a
+     * window that did not pass, for {@link commit}; its report goes to `calls`.
      */
-    async boundary(b: PaceBoundary, writes: PoolWrites<B>): Promise<TooSlow | undefined> {
+    async boundary(b: PaceBoundary, calls: DeferredCalls<B>): Promise<PaceJudgement | undefined> {
         let {deliveryLag, maxLag} = b
         let maxWaitMs = this.lease.pool.policy.paceWindowMs
         if (maxWaitMs == null) {
@@ -130,13 +131,12 @@ export class PaceMonitor<B> {
             return undefined
         }
         // Not due: only the cached claim said it had caught up.
-        return due ? this.#judge(b.active, this.#window, b.frontier, lag, maxLag, writes) : undefined
+        return due ? this.#judge(b.active, this.#window, b.frontier, lag, maxLag, calls) : undefined
     }
 
     /**
-     * Act on due window `w`'s judgement, with the stream at `frontier` and `lag` behind: keep the
-     * source (and open the next window) or return what to fail it over with. It is then kept away
-     * from as `ReclaimBackoff` says.
+     * Judge due window `w`, with the stream at `frontier` and `lag` behind: keep the source (and open
+     * the next window) or fail it over. What that changes in the pool is returned, for {@link commit}.
      */
     #judge(
         active: number,
@@ -144,8 +144,8 @@ export class PaceMonitor<B> {
         frontier: number,
         lag: number,
         maxLag: number,
-        writes: PoolWrites<B>,
-    ): TooSlow | undefined {
+        calls: DeferredCalls<B>,
+    ): PaceJudgement | undefined {
         let {slots, policy} = this.lease.pool
         let now = policy.clock()
         let j = w.judge(now, frontier, frontier + lag, {
@@ -157,37 +157,44 @@ export class PaceMonitor<B> {
             this.#paceShown = true
             this.#open(frontier, lag, 0)
             let verdict = j.pace.consumerTooSlow ? ('consumer_too_slow' as const) : ('keeping_up' as const)
-            this.#report(writes, active, j.pace, {verdict, rates: j.pace.rates})
+            this.#report(calls, active, j.pace, {verdict, rates: j.pace.rates})
             return undefined
         }
-        writes.foundSlow(active, w.since, now)
+        let slow = {since: w.since, now}
         if (j.outcome === 'slowdown') {
             this.#open(frontier, lag, j.slowMs)
-            this.#report(writes, active, j.pace, {verdict: 'slowdown_allowed', shortfall: j.pace.shortfall, rates: j.pace.rates})
-            return undefined
+            this.#report(calls, active, j.pace, {verdict: 'slowdown_allowed', shortfall: j.pace.shortfall, rates: j.pace.rates})
+            return slow
         }
         let others = eligibleOthers(slots, active).map((index) => ({index, backoff: slots[index].reclaim}))
         let next = afterTooSlow(others, j.supplyRate, now)
         if (next.kind === 'no_better_source') {
             this.#open(frontier, lag, j.slowMs)
-            this.#report(writes, active, j.pace, {verdict: 'no_better_source', shortfall: j.pace.shortfall, rates: j.pace.rates})
-            return undefined
+            this.#report(calls, active, j.pace, {verdict: 'no_better_source', shortfall: j.pace.shortfall, rates: j.pace.rates})
+            return slow
         }
-        if (next.kind === 'back_to') writes.releaseReclaim(next.index, now)
 
         this.#window = undefined
-        this.#report(writes, active, j.pace, {verdict: 'failed_over', shortfall: j.pace.shortfall, rates: j.pace.rates})
-        return {supplyRate: j.supplyRate, now, pace: j.pace, maxLag}
+        this.#report(calls, active, j.pace, {verdict: 'failed_over', shortfall: j.pace.shortfall, rates: j.pace.rates})
+        return {
+            ...slow,
+            backTo: next.kind === 'back_to' ? next.index : undefined,
+            failOver: {supplyRate: j.supplyRate, pace: j.pace, maxLag},
+        }
     }
 
     /**
-     * Fail active source `i` over for being {@link TooSlow}, in `pool`: called when the boundary
-     * commits (`FallbackStream.commit`). It is kept away as `ReclaimBackoff` says; returns the cause
-     * to condemn it with, which says for how long.
+     * Make judgement `j` of active source `i` in `pool`, when the boundary commits
+     * (`FallbackStream.commit`): it was found too slow (`ReclaimBackoff.foundSlow`); a faster
+     * kept-away source is taken back; and if it is failed over, it is kept away as `ReclaimBackoff`
+     * says. Returns the cause to condemn it with then, which says for how long.
      */
-    failOver(pool: SourcePool<B>, i: number, tooSlow: TooSlow): SourceErrorInfo {
-        let {pace, maxLag} = tooSlow
-        let keptAwayMs = pool.slots[i].reclaim.fail(tooSlow.supplyRate, tooSlow.now)
+    commit(pool: SourcePool<B>, i: number, j: PaceJudgement): SourceErrorInfo | undefined {
+        pool.slots[i].reclaim.foundSlow(j.since, j.now)
+        if (j.backTo != null) pool.slots[j.backTo].reclaim.release(j.now)
+        if (j.failOver == null) return undefined
+        let {supplyRate, pace, maxLag} = j.failOver
+        let keptAwayMs = pool.slots[i].reclaim.fail(supplyRate, j.now)
         let detail = [
             `stayed more than ${maxLag} blocks behind the chain head, and over`,
             `${pool.policy.paceWindowMs}ms of waiting on it ${describePace(pace)}`,
@@ -203,12 +210,12 @@ export class PaceMonitor<B> {
 
     /**
      * Record a judged window in the `pace` gauge (`FallbackDataSource.metrics`) and log it, with the
-     * boundary's writes: a judgement the stream does not act on (it was released) describes nothing.
+     * boundary's calls: a judgement the stream does not act on (it was released) describes nothing.
      * A source that keeps up is logged at debug level; one that is failed over is logged by the pool
      * when it marks the source unhealthy.
      */
-    #report(writes: PoolWrites<B>, active: number, pace: PaceAssessment, report: PaceReport): void {
-        writes.report(() => this.#log(active, pace, report))
+    #report(calls: DeferredCalls<B>, active: number, pace: PaceAssessment, report: PaceReport): void {
+        calls.report(() => this.#log(active, pace, report))
     }
 
     #log(active: number, pace: PaceAssessment, report: PaceReport): void {

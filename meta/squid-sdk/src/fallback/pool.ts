@@ -57,8 +57,8 @@ export interface Revocable {
 
 /**
  * What a stream and its per-stream collaborators read of the source pool: nothing through which
- * they could change what the next stream shares. The stream records its changes in a `PoolWrites`,
- * and applies them only while it has not been released (`FallbackStream.commit`).
+ * they could change what the next stream shares. The stream changes it only when a step commits,
+ * and only while it has not been released (`FallbackStream.commit`).
  *
  * One read moves state: `SourceHealth.state` turns an `unhealthy` source `unknown` once its
  * cooldown is over. That is driven by time, and happens at the next read by anyone, whoever reads.

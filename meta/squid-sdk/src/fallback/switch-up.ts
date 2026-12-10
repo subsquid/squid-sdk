@@ -2,7 +2,7 @@ import type {HeightKind} from './claims'
 import type {SourcePool} from './pool'
 import type {PoolLease} from './lease'
 import {eligibleOthers, switchUpCandidates} from './selection'
-import type {PoolWrites} from './writes'
+import type {DeferredCalls} from './deferred-calls'
 
 /**
  * Eager switch-up for one stream: which more-preferred source the stream should move to at a batch
@@ -35,15 +35,15 @@ export class SwitchUp<B> {
      * failover, which is exactly when a recovered primary needs to be noticed. Then the candidates
      * whose cached claim rules them out are asked afresh ({@link #dueRechecks}).
      */
-    async poll(active: number, frontier: number, writes: PoolWrites<B>): Promise<void> {
+    async poll(active: number, frontier: number, calls: DeferredCalls<B>): Promise<void> {
         let {pool} = this.lease
         let higher = eligibleOthers(pool.slots, active).filter((i) => i < active)
-        if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached', writes)
+        if (higher.length > 0) await this.lease.pollStandbys(higher, 'cached', calls)
         let now = pool.policy.clock()
         let due = this.#dueRechecks(active, frontier, now)
         if (due.length > 0) {
             // A claim requested at or after `now`: fresh, not the cached one.
-            let heights = await this.lease.pollStandbys(due, {since: now}, writes)
+            let heights = await this.lease.pollStandbys(due, {since: now}, calls)
             this.#recordRechecks(due, heights, now, frontier)
         }
     }
