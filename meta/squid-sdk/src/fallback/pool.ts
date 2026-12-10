@@ -70,7 +70,7 @@ export interface PoolView<B> {
  * The ranked sources of a `FallbackDataSource` and everything that outlives a stream: each source's
  * health, claims, probation, reclaim backoff, refusals and capability probe, which source is
  * active, and how the next one is picked. The streams (`stream.ts`) and head delegation (`heads.ts`)
- * act through it.
+ * act through it; only a stream changes which source is active.
  */
 export class SourcePool<B> implements PoolView<B> {
     /** One record per source, in the ranked order of the options. Claims are kept in {@link claims}. */
@@ -114,7 +114,7 @@ export class SourcePool<B> implements PoolView<B> {
         })
     }
 
-    /** The source being driven; `undefined` while none is eligible. */
+    /** The source the stream drives; `undefined` while it waits for one to become eligible. */
     get activeIndex(): number | undefined {
         return this.#active
     }
@@ -125,14 +125,13 @@ export class SourcePool<B> implements PoolView<B> {
     }
 
     /**
-     * The source index to drive next, re-selected at each call (after a caller's failover). Owns the
-     * all-down accounting shared by streaming and head delegation: when nothing is eligible it clears
-     * the active state and waits out the all-down poll, retrying until a source recovers — or throwing
-     * `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this call).
-     * For a stream (its `lease`) that is released meanwhile it resolves `undefined`, leaving the
-     * active source alone.
-     * `onAllDown` is called each time the active source is cleared: whatever described it (the
-     * freshness gauges) describes nothing now.
+     * The source to use next, re-selected at each call (after a caller's failover). Chooses only:
+     * the stream marks the source it drives itself ({@link activate}, {@link deactivate}), and head
+     * delegation, which picks a source to ask for a head the same way, changes nothing here.
+     *
+     * When nothing is eligible it waits out the all-down poll, retrying until a source recovers, or
+     * throws `AllSourcesDownError` once the all-down timeout elapses (counted from the start of this
+     * call). For a stream (its `lease`) that is released meanwhile it resolves `undefined`.
      *
      * `sweep` skips the sources the caller condemned during the current sweep (see `Sweep.exhaust`)
      * until every other candidate has been tried. Without this, a
@@ -150,25 +149,29 @@ export class SourcePool<B> implements PoolView<B> {
      * otherwise be the first choice of every new stream (the batch processor opens one after each
      * chain reorganisation) as soon as its cooldown ends.
      */
-    nextActive(sweep: Sweep, onAllDown: () => void): Promise<number>
-    nextActive(sweep: Sweep, onAllDown: () => void, lease: PoolLease<B>): Promise<number | undefined>
-    async nextActive(sweep: Sweep, onAllDown: () => void, lease?: PoolLease<B>): Promise<number | undefined> {
+    nextEligible(sweep: Sweep): Promise<number>
+    nextEligible(sweep: Sweep, lease: PoolLease<B>): Promise<number | undefined>
+    async nextEligible(sweep: Sweep, lease?: PoolLease<B>): Promise<number | undefined> {
         let allDownSince: number | undefined
         while (true) {
-            // A stream that has ended stops here: clearing the active source, or waiting out the
-            // all-down poll, is the next stream's business now.
+            // A stream that has ended stops here: waiting out the all-down poll is the next
+            // stream's business now.
             if (lease?.revoked) return undefined
-            let active = this.#pick(sweep)
-            if (active == null && sweep.skipping) {
-                sweep.end() // sweep complete: retry whatever has recovered since
-                active = this.#pick(sweep)
-            }
-            if (active != null) return active
-            this.#active = undefined // no source is eligible (all unhealthy): nothing is being driven
-            onAllDown()
+            let next = this.pick(sweep)
+            if (next != null) return next
             allDownSince ??= this.policy.clock()
             if (!(await this.waitAllDown(allDownSince, lease))) throw new AllSourcesDownError()
         }
+    }
+
+    /** The eligible source to use next, if any, see {@link nextEligible}. Ends a complete sweep. */
+    pick(sweep: Sweep): number | undefined {
+        let next = this.#pick(sweep)
+        if (next == null && sweep.skipping) {
+            sweep.end() // sweep complete: retry whatever has recovered since
+            next = this.#pick(sweep)
+        }
+        return next
     }
 
     #pick(sweep: Sweep): number | undefined {
@@ -217,6 +220,11 @@ export class SourcePool<B> implements PoolView<B> {
         this.#lastActive = i
         this.#active = i
         return switched
+    }
+
+    /** No source is being driven: none is eligible, and the stream waits for one to recover. */
+    deactivate(): void {
+        this.#active = undefined
     }
 
     /** Fail source `i` over: feed the failure to its health and end its part in the sweep. */

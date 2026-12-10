@@ -167,7 +167,7 @@ describe('FallbackDataSource — getHead delegation', () => {
         let s0 = new MockSource(noop, {head: down})
         let s1 = new MockSource(noop, {head: down})
         // livenessFailThreshold 1 → the first head failure condemns each source, so after both fail
-        // nothing is eligible and delegateHead hits the shared all-down path (via nextActive).
+        // nothing is eligible and delegateHead hits the shared all-down path (via nextEligible).
         let fb = fallback([s0, s1], {
             allDownTimeoutMs: 0,
             allDownPollMs: 1,
@@ -584,4 +584,80 @@ describe("FallbackDataSource — head delegation while the stream's source deliv
         expect((await fb.getHead()).number).toBe(5000) // the other source answers
         void it.return?.()
     })
+    it('a head request that finds every source down leaves the stream being read its active source', async () => {
+        // The stream drives s0, which has not delivered yet (so head delegation does not treat it as
+        // delivering). Its head requests fail until it is unhealthy, and no other source is eligible:
+        // getHead() waits out the all-down timeout. That is head delegation's business only; the
+        // stream still reads s0, and once s0 delivers, the fallback reports s0 as active.
+        let release!: () => void
+        let gate = new Promise<void>((r) => {
+            release = r
+        })
+        let s0 = new MockSource(
+            async function* () {
+                await gate
+                yield batch([blk(1)])
+                await hang()
+            },
+            {
+                head: async () => {
+                    throw new Error('down')
+                },
+            },
+        )
+        let fb = fallback([s0], {
+            livenessFailThreshold: 1,
+            allDownPollMs: 5,
+            allDownTimeoutMs: 20,
+            cooldownMs: 60_000,
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+        })
+
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        let first = it.next()
+        await wait(5)
+        expect(fb.activeIndex).toBe(0)
+        await expect(fb.getHead()).rejects.toBeInstanceOf(AllSourcesDownError)
+        expect(fb.metrics().sources[0].health).toBe('unhealthy')
+
+        release()
+        expect((await first).value.blocks.map((b: any) => b.header.number)).toEqual([1])
+        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().sources[0].active).toBe(true)
+        await it.return!()
+    }, 2000)
+    it('reports no active source once the stream ends while a head request waits for any source', async () => {
+        // As above, but the stream ends while getHead() waits out the all-down poll: from then on no
+        // stream owns the active source, and the next poll finds nothing eligible.
+        let s0 = new MockSource(
+            async function* () {
+                await hang()
+            },
+            {
+                head: async () => {
+                    throw new Error('down')
+                },
+            },
+        )
+        let fb = fallback([s0], {
+            livenessFailThreshold: 1,
+            allDownPollMs: 5,
+            allDownTimeoutMs: 60,
+            cooldownMs: 60_000,
+            maxLagBlocks: null,
+            maxStalenessMs: null,
+        })
+        let it = fb.getStream({from: 1})[Symbol.asyncIterator]()
+        void it.next()
+        await wait(5)
+        let head = fb.getHead()
+        head.catch(() => {})
+        await wait(15)
+        expect(fb.activeIndex).toBe(0) // the stream is being read: its source stays active
+        await it.return!()
+        await wait(15)
+        expect(fb.activeIndex).toBeUndefined()
+        await expect(head).rejects.toBeInstanceOf(AllSourcesDownError)
+    }, 2000)
 })
