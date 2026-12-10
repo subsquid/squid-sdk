@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "fallback: the `staleness` and `chainStalled` gauges are set and reset only while a batch request is outstanding, so `staleness` reads 0 once the stream leaves a source it found stale",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

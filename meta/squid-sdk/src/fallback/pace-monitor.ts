@@ -152,7 +152,6 @@ export class PaceMonitor<B> {
         if (next.kind === 'back_to') this.lease.releaseReclaim(next.index, now)
 
         this.#window = undefined
-        this.gauges.update({chainStalled: false})
         this.#report(active, j.pace, {verdict: 'failed_over', shortfall: j.pace.shortfall, rates: j.pace.rates})
         let keptAwayMs = this.lease.failReclaim(active, j.supplyRate, now)
         let detail = [

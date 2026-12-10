@@ -486,7 +486,6 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             if (now - this.#lagExceededSince < this.pool.policy.finalizedLagGraceMs) return false
         }
         this.#lagExceededSince = undefined
-        this.gauges.update({chainStalled: false})
         return true
     }
 
@@ -496,24 +495,23 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
      * has been pending; past `maxStalenessMs` it fails the source over **iff** a fresher source
      * is ahead. If every source sits at the same stale head, it is a global chain stall: there is
      * nothing fresher to switch to, so hold the active source and flag `chainStalled` rather than
-     * churn pointlessly through sources that are all equally stuck.
+     * churn pointlessly through sources that are all equally stuck. With `maxStalenessMs` unset
+     * there is no ticker: it waits for the source.
      *
      * The hold is not passive: each time staleness re-trips, `othersBestClaim` re-polls the other
      * sources — which doubles as their liveness/capability probe — so the supervisor keeps watching
      * for recovery. It leaves the hold the moment any of: the active source delivers the next batch
      * (chain resumed where we are), the active source errors (ordinary failover), or another source
      * claims blocks past the served frontier (⇒ `STALE`, fail over to it).
+     *
+     * `staleness` and `chainStalled` describe the outstanding request, so they are set only here
+     * and reset when it ends, however it ends.
      */
     private async nextWithStaleness(
         iterator: AsyncIterator<BlockBatch<B>>,
         active: number,
     ): Promise<IteratorResult<BlockBatch<B>> | typeof STALE> {
-        if (this.pool.policy.maxStalenessMs == null) {
-            this.gauges.update({staleness: 0})
-            return this.#lease.wait(this.#lease.send(() => iterator.next()))
-        }
-
-        let start = this.pool.policy.clock()
+        let {policy} = this.pool
         let nextP = this.#lease.send(() => iterator.next())
         nextP.catch(() => {}) // a later abandon must not surface as an unhandled rejection
         let settled = nextP.then(
@@ -521,42 +519,40 @@ export class FallbackStream<B> implements AsyncIterableIterator<BlockBatch<B>>, 
             (e) => ({type: 'error' as const, e}),
         )
 
-        while (true) {
-            let tick = delay(this.pool.policy.freshnessTickMs)
-            let r: Awaited<typeof settled> | {type: 'tick'}
-            try {
-                r = await this.#lease.wait(Promise.race([settled, tick.promise.then(() => ({type: 'tick' as const}))]))
-            } finally {
-                tick.cancel()
-            }
-
-            if (r.type === 'next') {
-                this.gauges.update({staleness: 0, chainStalled: false}) // progress resumed: no global stall
-                return r.v
-            }
-            if (r.type === 'error') {
-                this.gauges.update({staleness: 0, chainStalled: false}) // moving off this source: no global stall
-                throw r.e
-            }
-
-            let elapsed = this.pool.policy.clock() - start
-            this.gauges.update({staleness: elapsed})
-            if (elapsed > this.pool.policy.maxStalenessMs) {
-                // Re-polling the other sources both decides failover and (re)probes their
-                // liveness/capability, so a held source keeps noticing when the chain comes back.
-                let others = await this.othersBestClaim(active)
-                // Claimed vs served, on purpose: the active source has served nothing for
-                // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
-                // matters is that another source claims blocks the stream does not have yet.
-                if (others != null && others > this.#frontier) {
-                    this.gauges.update({chainStalled: false})
-                    return STALE
+        let start = policy.clock()
+        try {
+            while (true) {
+                let tick = policy.maxStalenessMs == null ? undefined : delay(policy.freshnessTickMs)
+                let ticked = tick?.promise.then(() => ({type: 'tick' as const}))
+                let r: Awaited<typeof settled> | {type: 'tick'}
+                try {
+                    r = await this.#lease.wait(ticked == null ? settled : Promise.race([settled, ticked]))
+                } finally {
+                    tick?.cancel()
                 }
-                // Global stall: every source is equally stuck, so there is nowhere fresher to go.
-                // Hold the active source (re-arm and keep waiting + probing) rather than churn.
-                this.gauges.update({chainStalled: true})
-                start = this.pool.policy.clock()
+                if (r.type === 'next') return r.v
+                if (r.type === 'error') throw r.e
+
+                let elapsed = policy.clock() - start
+                this.gauges.update({staleness: elapsed})
+                if (policy.maxStalenessMs != null && elapsed > policy.maxStalenessMs) {
+                    // Re-polling the other sources both decides failover and (re)probes their
+                    // liveness/capability, so a held source keeps noticing when the chain comes back.
+                    let others = await this.othersBestClaim(active)
+                    // Claimed vs served, on purpose: the active source has served nothing for
+                    // `maxStalenessMs`, so what it claims says nothing about whether it is stuck; what
+                    // matters is that another source claims blocks the stream does not have yet.
+                    if (others != null && others > this.#frontier) return STALE
+                    // Global stall: every source is equally stuck, so there is nowhere fresher to go.
+                    // Hold the active source (re-arm and keep waiting + probing) rather than churn.
+                    this.gauges.update({chainStalled: true})
+                    start = policy.clock()
+                }
             }
+        } finally {
+            // Nothing is outstanding any more: the request was answered or failed, or the stream
+            // leaves the source; whichever, there is no stall to report.
+            this.gauges.update({staleness: 0, chainStalled: false})
         }
     }
 }
