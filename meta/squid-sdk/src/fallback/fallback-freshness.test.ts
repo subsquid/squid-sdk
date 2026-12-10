@@ -2,7 +2,7 @@ import type {BlockBatch, BlockRef, BlockStream, DataSource} from '@subsquid/util
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, blk, batch, MockSource, ranked, fallback, collect, numbers, hang, wait} from './test-util'
+import {type TestBlock, blk, batch, MockSource, ranked, fallback, collect, numbers, hang, wait} from './fallback.test-util'
 
 describe('FallbackDataSource — freshness (M1)', () => {
     it('(a) lag: fails over once it falls behind the independent head (after arming at the tip)', async () => {

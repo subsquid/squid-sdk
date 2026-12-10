@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest'
 
-import type {TestBlock} from './test-util'
+import type {TestBlock} from './fallback.test-util'
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
 import {PoolWrites} from './writes'

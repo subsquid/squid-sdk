@@ -3,7 +3,7 @@ import {describe, expect, it} from 'vitest'
 import type {ProbeResult} from './capability'
 import {capabilityFailure, classifyError} from './diagnostics'
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, MockSource, batch, blk, ranked, wait} from './test-util'
+import {type TestBlock, MockSource, batch, blk, ranked, wait} from './fallback.test-util'
 
 /**
  * A standby's capability probe that could not get an answer (rate limited, overloaded) against one

@@ -123,6 +123,14 @@ describe('isTransientError', () => {
         ['a 500 from a proxy (no JSON-RPC body)', http(500, '<html>Internal Server Error</html>')],
         ['a 500 with an empty body', http(500)],
         ['a RetryError (a validator asked to try again)', new RetryError('no result')],
+        [
+            'a RetryError whose class was renamed (minified)',
+            new (class R extends Error {
+                get name(): string {
+                    return 'RetryError'
+                }
+            })('no result'),
+        ],
         ['a rate limit', http(429)],
     ])('counts %s, as the RPC client does', (_, err) => {
         expect(isTransientError(err)).toBe(true)

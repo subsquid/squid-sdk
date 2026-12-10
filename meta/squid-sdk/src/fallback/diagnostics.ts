@@ -168,9 +168,9 @@ export function isTransientError(err: unknown): boolean {
         return TRANSIENT_HTTP_STATUS.has(e.response.status)
     }
     if (e.name === 'RpcConnectionError') return true
-    // A result validator asked the client to try again. `RetryError` sets no `name` of its own, so
-    // it is recognised by its class name.
-    if (e.constructor?.name === 'RetryError') return true
+    // A result validator asked the client to try again. Recognised by its `name`; an older
+    // rpc-client's `RetryError` sets none, and is recognised by its class name instead.
+    if (e.name === 'RetryError' || e.constructor?.name === 'RetryError') return true
     // node-fetch: a request that failed below HTTP ("request to … failed, reason: socket hang up").
     if (e.name === 'FetchError' && e.type === 'system') return true
     if (typeof e.code === 'string' && TRANSIENT_SOCKET_CODES.has(e.code)) return true

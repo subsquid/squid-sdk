@@ -1,7 +1,7 @@
 import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
-import {type TestBlock, MockSource, batch, blk, fallback, numbers} from './test-util'
+import {type TestBlock, MockSource, batch, blk, fallback, numbers} from './fallback.test-util'
 
 /**
  * Eager switch-up back to a more-preferred source: which claim it is judged by, and the probation

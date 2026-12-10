@@ -18,7 +18,6 @@
   "exclude": [
     "node_modules",
     "src/**/*.test.ts",
-    "src/fallback/test-util.ts",
-    "src/fallback/starvation-harness.ts"
+    "src/**/*.test-util.ts"
   ]
 }

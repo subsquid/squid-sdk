@@ -2,7 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './test-util'
+import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './fallback.test-util'
 
 describe('FallbackDataSource — a primary that stops at its own head (dataset without real-time data)', () => {
     it('fails over once the stream has read a lagging primary to within maxLagBlocks of its head', async () => {

@@ -2,7 +2,7 @@ import type {BlockBatch, BlockRef, StreamRequest} from '@subsquid/util-internal-
 import {describe, expect, it} from 'vitest'
 
 import type {FallbackPolicy} from './policy'
-import {type TestBlock, MockSource, batch, blk, fallback, wait} from './test-util'
+import {type TestBlock, MockSource, batch, blk, fallback, wait} from './fallback.test-util'
 
 /**
  * The active source's own head request is on the stream's batch path: the boundary waits for it.

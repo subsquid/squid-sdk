@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
 import {AllSourcesDownError} from './policy'
-import {batch, blk, type StreamFn, MockSource, fallback, hang, wait} from './test-util'
+import {batch, blk, type StreamFn, MockSource, fallback, hang, wait} from './fallback.test-util'
 
 describe('FallbackDataSource — getHead delegation', () => {
     it('delegates to the active source and fails over on error', async () => {

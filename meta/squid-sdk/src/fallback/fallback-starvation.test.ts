@@ -1,8 +1,8 @@
 import type {StreamRequest} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
-import {setup, drive, type Env} from './starvation-harness'
-import {blk, batch} from './test-util'
+import {setup, drive, type Env} from './starvation.test-util'
+import {blk, batch} from './fallback.test-util'
 
 describe('FallbackDataSource — a source that claims the tip but does not deliver it: who is slow', () => {
     it('fails over a primary that claims the tip but only yields empty batches', async () => {

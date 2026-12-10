@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
 import type {FallbackPolicy} from './policy'
-import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './test-util'
+import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './fallback.test-util'
 
 describe('FallbackDataSource — taking back a source that was failed over for not delivering', () => {
     // Both sources follow a chain that makes one block per second and always claim its tip. The

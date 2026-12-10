@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest'
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
 import {FallbackStream, StreamSlot} from './stream'
-import type {TestBlock} from './test-util'
+import type {TestBlock} from './fallback.test-util'
 
 /**
  * A released stream writes nothing the next stream reads: its writes to the pool go through its
