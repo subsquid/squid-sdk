@@ -4,19 +4,7 @@ import type {HeightKind} from './claims'
 import {AllSourcesDownError} from './policy'
 import type {SourcePool} from './pool'
 import {Sweep, eligible, eligibleOthers, keptAway} from './selection'
-import type {StreamView} from './stream'
-
-/** The fallback's streams, as head delegation sees them. */
-export interface Streams {
-    /** The stream being read, if any. */
-    current(): StreamView | undefined
-    /**
-     * The most recently started stream, ended or not. The served floor is read from it when it is
-     * needed, not captured with the call: a head that outlives its stream is judged against the
-     * stream that replaced it, since after a reorganisation the old one's blocks may be orphaned.
-     */
-    last(): StreamView | undefined
-}
+import type {StreamSlot, StreamView} from './stream'
 
 /**
  * Head delegation: the heads a `FallbackDataSource` reports (`getHead()` /
@@ -25,7 +13,7 @@ export interface Streams {
 export class HeadDelegation<B> {
     constructor(
         private pool: SourcePool<B>,
-        private streams: Streams,
+        private streams: Pick<StreamSlot, 'current' | 'last'>,
     ) {}
 
     /**
@@ -45,7 +33,7 @@ export class HeadDelegation<B> {
     async head(kind: HeightKind): Promise<BlockRef> {
         // The consumer of the stream being read calls this between batches: the time it takes is
         // spent waiting on the sources, not in the consumer, and the pace check has to see it so.
-        let stream = this.streams.current()
+        let stream = this.streams.current
         let started = this.pool.policy.clock()
         try {
             return await this.#head(kind, stream)
@@ -93,9 +81,9 @@ export class HeadDelegation<B> {
             let next = this.pool.pick(sweep)
             if (next != null) return next
             // Checked at every poll: the stream may end while this waits.
-            if (this.streams.current() == null) {
+            if (this.streams.current == null) {
                 this.pool.deactivate()
-                this.streams.last()?.gauges.clear()
+                this.streams.last?.gauges.clear()
             }
             allDownSince ??= this.pool.policy.clock()
             if (!(await this.pool.waitAllDown(allDownSince))) throw new AllSourcesDownError()
@@ -171,7 +159,7 @@ export class HeadDelegation<B> {
      * batch the processor is holding while it asks.
      */
     private servedFloor(kind: HeightKind): BlockRef | undefined {
-        let stream = this.streams.last()
+        let stream = this.streams.last
         if (stream == null || (kind === 'finalized' && stream.kind !== 'finalized')) return undefined
         if (stream.deliveredHead != null) return stream.deliveredHead
         return stream.frontierHash != null ? {number: stream.frontier, hash: stream.frontierHash} : undefined

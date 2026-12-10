@@ -2,7 +2,7 @@ import {describe, expect, it, vi} from 'vitest'
 
 import {resolvePolicy} from './policy'
 import {SourcePool} from './pool'
-import {FallbackStream} from './stream'
+import {FallbackStream, StreamSlot} from './stream'
 import type {TestBlock} from './test-util'
 
 /**
@@ -21,7 +21,9 @@ describe('FallbackStream — no shared writes once released', () => {
             policy,
             (b) => ({number: b.header.number, hash: b.header.hash}),
         )
-        let owner = {start: vi.fn(), end: vi.fn()}
+        let owner = new StreamSlot()
+        vi.spyOn(owner, 'start')
+        vi.spyOn(owner, 'end')
         let stream = new FallbackStream<TestBlock>(pool, {from: 1}, 'latest', owner)
         stream.gauges.update({lag: 7, staleness: 7, chainHead: 7, chainStalled: true})
         stream.release()

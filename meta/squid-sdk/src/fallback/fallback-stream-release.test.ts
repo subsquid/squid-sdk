@@ -2,6 +2,7 @@ import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {safeReturn} from './async'
+import {classifyError} from './diagnostics'
 import {FallbackDataSource} from './fallback'
 import {type TestBlock, MockSource, batch, blk, fallback, hang, wait} from './test-util'
 
@@ -324,8 +325,8 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         let b = fb.getStream({from: 1})[Symbol.asyncIterator]()
         expect((await b.next()).value!.blocks[0].header.number).toBe(1)
         expect(fb.activeIndex).toBe(0)
-        fb.health[0].onStreamError()
-        fb.health[1].onStreamError()
+        fb.health[0].onFailure(classifyError('stream', new Error('down')))
+        fb.health[1].onFailure(classifyError('stream', new Error('down')))
         await wait(400) // past A's poll
         expect(fb.activeIndex).toBe(0) // still B's
         await b.return!()
