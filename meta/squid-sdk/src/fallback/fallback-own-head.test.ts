@@ -2,7 +2,7 @@ import type {BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers} from './fallback.test-util'
+import {type TestBlock, blk, batch, MockSource, fallback, collect, numbers, healthOf} from './fallback.test-util'
 
 describe('FallbackDataSource — a primary that stops at its own head (dataset without real-time data)', () => {
     it('fails over once the stream has read a lagging primary to within maxLagBlocks of its head', async () => {
@@ -26,7 +26,7 @@ describe('FallbackDataSource — a primary that stops at its own head (dataset w
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 3})))).toEqual([1, 2, 3])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     })
 
     it('does not switch back up to a recovered primary whose head is behind the frontier', async () => {
@@ -58,10 +58,10 @@ describe('FallbackDataSource — a primary that stops at its own head (dataset w
         expect(got).toEqual([1])
 
         now = 1000 // past the cooldown
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
-        expect(fb.health[0].state).toBe('healthy')
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        expect(fb.metrics().sources[0].health).toBe('healthy')
 
         for (let n = await it.next(); !n.done; n = await it.next()) got.push(...numbers(n.value.blocks))
         expect(got).toEqual([1, 2, 3, 4])
@@ -85,7 +85,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 936})))).toEqual([936])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s1.calls).toHaveLength(0)
     })
 
@@ -120,7 +120,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 1, to: 3})))).toEqual([1, 2, 3])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     })
 
     it('fails a parked finalized stream over only once the lag outlasts finalizedLagGraceMs', async () => {
@@ -152,7 +152,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     })
 
     it('keeps a finalized primary through a finality step another source reported first', async () => {
@@ -175,7 +175,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 100, to: 132})))).toEqual([100, 132])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s1.calls).toHaveLength(0)
     })
 
@@ -208,10 +208,10 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let it = fb.getStream({from: 100, to: 102})[Symbol.asyncIterator]()
         expect(numbers((await it.next()).value.blocks)).toEqual([100]) // s0 read to its head: failed over
         expect(numbers((await it.next()).value.blocks)).toEqual([101]) // from s1
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
 
         now = 1000 // s0's cooldown is over: eligible again
-        expect(fb.health[0].state).not.toBe('unhealthy')
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
         expect((await fb.getHead()).number).toBe(30_000)
     })
 
@@ -293,7 +293,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(now).toBeLessThanOrEqual(100_000)
     })
 
@@ -331,7 +331,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
 
         expect(numbers(await collect(fb.getFinalizedStream({from: 100, to: 164})))).toEqual([100, 132, 164])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s1.calls).toHaveLength(0)
     })
 
@@ -355,7 +355,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(headCalls).toBe(0)
     })
 
@@ -388,7 +388,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         })
 
         expect(numbers(await collect(fb.getStream({from: 100, to: 103})))).toEqual([100, 101, 102, 103])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(s2.calls).toHaveLength(0)
     })
 
@@ -407,7 +407,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s1.calls).toHaveLength(0)
     })
 
@@ -485,7 +485,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         let hashes = (await it.next()).value.blocks.map((b: TestBlock) => b.header.hash) // [0x1] from s1
 
         now = 1000
-        for (let k = 0; k < 3; k++) fb.health[0].onLivenessPass()
+        for (let k = 0; k < 3; k++) healthOf(fb, 0).onLivenessPass()
 
         for (let n = await it.next(); !n.done; n = await it.next())
             hashes.push(...n.value.blocks.map((b) => b.header.hash))
@@ -531,7 +531,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         expect(got).toEqual([1]) // from s2
 
         now = 1000
-        for (let i of [0, 1]) for (let k = 0; k < 3; k++) fb.health[i].onLivenessPass()
+        for (let i of [0, 1]) for (let k = 0; k < 3; k++) healthOf(fb, i).onLivenessPass()
 
         let hashes: string[] = []
         for (let n = await it.next(); !n.done; n = await it.next())
@@ -575,7 +575,7 @@ describe('FallbackDataSource — a primary that stops at its own head: edge case
         expect(numbers((await it.next()).value.blocks)).toEqual([1]) // from s2
 
         now = 1000
-        for (let i of [0, 1]) for (let k = 0; k < 3; k++) fb.health[i].onLivenessPass()
+        for (let i of [0, 1]) for (let k = 0; k < 3; k++) healthOf(fb, i).onLivenessPass()
 
         let hashes: string[] = []
         for (let n = await it.next(); !n.done; n = await it.next())
@@ -628,7 +628,7 @@ describe('FallbackDataSource — a primary whose head lags the chain', () => {
         let last = opts.from - 1
         let leftAt: {now: number; frontier: number} | undefined
         for await (let b of fb.getStream({from: opts.from})) {
-            if (fb.activeIndex === 1) {
+            if (fb.metrics().activeIndex === 1) {
                 leftAt = {now, frontier: last}
                 break
             }
@@ -643,7 +643,7 @@ describe('FallbackDataSource — a primary whose head lags the chain', () => {
         // s0 lags by 100 blocks and keeps up with the chain at that distance: its batches are never
         // empty, and the stream is never near the tip. Once the stream has read it, it is left.
         let r = await lagging({lagBy: 100, from: 800})
-        expect(r.fb.health[0].cause?.reason).toBe('lag')
+        expect(r.fb.metrics().sources[0].cause?.reason).toBe('lag')
         expect(r.leftAt!.now).toBeLessThan(10_000)
     })
 
@@ -652,7 +652,7 @@ describe('FallbackDataSource — a primary whose head lags the chain', () => {
         // blocks per 4 s), so the stream falls far behind both. s0 is left only once the stream
         // has read it to within maxLagBlocks of its head, not as soon as it is behind.
         let r = await lagging({lagBy: 50, from: 1000, jumpAt: 5000, jump: 2000, consumerMs: 3000})
-        expect(r.fb.health[0].cause?.reason).toBe('lag')
+        expect(r.fb.metrics().sources[0].cause?.reason).toBe('lag')
         let s0Head = r.tip() - 50
         expect(r.leftAt!.frontier).toBeGreaterThanOrEqual(s0Head - 10 - 100) // within one batch of it
         expect(r.leftAt!.now).toBeGreaterThan(60_000)
@@ -694,7 +694,7 @@ describe('FallbackDataSource — head requests to a lagging source with a backlo
         for await (let _ of fb.getStream({from: 4950})) {
             if (++batches >= 30) break
         }
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
         expect(s0Heads).toBeLessThanOrEqual(30 / 5 + 1)
     })
 })

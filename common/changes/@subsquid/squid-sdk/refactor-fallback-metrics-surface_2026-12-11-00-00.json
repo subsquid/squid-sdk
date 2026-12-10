@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/squid-sdk",
+      "comment": "Fallback: deprecate `FallbackDataSource`'s `activeIndex`, `switchCount`, `lag`, `staleness`, `chainHead`, `chainStalled`, `sourceLag` getters and the `health` field in favour of `metrics()` (`metrics().activeIndex` etc.; per-source health and cause via `metrics().sources[i].health` / `.cause`). Remove the deprecated `SourceHealth` members `cooldownRemaining`, `onStreamError`, `onLivenessFail` and `onCapability`: use `onFailure(cause)` with a `stream`, `liveness` or `capability` cause, and `onCapabilityConfirmed()`.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@subsquid/squid-sdk"
+}

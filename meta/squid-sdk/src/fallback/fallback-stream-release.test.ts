@@ -4,7 +4,7 @@ import {describe, expect, it} from 'vitest'
 import {safeReturn} from './async'
 import {classifyError} from './diagnostics'
 import {FallbackDataSource} from './fallback'
-import {type TestBlock, MockSource, batch, blk, fallback, hang, wait} from './fallback.test-util'
+import {type TestBlock, MockSource, batch, blk, fallback, hang, wait, healthOf} from './fallback.test-util'
 
 /**
  * A `FallbackDataSource` reads one stream at a time, and a stream ends explicitly: `return()` on
@@ -90,7 +90,7 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         let s0Calls = s0.calls.length
         fail(new Error('connection reset'))
         await wait(10)
-        expect(fb.health[0].state).not.toBe('unhealthy') // the ended stream did not condemn it
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy') // the ended stream did not condemn it
         expect(s0.calls).toHaveLength(s0Calls)
     })
 
@@ -124,9 +124,9 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         answer({number: 1000, hash: '0x'})
         await wait(10)
 
-        expect(fb.health[0].state).not.toBe('unhealthy')
-        expect(fb.switchCount).toBe(0)
-        expect(fb.lag).toBe(0) // the gauges are not the ended stream's to write
+        expect(fb.metrics().sources[0].health).not.toBe('unhealthy')
+        expect(fb.metrics().switchCount).toBe(0)
+        expect(fb.metrics().lag).toBe(0) // the gauges are not the ended stream's to write
     })
 
     it('sends no further request once it has ended at a boundary', async () => {
@@ -267,7 +267,7 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         })
         let it = fb.getStream({from: 5})[Symbol.asyncIterator]()
         await it.next() // block 5, from s1
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         await wait(40) // s0's cooldown is over
         let pending = it.next() // the boundary asks s0 afresh, and waits
         await wait(10)
@@ -324,11 +324,11 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         now = 10_000 // both recover
         let b = fb.getStream({from: 1})[Symbol.asyncIterator]()
         expect((await b.next()).value!.blocks[0].header.number).toBe(1)
-        expect(fb.activeIndex).toBe(0)
-        fb.health[0].onFailure(classifyError('stream', new Error('down')))
-        fb.health[1].onFailure(classifyError('stream', new Error('down')))
+        expect(fb.metrics().activeIndex).toBe(0)
+        healthOf(fb, 0).onFailure(classifyError('stream', new Error('down')))
+        healthOf(fb, 1).onFailure(classifyError('stream', new Error('down')))
         await wait(400) // past A's poll
-        expect(fb.activeIndex).toBe(0) // still B's
+        expect(fb.metrics().activeIndex).toBe(0) // still B's
         await b.return!()
     })
 
@@ -346,12 +346,12 @@ describe('FallbackDataSource — ending a stream before reading another', () => 
         let first = fb.getStream({from: 1})[Symbol.asyncIterator]()
         await first.next()
         await first.next() // a boundary: the lag gauge is set
-        expect(fb.lag).toBeGreaterThan(900)
+        expect(fb.metrics().lag).toBeGreaterThan(900)
         await first.return!()
 
         let second = fb.getStream({from: 1000})[Symbol.asyncIterator]()
         await second.next()
-        expect(fb.lag).toBe(0)
+        expect(fb.metrics().lag).toBe(0)
         await second.return!()
     })
 

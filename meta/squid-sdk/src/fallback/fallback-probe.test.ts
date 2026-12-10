@@ -35,7 +35,7 @@ describe('FallbackDataSource — a standby whose capability probe fails', () => 
             let states: string[] = []
             for await (let _ of fb.getStream({from: 1, to: blocks})) {
                 await wait(0) // let the fire-and-forget probe settle
-                states.push(fb.health[1].state)
+                states.push(fb.metrics().sources[1].health)
             }
             return states
         }

@@ -46,14 +46,6 @@ export class SourceHealth {
         return this.#state
     }
 
-    /**
-     * Remaining cooldown in ms (0 when not cooling down).
-     * @deprecated Unused by the fallback; to be removed.
-     */
-    get cooldownRemaining(): number {
-        return this.#state === 'unhealthy' ? Math.max(0, this.#cooldownUntil - this.policy.clock()) : 0
-    }
-
     /** True once capability has been confirmed — or always, for a source with no capability probe. */
     get capabilityConfirmed(): boolean {
         return this.#capabilityOk
@@ -99,11 +91,6 @@ export class SourceHealth {
         this.#maybeHealthy()
     }
 
-    /** @deprecated Use {@link onFailure} with a `stream` cause. */
-    onStreamError(cause?: SourceErrorInfo): void {
-        this.#toUnhealthy(cause)
-    }
-
     /**
      * The source delivered a batch: proof of liveness *and* capability, since it just served
      * exactly the configured query (an incapable source throws rather than yields). The capability
@@ -121,17 +108,6 @@ export class SourceHealth {
         this.#livenessFail = 0
         this.#livenessPass++
         this.#maybeHealthy()
-    }
-
-    /** @deprecated Use {@link onFailure} with a `liveness` cause. */
-    onLivenessFail(cause?: SourceErrorInfo): void {
-        this.#livenessFailed(cause)
-    }
-
-    /** @deprecated Use {@link onCapabilityConfirmed}, or {@link onFailure} with a `capability` cause. */
-    onCapability(ok: boolean, cause?: SourceErrorInfo): void {
-        if (ok) this.onCapabilityConfirmed()
-        else this.#capabilityFailed(cause)
     }
 
     #livenessFailed(cause: SourceErrorInfo | undefined): void {

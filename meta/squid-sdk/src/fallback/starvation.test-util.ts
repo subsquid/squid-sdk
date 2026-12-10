@@ -55,7 +55,7 @@ export async function drive(t: ReturnType<typeof setup>, stream: BlockStream<Tes
     let last: number | undefined
     for await (let b of stream) {
         if (b.blocks.length) last = b.blocks[b.blocks.length - 1].header.number
-        if (t.fb.activeIndex !== 0) break
+        if (t.fb.metrics().activeIndex !== 0) break
         t.consume(consumerMs)
     }
     return last

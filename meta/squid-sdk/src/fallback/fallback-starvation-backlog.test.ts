@@ -19,7 +19,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         let last = await drive(t, t.fb.getStream({from: 100, to: 6100}))
 
         expect(last).toBe(6100)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -41,8 +41,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             )
             await drive(t, t.fb.getStream({from: 100}))
 
-            expect(t.fb.activeIndex).toBe(1)
-            expect(t.fb.health[0].cause?.reason).toBe('slower_than_chain')
+            expect(t.fb.metrics().activeIndex).toBe(1)
+            expect(t.fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
             expect(t.now()).toBeGreaterThan(180_000)
             expect(t.now()).toBeLessThan(200_000)
         })
@@ -63,7 +63,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             {tip: 100_000},
         )
         expect(await drive(t, t.fb.getStream({from: 100, to: 2099}))).toBe(2099)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -109,8 +109,8 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
         )
         await drive(t, t.fb.getStream({from: 100}))
 
-        expect(t.fb.activeIndex).toBe(1)
-        expect(t.fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(t.fb.metrics().activeIndex).toBe(1)
+        expect(t.fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
     })
 
     it('starts over when the stream gets back within maxLagBlocks of the tip', async () => {
@@ -131,7 +131,7 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             }
         })
         expect(await drive(t, t.fb.getStream({from: 100, to: 200}))).toBe(200)
-        expect(t.fb.activeIndex).toBe(0)
+        expect(t.fb.metrics().activeIndex).toBe(0)
         expect(t.s1.calls).toHaveLength(0)
     })
 
@@ -155,6 +155,6 @@ describe('FallbackDataSource — a source that claims the tip but does not deliv
             },
         )
         await drive(t, t.fb.getStream({from: 100}))
-        expect(t.fb.activeIndex).toBe(1)
+        expect(t.fb.metrics().activeIndex).toBe(1)
     })
 })

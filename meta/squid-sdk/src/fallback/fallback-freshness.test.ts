@@ -26,7 +26,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 90, to: 93})))).toEqual([90, 91, 92, 93])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     })
 
     it('(b) historical sync: a huge lag during backfill never fails over (never armed)', async () => {
@@ -39,7 +39,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0})
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 3})))).toEqual([1, 2, 3])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     })
 
     it('(c) staleness: fails over a stalled source when a fresher source is ahead', async () => {
@@ -63,7 +63,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         })
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     }, 5000)
 
     it('(c2) staleness: reads 0 as soon as the stream leaves a stale source, before the next one starts', async () => {
@@ -77,7 +77,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
                 [Symbol.asyncIterator]: () => it,
                 next: () => (calls++ === 0 ? Promise.resolve({done: false, value: batch([blk(1)])}) : (hang() as never)),
                 return: async () => {
-                    atReturn.push(fb.staleness)
+                    atReturn.push(fb.metrics().staleness)
                     return {done: true, value: undefined}
                 },
             }
@@ -102,7 +102,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         })
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         expect(atReturn[0]).toBe(0)
     }, 5000)
 
@@ -132,13 +132,13 @@ describe('FallbackDataSource — freshness (M1)', () => {
 
         let pending = it.next() // hangs; staleness climbs but no fresher source exists
         await wait(80)
-        expect(fb.chainStalled).toBe(true)
-        expect(fb.activeIndex).toBe(0) // held — did NOT churn
+        expect(fb.metrics().chainStalled).toBe(true)
+        expect(fb.metrics().activeIndex).toBe(0) // held — did NOT churn
 
         // s0 finally errors → ordinary failover to s1
         expect(numbers((await pending).value.blocks)).toEqual([51])
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.chainStalled).toBe(false) // cleared once progress resumed on the new source
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().chainStalled).toBe(false) // cleared once progress resumed on the new source
     }, 5000)
 
     it('(d2) global stall: keeps probing the held source, and recovers when one becomes fresher', async () => {
@@ -173,14 +173,14 @@ describe('FallbackDataSource — freshness (M1)', () => {
         // so it is positioned to notice recovery.
         let next = it.next()
         await wait(60)
-        expect(fb.chainStalled).toBe(true)
+        expect(fb.metrics().chainStalled).toBe(true)
         expect(s1heads.length).toBeLessThan(3) // s1's head was (re)polled during the hold (liveness)
         expect(probedCapability).toBeGreaterThan(0) // capability probe fired during the hold
 
         // s1's head advances past us → fail over to it, recovering without the active ever resolving.
         expect(numbers((await next).value.blocks)).toEqual([51])
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.chainStalled).toBe(false)
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().chainStalled).toBe(false)
     }, 5000)
 
     it('(d3) global stall: the hold ends when the held source delivers, and its gauges reset', async () => {
@@ -204,17 +204,17 @@ describe('FallbackDataSource — freshness (M1)', () => {
 
         let it = fb.getStream({from: 50, to: 100})[Symbol.asyncIterator]()
         expect(numbers((await it.next()).value.blocks)).toEqual([50])
-        expect(fb.staleness).toBe(0) // nothing outstanding while the consumer holds the batch
+        expect(fb.metrics().staleness).toBe(0) // nothing outstanding while the consumer holds the batch
 
         let pending = it.next()
         await wait(60)
-        expect(fb.chainStalled).toBe(true)
-        expect(fb.staleness).toBeGreaterThan(0) // a request is outstanding
+        expect(fb.metrics().chainStalled).toBe(true)
+        expect(fb.metrics().staleness).toBeGreaterThan(0) // a request is outstanding
 
         expect(numbers((await pending).value.blocks)).toEqual([51])
-        expect(fb.activeIndex).toBe(0) // held, then resumed on the same source
-        expect(fb.chainStalled).toBe(false)
-        expect(fb.staleness).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0) // held, then resumed on the same source
+        expect(fb.metrics().chainStalled).toBe(false)
+        expect(fb.metrics().staleness).toBe(0)
         await it.return!()
     }, 5000)
 
@@ -234,8 +234,8 @@ describe('FallbackDataSource — freshness (M1)', () => {
         expect(numbers((await it.next()).value.blocks)).toEqual([50])
         let pending = it.next()
         await wait(30)
-        expect(fb.staleness).toBe(0)
-        expect(fb.chainStalled).toBe(false)
+        expect(fb.metrics().staleness).toBe(0)
+        expect(fb.metrics().chainStalled).toBe(false)
         expect(numbers((await pending).value.blocks)).toEqual([51])
         expect((await it.next()).done).toBe(true)
     }, 5000)
@@ -259,7 +259,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
             await wait(50) // slow handler > maxStalenessMs, but parked at yield (clock not running)
         }
         expect(got).toEqual([1, 2, 3]) // never failed over
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     }, 5000)
 
     it('(f) thresholds disabled: neither lag nor staleness fires', async () => {
@@ -271,7 +271,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: null, maxStalenessMs: null, headTtlMs: 0})
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     })
 
     it('(g) resets freshness gauges on a switch (no stale lag from the old source)', async () => {
@@ -291,14 +291,14 @@ describe('FallbackDataSource — freshness (M1)', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 90, to: 93})))).toEqual([90, 91])
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
         // The switch (SourcePool.activate) must clear ALL freshness gauges the old source populated, not just
         // lag: the lag trigger also recorded chainHead (~110). None may survive onto the new source.
-        expect(fb.lag).toBe(0) // not the stale 19 the lag trigger recorded against s0
-        expect(fb.sourceLag).toBe(0)
-        expect(fb.staleness).toBe(0)
-        expect(fb.chainStalled).toBe(false)
-        expect(fb.chainHead).toBeUndefined()
+        expect(fb.metrics().lag).toBe(0) // not the stale 19 the lag trigger recorded against s0
+        expect(fb.metrics().sourceLag).toBe(0)
+        expect(fb.metrics().staleness).toBe(0)
+        expect(fb.metrics().chainStalled).toBe(false)
+        expect(fb.metrics().chainHead).toBeUndefined()
     })
 
     it('(h) re-arms lag per stream: a reused instance does not inherit "at tip" for a backfill', async () => {
@@ -324,7 +324,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         // first boundary would trip (lag ~1e6 > 10) and fail over; a per-stream reset prevents that.
         phase = 2
         expect(numbers(await collect(fb.getStream({from: 1, to: 2})))).toEqual([1, 2])
-        expect(fb.activeIndex).toBe(0) // stayed on s0 — no spurious failover
+        expect(fb.metrics().activeIndex).toBe(0) // stayed on s0 — no spurious failover
     })
 
     it('(i) does not arm lag while the reference is behind us (stale standby) — no spurious failover', async () => {
@@ -343,7 +343,7 @@ describe('FallbackDataSource — freshness (M1)', () => {
         let fb = fallback([s0, s1], {maxLagBlocks: 10, maxStalenessMs: null, headTtlMs: 0, cooldownMs: 60_000})
 
         expect(numbers(await collect(fb.getStream({from: 50, to: 52})))).toEqual([50, 51, 52])
-        expect(fb.activeIndex).toBe(0) // never armed (was ahead of the reference) ⇒ no lag failover
+        expect(fb.metrics().activeIndex).toBe(0) // never armed (was ahead of the reference) ⇒ no lag failover
     })
 })
 
@@ -369,7 +369,7 @@ describe('FallbackDataSource — head-poll timeout (robustness)', () => {
         })
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 3})))).toEqual([1, 2, 3])
-        expect(fb.activeIndex).toBe(0) // the healthy primary streamed to completion, never blocked
+        expect(fb.metrics().activeIndex).toBe(0) // the healthy primary streamed to completion, never blocked
         let s1health = fb.metrics().sources[1]
         expect(s1health.health).toBe('unhealthy')
         expect(s1health.cause).toMatchObject({check: 'liveness', reason: 'timeout'})

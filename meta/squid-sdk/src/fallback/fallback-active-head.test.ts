@@ -57,7 +57,7 @@ describe("FallbackDataSource — the active source's head request on the batch p
         let n = 0
         for await (let b of w.fb.getStream({from})) {
             if (b.blocks.length) frontier = b.blocks[b.blocks.length - 1].header.number
-            if (w.fb.activeIndex !== 0) break
+            if (w.fb.metrics().activeIndex !== 0) break
             if (++n >= batches) break
         }
         return {frontier, lag: w.tip() - frontier}
@@ -72,7 +72,7 @@ describe("FallbackDataSource — the active source's head request on the batch p
         expect(w.headCalls()).toBe(1) // its first answer shows the backlog; nothing more is needed
         expect(r.lag).toBeLessThan(900) // catching up
         expect(w.now()).toBeLessThan(60_000)
-        expect(w.fb.activeIndex).toBe(0)
+        expect(w.fb.metrics().activeIndex).toBe(0)
     })
 
     it('does not hold a backfill for a head that keeps failing (real time)', async () => {
@@ -100,7 +100,7 @@ describe("FallbackDataSource — the active source's head request on the batch p
 
         expect(ms).toBeLessThan(400) // one awaited failure at most, not one per boundary
         expect(headCalls).toBeLessThanOrEqual(2)
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().activeIndex).toBe(0)
     })
 
     it('does not hold a backfill for a slow head that answers (real time)', async () => {
@@ -158,11 +158,11 @@ describe("FallbackDataSource — the active source's head request on the batch p
         let seen: number[] = []
         for await (let b of fb.getStream({from: 100})) {
             seen.push(...b.blocks.map((x) => x.header.number))
-            if (fb.activeIndex === 1 || seen.length > 200) break
+            if (fb.metrics().activeIndex === 1 || seen.length > 200) break
         }
 
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.health[0].cause?.reason).toBe('lag')
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().sources[0].cause?.reason).toBe('lag')
         expect(seen.slice(0, 11)).toEqual(Array.from({length: 11}, (_, i) => 100 + i)) // to 110
         expect(headCalls).toBeGreaterThanOrEqual(2) // the first answer, and the current one near it
     })
@@ -205,11 +205,11 @@ describe("FallbackDataSource — the active source's head request on the batch p
         })
         let batches = 0
         for await (let _ of fb.getStream({from: 900})) {
-            if (fb.activeIndex === 1 || ++batches > 200) break
+            if (fb.metrics().activeIndex === 1 || ++batches > 200) break
         }
 
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.health[0].cause?.reason).toBe('no_delivery')
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().sources[0].cause?.reason).toBe('no_delivery')
         expect(batches).toBeLessThan(30) // waits on the head counted; 60 batches without them
     })
 
@@ -293,11 +293,11 @@ describe("FallbackDataSource — the active source's head request on the batch p
         let fb = fallback([s0, s1], {maxLagBlocks: 10, clock: () => now, preferPrimary: 'onFailureOnly'})
         let batches = 0
         for await (let _ of fb.getStream({from: 100})) {
-            if (fb.activeIndex === 1 || ++batches > 100) break
+            if (fb.metrics().activeIndex === 1 || ++batches > 100) break
         }
 
-        expect(fb.activeIndex).toBe(1)
-        expect(fb.health[0].cause?.reason).toBe('lag')
+        expect(fb.metrics().activeIndex).toBe(1)
+        expect(fb.metrics().sources[0].cause?.reason).toBe('lag')
         expect(batches).toBeLessThan(20)
     })
 
@@ -307,6 +307,6 @@ describe("FallbackDataSource — the active source's head request on the batch p
         let w = realtime({headMs: 300, headOk: false, headTtlMs: 100, emptyEvery: 2})
         let ms = await time(w, 600)
         expect(ms).toBeLessThan(2500) // was 5.6 s
-        expect(w.fb.activeIndex).toBe(0)
+        expect(w.fb.metrics().activeIndex).toBe(0)
     })
 })

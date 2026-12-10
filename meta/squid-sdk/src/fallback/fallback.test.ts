@@ -16,6 +16,7 @@ import {
     numbers,
     wait,
     hang,
+    healthOf,
 } from './fallback.test-util'
 
 describe('FallbackDataSource — selection', () => {
@@ -182,11 +183,11 @@ describe('FallbackDataSource — all sources down', () => {
 
         let it = fb.getStream({from: 1, to: 5})[Symbol.asyncIterator]()
         expect(numbers((await it.next()).value.blocks)).toEqual([1])
-        expect(fb.activeIndex).toBe(0) // s0 serving
+        expect(fb.metrics().activeIndex).toBe(0) // s0 serving
 
         // s0 then errors; s1 is down and s0 is now unhealthy → all-down → throws after the timeout.
         await expect(it.next()).rejects.toThrowError(/all fallback data sources/)
-        expect(fb.activeIndex).toBeUndefined() // nothing driven ⇒ no active source reported
+        expect(fb.metrics().activeIndex).toBeUndefined() // nothing driven ⇒ no active source reported
         expect(fb.metrics().sources.every((s) => !s.active)).toBe(true)
     })
 
@@ -214,16 +215,16 @@ describe('FallbackDataSource — all sources down', () => {
         // alternative → global stall flagged on the active.
         let pending = it.next()
         await wait(45)
-        expect(fb.chainStalled).toBe(true)
-        expect(fb.activeIndex).toBe(0)
+        expect(fb.metrics().chainStalled).toBe(true)
+        expect(fb.metrics().activeIndex).toBe(0)
 
         // s0 then errors; nothing eligible remains → all-down. The gauges must not keep reporting s0.
         await expect(pending).rejects.toThrowError(/all fallback data sources/)
-        expect(fb.activeIndex).toBeUndefined()
-        expect(fb.chainStalled).toBe(false)
-        expect(fb.staleness).toBe(0)
-        expect(fb.lag).toBe(0)
-        expect(fb.chainHead).toBeUndefined()
+        expect(fb.metrics().activeIndex).toBeUndefined()
+        expect(fb.metrics().chainStalled).toBe(false)
+        expect(fb.metrics().staleness).toBe(0)
+        expect(fb.metrics().lag).toBe(0)
+        expect(fb.metrics().chainHead).toBeUndefined()
     }, 5000)
 
     it("clears the last stream's freshness gauges when head delegation finds every source down", async () => {
@@ -253,15 +254,15 @@ describe('FallbackDataSource — all sources down', () => {
         await it.next()
         void it.next() // the boundary reads s1's claim, then the stream waits on s0
         await wait(10)
-        expect(fb.chainHead).toBe(100)
-        expect(fb.lag).toBe(99)
+        expect(fb.metrics().chainHead).toBe(100)
+        expect(fb.metrics().lag).toBe(99)
         await it.return?.()
 
         down = true
         await expect(fb.getHead()).rejects.toThrowError(AllSourcesDownError)
-        expect(fb.activeIndex).toBeUndefined()
-        expect(fb.chainHead).toBeUndefined()
-        expect(fb.lag).toBe(0)
+        expect(fb.metrics().activeIndex).toBeUndefined()
+        expect(fb.metrics().chainHead).toBeUndefined()
+        expect(fb.metrics().lag).toBe(0)
     })
 })
 
@@ -297,10 +298,10 @@ describe('FallbackDataSource — switch-up / recovery', () => {
         expect(numbers(first.value.blocks)).toEqual([1])
 
         recover()
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
-        expect(fb.health[0].state).toBe('healthy')
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        expect(fb.metrics().sources[0].health).toBe('healthy')
 
         let rest: number[] = []
         for (let n = await it.next(); !n.done; n = await it.next()) rest.push(...numbers(n.value.blocks))
@@ -316,9 +317,9 @@ describe('FallbackDataSource — switch-up / recovery', () => {
         expect(numbers(first.value.blocks)).toEqual([1])
 
         recover()
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
-        fb.health[0].onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
+        healthOf(fb, 0).onLivenessPass()
 
         let rest: number[] = []
         for (let n = await it.next(); !n.done; n = await it.next()) rest.push(...numbers(n.value.blocks))
@@ -418,7 +419,7 @@ describe('FallbackDataSource — switch-up / recovery', () => {
         await wait(0) // let the fire-and-forget capability probe settle
 
         expect(probeCalls).toBeGreaterThan(0) // the fallback actually runs the capability probe
-        expect(fb.activeIndex).toBe(1) // unconfirmed capability ⇒ no switch-up
+        expect(fb.metrics().activeIndex).toBe(1) // unconfirmed capability ⇒ no switch-up
         expect(numbers(n.value.blocks)).toEqual([2]) // still served by s1
     })
 
@@ -569,6 +570,39 @@ describe('FallbackDataSource — metrics', () => {
         expect(m.sources[0].cause?.detail).toContain('boom')
         expect(m.sources[1].cause).toBeUndefined()
     })
+
+    it('keeps the deprecated getters and health field equal to metrics()', async () => {
+        let s0 = new MockSource(async function* () {
+            yield batch([blk(1)])
+            throw new Error('boom')
+        })
+        let s1 = new MockSource(async function* () {
+            yield batch([blk(2)])
+        })
+        let fb = fallback([s0, s1])
+        // Reads every deprecated alias, so a change that drops one or lets it drift fails here.
+        let aliases = () => ({
+            activeIndex: fb.activeIndex,
+            switchCount: fb.switchCount,
+            lag: fb.lag,
+            sourceLag: fb.sourceLag,
+            staleness: fb.staleness,
+            chainStalled: fb.chainStalled,
+            chainHead: fb.chainHead,
+            sources: fb.health.map((h) => h.status),
+        })
+        let fromMetrics = () => {
+            let {activeIndex, switchCount, lag, sourceLag, staleness, chainStalled, chainHead, sources} = fb.metrics()
+            let statuses = sources.map(({health, cause}) => (health === 'unhealthy' ? {health, cause} : {health}))
+            return {activeIndex, switchCount, lag, sourceLag, staleness, chainStalled, chainHead, sources: statuses}
+        }
+
+        expect(aliases()).toEqual(fromMetrics()) // before any stream
+        await collect(fb.getStream({from: 1, to: 2}))
+        expect(aliases()).toEqual(fromMetrics())
+        expect(fb.switchCount).toBe(1)
+        expect(fb.health[0].state).toBe('unhealthy')
+    })
 })
 
 describe('FallbackDataSource — active capability confirmation', () => {
@@ -648,7 +682,7 @@ describe('FallbackDataSource — per-stream state across a switch', () => {
 
         let leftS1At: number | undefined
         for await (let _ of fb.getFinalizedStream({from: 1, to: 2})) {
-            if (fb.activeIndex === 2) leftS1At ??= now
+            if (fb.metrics().activeIndex === 2) leftS1At ??= now
         }
         expect(s1.calls).toHaveLength(1)
         expect(leftS1At).toBeGreaterThanOrEqual(120_000)
@@ -701,11 +735,11 @@ describe('FallbackDataSource — per-stream state across a switch', () => {
         let leftS1At: number | undefined
         let paceOnS1: (string | undefined)[] = []
         for await (let _ of fb.getStream({from: 100})) {
-            if (fb.activeIndex === 1) {
+            if (fb.metrics().activeIndex === 1) {
                 onS1At ??= now
                 paceOnS1.push(fb.metrics().pace?.verdict)
             }
-            if (fb.activeIndex === 2) {
+            if (fb.metrics().activeIndex === 2) {
                 leftS1At ??= now
                 break
             }
@@ -754,12 +788,12 @@ describe('FallbackDataSource — per-stream state across a switch', () => {
 
         let seen: (string | undefined)[] = []
         for await (let _ of fb.getStream({from: 100})) {
-            if (fb.activeIndex === 1) {
+            if (fb.metrics().activeIndex === 1) {
                 seen.push(fb.metrics().pace?.verdict)
                 break
             }
         }
-        expect(fb.health[0].cause?.reason).toBe('slower_than_chain')
+        expect(fb.metrics().sources[0].cause?.reason).toBe('slower_than_chain')
         expect(seen).toEqual([undefined])
     })
 })
@@ -804,7 +838,7 @@ describe('FallbackDataSource — ranked sources given as classes', () => {
         })
 
         expect(numbers(await collect(fb.getStream({from: 1, to: 3})))).toEqual([1, 2, 3])
-        expect(fb.activeIndex).toBe(1) // s1's source, read through its getter
+        expect(fb.metrics().activeIndex).toBe(1) // s1's source, read through its getter
         expect((await fb.getHead()).number).toBe(10)
         expect(fb.metrics().sources.map((s) => s.name)).toEqual(['s0', 's1'])
         expect(probed.length).toBeGreaterThan(0) // s1's probe method ran while it was a standby

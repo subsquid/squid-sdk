@@ -157,21 +157,4 @@ describe('SourceHealth', () => {
         health.onFailure(cause)
         expect(health.status).toEqual({health: 'unhealthy', cause})
     })
-
-    it('still takes the deprecated signals, as onFailure and onCapabilityConfirmed', () => {
-        let a = setup({hasCapabilityProbe: true})
-        a.health.onCapability(true)
-        expect(a.health.capabilityConfirmed).toBe(true)
-        a.health.onLivenessFail(failure('liveness'))
-        a.health.onLivenessFail(failure('liveness'))
-        expect(a.health.state).toBe('unhealthy')
-
-        let b = setup({hasCapabilityProbe: true})
-        b.health.onCapability(false, failure('capability'))
-        expect(b.health.cause?.check).toBe('capability')
-
-        let c = setup()
-        c.health.onStreamError(failure('stream'))
-        expect(c.health.cause?.check).toBe('stream')
-    })
 })

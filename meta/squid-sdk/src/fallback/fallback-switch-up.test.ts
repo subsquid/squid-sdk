@@ -1,7 +1,7 @@
 import type {BlockBatch, BlockRef} from '@subsquid/util-internal-data-source'
 import {describe, expect, it} from 'vitest'
 
-import {type TestBlock, MockSource, batch, blk, fallback, numbers} from './fallback.test-util'
+import {type TestBlock, MockSource, batch, blk, fallback, numbers, healthOf} from './fallback.test-util'
 
 /**
  * Eager switch-up back to a more-preferred source: which claim it is judged by, and the probation
@@ -42,14 +42,14 @@ describe('FallbackDataSource — switch-up', () => {
         let it = fb.getStream({from: 1, to: 24})[Symbol.asyncIterator]()
         let got = numbers((await it.next()).value!.blocks) // 1..20 from s1; s0 failed internally
         now = 1000 // past the cooldown
-        for (let k = 0; k < 3; k++) fb.health[0].onLivenessPass()
+        for (let k = 0; k < 3; k++) healthOf(fb, 0).onLivenessPass()
         got.push(...numbers((await it.next()).value!.blocks)) // the boundary records s0's claim: 0
         answering = false
         for (let n = await it.next(); !n.done; n = await it.next()) got.push(...numbers(n.value.blocks))
 
         expect(got).toEqual(Array.from({length: 24}, (_, k) => k + 1))
         expect(s0.calls).toHaveLength(1) // never reclaimed
-        expect(fb.activeIndex).toBe(1)
+        expect(fb.metrics().activeIndex).toBe(1)
     })
 
     describe('probation', () => {
@@ -99,7 +99,7 @@ describe('FallbackDataSource — switch-up', () => {
             // s0 is back (cooldown over, one good poll) and qualifies at the first boundary, at 2 s;
             // it is taken at the first boundary 10 s after that.
             expect(reclaimedAt()).toBe(12_000)
-            expect(fb.activeIndex).toBe(0)
+            expect(fb.metrics().activeIndex).toBe(0)
         })
 
         it('starts the probation over when the candidate falls back during it', async () => {
@@ -124,7 +124,7 @@ describe('FallbackDataSource — switch-up', () => {
             let {fb, s0, s1, reclaimedAt} = setup(60_000, () => 1000)
             for await (let b of fb.getStream({from: 1, to: 5})) {
             }
-            expect(fb.activeIndex).toBe(1)
+            expect(fb.metrics().activeIndex).toBe(1)
             let s1Calls = s1.calls.length
 
             let got: number[] = []
@@ -224,7 +224,7 @@ describe('FallbackDataSource — switch-up', () => {
             }
             expect(reclaimedAt()).toBeDefined()
             expect(reclaimedAt()!).toBeLessThan(10_000)
-            expect(fb.activeIndex).toBe(0)
+            expect(fb.metrics().activeIndex).toBe(0)
         })
 
         it('keeps a re-check verdict until the next one is due, so probation runs through', async () => {
