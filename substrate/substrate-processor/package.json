@@ -22,7 +22,7 @@
     "@subsquid/http-client": "^1.10.1",
     "@subsquid/logger": "^1.6.0",
     "@subsquid/portal-client": "^0.10.0",
-    "@subsquid/rpc-client": "^4.21.0",
+    "@subsquid/rpc-client": "^4.21.1",
     "@subsquid/substrate-data": "^4.5.1",
     "@subsquid/substrate-data-raw": "^1.2.0",
     "@subsquid/util-internal": "^3.3.1",
