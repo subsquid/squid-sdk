@@ -59,6 +59,16 @@ rush test:lfs
 rush e2e
 ```
 
+### 6. Keep the specifications true
+
+Some components have a behavioural specification in [`specs/`](specs/README.md). A change of
+behaviour that a specification covers updates the specification in the same pull request.
+
+```bash
+# Check the specifications (identifiers, test citations); needs no install
+rush spec:check
+```
+
 ### 6. Lint & format
 
 The repository is linted and formatted with [Biome](https://biomejs.dev) via a
