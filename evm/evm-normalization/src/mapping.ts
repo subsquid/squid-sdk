@@ -170,6 +170,7 @@ function buildDebugFrameTrace(
         case 'DELEGATECALL':
         case 'STATICCALL':
         case 'INVALID': {
+            let input = assertNotNull(frame.input)
             trace = {
                 ...base,
                 type: 'call',
@@ -179,7 +180,10 @@ function buildDebugFrameTrace(
                     to: assertNotNull(frame.to).toLowerCase(),
                     value: frame.value ?? undefined,
                     gas: frame.gas,
-                    input: assertNotNull(frame.input),
+                    input,
+                    // Debug traces carry no selector, and Portal data defaults a missing one to `0x`,
+                    // which makes a `callSighash` filter match nothing.
+                    sighash: input.length >= 10 ? input.slice(0, 10) : undefined,
                 }
             }
 
