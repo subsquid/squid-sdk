@@ -1,6 +1,19 @@
 # Change Log - @subsquid/evm-rpc
 
-This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.6.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- Support the OP Stack post-execution transaction (type 0x7d, Lagoon upgrade): it enters the transactions root as 0x7d followed by its payload, has no signature to check, may come without a nonce, and its call frame, which records no execution, is dropped like an empty one
+
+### Patches
+
+- Head requests (`getHeight`, `getLatestBlockhash`) go ahead of queued data calls, so the processor's head check no longer waits for a rate-limited backlog to drain
+- The HyperEVM system transaction check no longer expects a system transaction that eth_getSystemTxsByBlockHash lists with a gas limit of 0: it cannot run, the block does not have it, and HyperCore emits it again later with the same nonce
+- Accept the Tempo configurable account signature (T14), which the node sends as RLP hex: as a 0x76 transaction signature, inside a keychain signature and as a key authorization signature. It enters the transaction hash as 0x05 followed by the RLP, and the account it names is the sender
 
 ## 0.5.1
 Fri, 04 Dec 2026 17:01:24 GMT

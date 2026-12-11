@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-archive-recovery
 
-This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.3.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- `LayeredReader` option `skip`: a gap lying entirely inside a range declared lost is passed over instead of failing (raw bucket still read first); `parseBlockRange`
 
 ## 0.2.0
 Fri, 04 Dec 2026 17:01:24 GMT

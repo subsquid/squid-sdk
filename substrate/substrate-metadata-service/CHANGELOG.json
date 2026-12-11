@@ -2,6 +2,18 @@
   "name": "@subsquid/substrate-metadata-service",
   "entries": [
     {
+      "version": "0.2.1",
+      "tag": "@subsquid/substrate-metadata-service_v0.2.1",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-fs\" from `^0.2.2` to `0.3.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.0",
       "tag": "@subsquid/substrate-metadata-service_v0.2.0",
       "date": "Thu, 25 Jul 2024 11:48:18 GMT",

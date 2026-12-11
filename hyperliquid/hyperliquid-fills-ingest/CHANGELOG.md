@@ -1,6 +1,13 @@
 # Change Log - @subsquid/hyperliquid-fills-ingest
 
-This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.1.2
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- The upstream and raw-bucket S3 clients bound every network wait (connect 10 s, 120 s of silence), so a stalled read or HEAD fails and is retried instead of hanging the request
 
 ## 0.1.1
 Fri, 04 Dec 2026 17:01:24 GMT

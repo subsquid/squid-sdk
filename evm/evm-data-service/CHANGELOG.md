@@ -1,6 +1,11 @@
 # Change Log - @subsquid/evm-data-service
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.4.1
+Fri, 11 Dec 2026 16:52:57 GMT
+
+_Version update only_
 
 ## 0.4.0
 Tue, 01 Dec 2026 16:59:53 GMT

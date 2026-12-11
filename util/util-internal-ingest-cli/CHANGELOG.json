@@ -2,6 +2,29 @@
   "name": "@subsquid/util-internal-ingest-cli",
   "entries": [
     {
+      "version": "0.2.3",
+      "tag": "@subsquid/util-internal-ingest-cli_v0.2.3",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "The data service stops a request when its client goes away: `getBlocks` gets an `AbortSignal` aborted on the response close, the handler returns at once and closes the source, instead of waiting for the source's next batch. The default `getBlocks` passes the signal to the archive read"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.21.0` to `4.21.1`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-archive-layout\" from `^2.2.0` to `2.3.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-fs\" from `^0.2.2` to `0.3.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.2",
       "tag": "@subsquid/util-internal-ingest-cli_v0.2.2",
       "date": "Fri, 04 Dec 2026 12:09:43 GMT",

@@ -1,6 +1,14 @@
 # Change Log - @subsquid/evm-normalization
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.2.3
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- Store nonce 0 for the OP Stack post-execution transaction (type 0x7d), which has none
+- Keep the Tempo configurable account signature (T14) as the RLP hex string the node sends
 
 ## 0.2.2
 Tue, 01 Dec 2026 16:59:53 GMT

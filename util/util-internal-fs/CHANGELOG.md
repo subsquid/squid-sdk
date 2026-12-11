@@ -1,6 +1,13 @@
 # Change Log - @subsquid/util-internal-fs
 
-This log was last generated on Tue, 10 Nov 2026 07:49:45 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.3.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- New `createS3Client`: an `S3Client` whose every network wait is bounded (connect 10 s; a connection silent for 120 s, waiting for headers, mid-body or pooled, is destroyed), so a lost response becomes a retryable error instead of a request that never settles. A slow but steady transfer is never cut off. `createFs` uses it for `s3://` urls
 
 ## 0.2.2
 Tue, 10 Nov 2026 07:49:45 GMT

@@ -2,6 +2,26 @@
   "name": "@subsquid/evm-normalization",
   "entries": [
     {
+      "version": "0.2.3",
+      "tag": "@subsquid/evm-normalization_v0.2.3",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Store nonce 0 for the OP Stack post-execution transaction (type 0x7d), which has none"
+          },
+          {
+            "comment": "Keep the Tempo configurable account signature (T14) as the RLP hex string the node sends"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.5.1` to `0.6.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.2",
       "tag": "@subsquid/evm-normalization_v0.2.2",
       "date": "Tue, 01 Dec 2026 16:59:53 GMT",

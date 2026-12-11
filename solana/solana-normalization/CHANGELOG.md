@@ -1,6 +1,14 @@
 # Change Log - @subsquid/solana-normalization
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 1.2.1
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- v1.3 log format: a loader instruction that ran another program takes that program's call (`Call BPF program X` with X not the loader), instead of failing the transaction's log parsing
+- v1.3 log format: drop messages outside of any call at the top level (e.g. a BPF loader's "Finalized account" line) instead of failing the transaction's log parsing
 
 ## 1.2.0
 Tue, 01 Dec 2026 16:59:53 GMT

@@ -2,6 +2,29 @@
   "name": "@subsquid/evm-dump",
   "entries": [
     {
+      "version": "0.5.1",
+      "tag": "@subsquid/evm-dump_v0.5.1",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Accept the stored call frame of an OP Stack post-execution transaction (type 0x7d) when verifying stream blocks"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.5.1` to `0.6.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.2` to `0.2.3`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-dump-cli\" from `^2.2.1` to `2.2.2`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.5.0",
       "tag": "@subsquid/evm-dump_v0.5.0",
       "date": "Tue, 01 Dec 2026 16:59:53 GMT",

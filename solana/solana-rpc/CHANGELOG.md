@@ -1,6 +1,13 @@
 # Change Log - @subsquid/solana-rpc
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 1.1.5
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- Head requests (`getLatestBlockhash`) go ahead of queued data calls, so the processor's head check no longer waits for a rate-limited backlog to drain
 
 ## 1.1.4
 Tue, 01 Dec 2026 16:59:53 GMT

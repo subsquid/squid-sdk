@@ -2,6 +2,29 @@
   "name": "@subsquid/hyperliquid-fills-ingest",
   "entries": [
     {
+      "version": "0.1.2",
+      "tag": "@subsquid/hyperliquid-fills-ingest_v0.1.2",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "The upstream and raw-bucket S3 clients bound every network wait (connect 10 s, 120 s of silence), so a stalled read or HEAD fails and is retried instead of hanging the request"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-ingest-cli\" from `^0.2.2` to `0.2.3`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-fs\" from `^0.2.2` to `0.3.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/hyperliquid-archive-recovery\" from `^0.2.0` to `0.3.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.1",
       "tag": "@subsquid/hyperliquid-fills-ingest_v0.1.1",
       "date": "Fri, 04 Dec 2026 17:01:24 GMT",

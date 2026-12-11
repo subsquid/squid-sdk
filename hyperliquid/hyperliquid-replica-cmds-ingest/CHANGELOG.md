@@ -1,6 +1,17 @@
 # Change Log - @subsquid/hyperliquid-replica-cmds-ingest
 
-This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.3.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- `--skip-blocks <from-to>` (repeatable): a block range lost for good is passed over instead of failing every request; the parent_round chain is checked everywhere except across it
+
+### Patches
+
+- The upstream and raw-bucket S3 clients bound every network wait (connect 10 s, 120 s of silence), so a stalled read or HEAD fails and is retried instead of hanging the request
 
 ## 0.2.1
 Fri, 04 Dec 2026 17:01:24 GMT

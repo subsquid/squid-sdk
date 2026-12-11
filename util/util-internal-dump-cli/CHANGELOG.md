@@ -1,6 +1,11 @@
 # Change Log - @subsquid/util-internal-dump-cli
 
-This log was last generated on Fri, 20 Nov 2026 14:01:48 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 2.2.2
+Fri, 11 Dec 2026 16:52:57 GMT
+
+_Version update only_
 
 ## 2.2.1
 Fri, 20 Nov 2026 14:01:48 GMT

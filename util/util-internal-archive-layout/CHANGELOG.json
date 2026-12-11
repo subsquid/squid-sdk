@@ -2,6 +2,26 @@
   "name": "@subsquid/util-internal-archive-layout",
   "entries": [
     {
+      "version": "2.3.0",
+      "tag": "@subsquid/util-internal-archive-layout_v2.3.0",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "`getRawBlocks` takes an optional `signal`: aborting it destroys the file being read, so a stalled read ends at once, and no further file is opened"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-fs\" from `^0.2.2` to `0.3.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/util-internal-fs\" from `^0.2.2` to `0.3.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "2.2.0",
       "tag": "@subsquid/util-internal-archive-layout_v2.2.0",
       "date": "Tue, 10 Nov 2026 07:49:45 GMT",

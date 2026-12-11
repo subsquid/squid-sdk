@@ -2,6 +2,21 @@
   "name": "@subsquid/solana-normalization",
   "entries": [
     {
+      "version": "1.2.1",
+      "tag": "@subsquid/solana-normalization_v1.2.1",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "v1.3 log format: a loader instruction that ran another program takes that program's call (`Call BPF program X` with X not the loader), instead of failing the transaction's log parsing"
+          },
+          {
+            "comment": "v1.3 log format: drop messages outside of any call at the top level (e.g. a BPF loader's \"Finalized account\" line) instead of failing the transaction's log parsing"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.2.0",
       "tag": "@subsquid/solana-normalization_v1.2.0",
       "date": "Tue, 01 Dec 2026 16:59:53 GMT",

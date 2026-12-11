@@ -1,6 +1,13 @@
 # Change Log - @subsquid/evm-dump
 
-This log was last generated on Tue, 01 Dec 2026 16:59:53 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.5.1
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- Accept the stored call frame of an OP Stack post-execution transaction (type 0x7d) when verifying stream blocks
 
 ## 0.5.0
 Tue, 01 Dec 2026 16:59:53 GMT

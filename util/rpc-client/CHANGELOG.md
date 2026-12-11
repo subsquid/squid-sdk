@@ -1,6 +1,13 @@
 # Change Log - @subsquid/rpc-client
 
-This log was last generated on Fri, 04 Dec 2026 17:01:24 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 4.21.1
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Patches
+
+- `RetryError` sets its `name` to `RetryError`, like the client's other errors
 
 ## 4.21.0
 Fri, 04 Dec 2026 17:01:24 GMT

@@ -2,6 +2,26 @@
   "name": "@subsquid/solana-rpc",
   "entries": [
     {
+      "version": "1.1.5",
+      "tag": "@subsquid/solana-rpc_v1.1.5",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Head requests (`getLatestBlockhash`) go ahead of queued data calls, so the processor's head check no longer waits for a rate-limited backlog to drain"
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.21.0` to `4.21.1`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.21.0` to `4.21.1`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.1.4",
       "tag": "@subsquid/solana-rpc_v1.1.4",
       "date": "Tue, 01 Dec 2026 16:59:53 GMT",

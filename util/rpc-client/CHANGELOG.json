@@ -2,6 +2,18 @@
   "name": "@subsquid/rpc-client",
   "entries": [
     {
+      "version": "4.21.1",
+      "tag": "@subsquid/rpc-client_v4.21.1",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "`RetryError` sets its `name` to `RetryError`, like the client's other errors"
+          }
+        ]
+      }
+    },
+    {
       "version": "4.21.0",
       "tag": "@subsquid/rpc-client_v4.21.0",
       "date": "Fri, 04 Dec 2026 17:01:24 GMT",

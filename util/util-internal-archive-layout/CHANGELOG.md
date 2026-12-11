@@ -1,6 +1,13 @@
 # Change Log - @subsquid/util-internal-archive-layout
 
-This log was last generated on Tue, 10 Nov 2026 07:49:45 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 2.3.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- `getRawBlocks` takes an optional `signal`: aborting it destroys the file being read, so a stalled read ends at once, and no further file is opened
 
 ## 2.2.0
 Tue, 10 Nov 2026 07:49:45 GMT

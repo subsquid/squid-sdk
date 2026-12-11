@@ -1,6 +1,29 @@
 # Change Log - @subsquid/squid-sdk
 
-This log was last generated on Mon, 07 Dec 2026 12:15:41 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:52:57 GMT and should not be manually modified.
+
+## 0.10.0
+Fri, 11 Dec 2026 16:52:57 GMT
+
+### Minor changes
+
+- Fallback: deprecate `FallbackDataSource`'s `activeIndex`, `switchCount`, `lag`, `staleness`, `chainHead`, `chainStalled`, `sourceLag` getters and the `health` field in favour of `metrics()` (`metrics().activeIndex` etc.; per-source health and cause via `metrics().sources[i].health` / `.cause`). Remove the deprecated `SourceHealth` members `cooldownRemaining`, `onStreamError`, `onLivenessFail` and `onCapability`: use `onFailure(cause)` with a `stream`, `liveness` or `capability` cause, and `onCapabilityConfirmed()`.
+
+### Patches
+
+- fallback: internal rename with no behaviour change. The policy docs now call a source "avoided" when selection takes it only if no other source is eligible
+- fallback: internal restructuring: a stream decides at a batch boundary first and makes the boundary's changes to the shared source state at once, so a stream ended mid-boundary changes nothing; capability probes of standbys a boundary polled start once the boundary is decided
+- Share one core between the EVM and Solana fallback builders (internal refactor, public API unchanged)
+- fallback: internal restructuring of the claims record, no behaviour change
+- fallback: internal cleanups with no behaviour change. `SourceHealth` gets `onFailure(cause)` and `onCapabilityConfirmed()`; `onStreamError`, `onLivenessFail`, `onCapability` and `cooldownRemaining` are deprecated. The fallback's own timeouts are `FallbackTimeout` errors, with unchanged messages
+- fallback: the `staleness` and `chainStalled` gauges are set and reset only while a batch request is outstanding, so `staleness` reads 0 once the stream leaves a source it found stale
+- fallback: internal restructuring with no behaviour change: one record of the stream being read and the last one started, and the source lag computed by the stream with the other lag gauges
+- fallback: internal restructuring with no behaviour change: the pace check changes the source pool only when a batch boundary commits
+- fallback: internal typing change with no behaviour change: a stream reads the source pool through a read-only view, so its writes can only go through its lease
+- fallback: internal restructuring with no behaviour change: source selection is a method instead of an endless async generator, a stream clears its own freshness gauges, and a stream waits, sends requests and changes state shared with the next stream only through a lease on the source pool that is revoked when the stream ends
+- fallback: a `RetryError` is recognised as transient by its `name` too, so it still is in a minified build; the fallback's test helpers follow a `*.test-util.ts` naming rule that keeps them out of the package
+- fallback: a head request (`getHead()` / `getFinalizedHead()`) that finds every source down while a stream is being read no longer clears the active source and the stream's gauges: the stream goes on reading its source, and `metrics()` keeps reporting it
+- fallback: internal restructuring with no behaviour change: eager switch-up chooses when the batch boundary commits, and the all-down wait is one loop shared by streams and head requests
 
 ## 0.9.1
 Mon, 07 Dec 2026 12:15:41 GMT

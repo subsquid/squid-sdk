@@ -2,6 +2,88 @@
   "name": "@subsquid/squid-sdk",
   "entries": [
     {
+      "version": "0.10.0",
+      "tag": "@subsquid/squid-sdk_v0.10.0",
+      "date": "Fri, 11 Dec 2026 16:52:57 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "fallback: internal rename with no behaviour change. The policy docs now call a source \"avoided\" when selection takes it only if no other source is eligible"
+          },
+          {
+            "comment": "fallback: internal restructuring: a stream decides at a batch boundary first and makes the boundary's changes to the shared source state at once, so a stream ended mid-boundary changes nothing; capability probes of standbys a boundary polled start once the boundary is decided"
+          },
+          {
+            "comment": "Share one core between the EVM and Solana fallback builders (internal refactor, public API unchanged)"
+          },
+          {
+            "comment": "fallback: internal restructuring of the claims record, no behaviour change"
+          },
+          {
+            "comment": "fallback: internal cleanups with no behaviour change. `SourceHealth` gets `onFailure(cause)` and `onCapabilityConfirmed()`; `onStreamError`, `onLivenessFail`, `onCapability` and `cooldownRemaining` are deprecated. The fallback's own timeouts are `FallbackTimeout` errors, with unchanged messages"
+          },
+          {
+            "comment": "fallback: the `staleness` and `chainStalled` gauges are set and reset only while a batch request is outstanding, so `staleness` reads 0 once the stream leaves a source it found stale"
+          },
+          {
+            "comment": "fallback: internal restructuring with no behaviour change: one record of the stream being read and the last one started, and the source lag computed by the stream with the other lag gauges"
+          },
+          {
+            "comment": "fallback: internal restructuring with no behaviour change: the pace check changes the source pool only when a batch boundary commits"
+          },
+          {
+            "comment": "fallback: internal typing change with no behaviour change: a stream reads the source pool through a read-only view, so its writes can only go through its lease"
+          },
+          {
+            "comment": "fallback: internal restructuring with no behaviour change: source selection is a method instead of an endless async generator, a stream clears its own freshness gauges, and a stream waits, sends requests and changes state shared with the next stream only through a lease on the source pool that is revoked when the stream ends"
+          },
+          {
+            "comment": "fallback: a `RetryError` is recognised as transient by its `name` too, so it still is in a minified build; the fallback's test helpers follow a `*.test-util.ts` naming rule that keeps them out of the package"
+          },
+          {
+            "comment": "fallback: a head request (`getHead()` / `getFinalizedHead()`) that finds every source down while a stream is being read no longer clears the active source and the stream's gauges: the stream goes on reading its source, and `metrics()` keeps reporting it"
+          },
+          {
+            "comment": "fallback: internal restructuring with no behaviour change: eager switch-up chooses when the batch boundary commits, and the all-down wait is one loop shared by streams and head requests"
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Fallback: deprecate `FallbackDataSource`'s `activeIndex`, `switchCount`, `lag`, `staleness`, `chainHead`, `chainStalled`, `sourceLag` getters and the `health` field in favour of `metrics()` (`metrics().activeIndex` etc.; per-source health and cause via `metrics().sources[i].health` / `.cause`). Remove the deprecated `SourceHealth` members `cooldownRemaining`, `onStreamError`, `onLivenessFail` and `onCapability`: use `onFailure(cause)` with a `stream`, `liveness` or `capability` cause, and `onCapabilityConfirmed()`."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@subsquid/rpc-client\" from `^4.21.0` to `4.21.1`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.2` to `0.2.3`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.5.1` to `0.6.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-rpc\" from `^1.1.4` to `1.1.5`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-normalization\" from `^1.2.0` to `1.2.1`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-normalization\" from `^0.2.2` to `0.2.3`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/evm-rpc\" from `^0.5.1` to `0.6.0`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-rpc\" from `^1.1.4` to `1.1.5`"
+          },
+          {
+            "comment": "Updating dependency \"@subsquid/solana-normalization\" from `^1.2.0` to `1.2.1`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.9.1",
       "tag": "@subsquid/squid-sdk_v0.9.1",
       "date": "Mon, 07 Dec 2026 12:15:41 GMT",
