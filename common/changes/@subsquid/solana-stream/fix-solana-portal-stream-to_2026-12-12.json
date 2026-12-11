@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/solana-stream",
+      "comment": "Stop the Portal data source's `getStream`/`getFinalizedStream` at the requested `to` block instead of streaming past it",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/solana-stream"
+}
