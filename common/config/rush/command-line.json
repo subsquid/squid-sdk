@@ -76,6 +76,12 @@
       "shellCommand": "biome check --write ."
     },
     {
+      "name": "spec:check",
+      "commandKind": "global",
+      "summary": "Check the behavioural specifications in specs/ (identifiers, test citations)",
+      "shellCommand": "node specs/check.mjs"
+    },
+    {
       "name": "e2e",
       "commandKind": "global",
       "summary": "run e2e test suite",

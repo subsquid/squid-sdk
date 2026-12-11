@@ -36,10 +36,11 @@ Top-level layout (domains are grouped as `category/package`; publishable package
 | `test/` | Example squid projects, benches, and test harness packages (not all published) |
 | `common/` | Rush config (`common/config/rush/`), autoinstallers, scripts, change files (`common/changes/`), temp install/build state (`common/temp/`) |
 | `test/e2e-suite/` | End-to-end shell driver for **`rush e2e`** |
+| `specs/` | Behavioural specifications of components (conventions and index in `specs/README.md`), checked by **`rush spec:check`** |
 
 There is **no** repo-wide `Justfile`. **Makefiles** exist under **individual** packages (mostly `test/*` and a few libraries) for local convenience — not the primary workflow entrypoint.
 
-**Layout snapshot (directories only, depth 1):** `.github/`, `.agents/`, `bitcoin/`, `common/`, `evm/`, `fuel/`, `graphql/`, `hyperliquid/`, `ops/`, `processor/`, `solana/`, `starknet/`, `substrate/`, `test/`, `tron/`, `typeorm/`, `util/` — plus root config (`rush.json`, `biome.json`, `vitest.config.ts`, `Dockerfile`, etc.).
+**Layout snapshot (directories only, depth 1):** `.github/`, `.agents/`, `bitcoin/`, `common/`, `evm/`, `fuel/`, `graphql/`, `hyperliquid/`, `ops/`, `processor/`, `solana/`, `specs/`, `starknet/`, `substrate/`, `test/`, `tron/`, `typeorm/`, `util/` — plus root config (`rush.json`, `biome.json`, `vitest.config.ts`, `Dockerfile`, etc.).
 
 ## Tooling & Setup
 
@@ -91,6 +92,7 @@ match `rush.json`.
 | `rush lint` / `rush lint:fix` | Biome lint |
 | `rush format` / `rush format:fix` | Biome format |
 | `rush biome` / `rush biome:fix` | Lint + format (`check`) |
+| `rush spec:check` | Check the behavioural specifications in `specs/` (`node specs/check.mjs`; no install needed) |
 | `rush check` | Enforce consistent dependency versions across packages |
 | `rush unify-dependencies` | Cross-repo dependency unify (`ops/workspace`; flags `--update`, `--lower`, `--major`, `--dry` in `common/config/rush/command-line.json`) |
 | `cd <projectFolder> && rushx <script>` | Run one package’s npm script after its deps are built (e.g. `rushx build`, `rushx test`) |
@@ -136,6 +138,7 @@ rush remove -p lodash
 - Update **[README.md](README.md)** when developer setup, high-level architecture, or contributor flow changes in a way users or new contributors will hit.
 - Update **[CONTRIBUTING.md](CONTRIBUTING.md)** when install/test/lint commands or PR expectations change.
 - Update **package READMEs** when public API or usage of a published package changes materially.
+- Update the **specification** in [`specs/`](specs/README.md) in the same change when you alter behaviour it covers (today: the fallback data source, `meta/squid-sdk/src/fallback`). Read the specification before changing such a component; cite requirement identifiers (`FB-HLT-4`) where a change is made against one.
 - Summarize work for maintainers using **Conventional Commits** (`feat:`, `fix:`, `chore:`, …) where the project expects them.
 
 ## Finish the Task Checklist
@@ -143,5 +146,6 @@ rush remove -p lodash
 - [ ] Update relevant docs (`README.md` / `CONTRIBUTING.md` / package READMEs if the change is user-visible or setup-critical).
 - [ ] After dependency edits: **`rush check`**, then **`rush update`** (not raw package managers).
 - [ ] Run **`rush biome`** (or CI-equivalent) when touching TS/JS.
+- [ ] Update `specs/` and run **`rush spec:check`** when behaviour covered by a specification changed.
 - [ ] Add or update **`rush change`** entries when publishing-affecting packages change.
 - [ ] Summarize changes in **Conventional Commits** style for the final commit message / PR description.
