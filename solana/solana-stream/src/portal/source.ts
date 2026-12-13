@@ -71,7 +71,12 @@ export class PortalSolanaDataSource<F extends FieldSelection> implements SolanaD
     }
 
     private async *_getStream(opts?: StreamRequest, finalized?: boolean): AsyncIterable<BlockBatch<Block<F>>> {
-        let requests = applyRangeBound(this.resolveRequests(), opts?.from != null ? {from: opts.from} : undefined)
+        // Intersect the configured request ranges with the caller's [from, to] window. A missing `to`
+        // means follow the head; a missing `from` means an unbounded stream.
+        let requests = applyRangeBound(
+            this.resolveRequests(),
+            opts?.from == null ? undefined : {from: opts.from, to: opts.to},
+        )
         if (requests.length === 0) return
 
         let streamOptions = {request: {headers: this.getHeaders()}}
