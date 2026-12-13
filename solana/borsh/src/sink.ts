@@ -94,13 +94,13 @@ export class Sink {
 
     f32(val: number): void {
         this.reserve(4)
-        this.view.setFloat32(this.pos, val)
+        this.view.setFloat32(this.pos, val, true)
         this.pos += 4
     }
 
     f64(val: number): void {
         this.reserve(8)
-        this.view.setFloat64(this.pos, val)
+        this.view.setFloat64(this.pos, val, true)
         this.pos += 8
     }
 
