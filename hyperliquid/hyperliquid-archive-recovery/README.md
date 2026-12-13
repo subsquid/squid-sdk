@@ -9,7 +9,13 @@ resync from upstream finds them there.
 
 - `LayeredReader`: the source order above over two buckets in upstream layout, with the modes
   `off` (upstream only: a gap fails the request), `persist` (also rescue into the raw bucket in
-  the background) and `serve` (also serve from the raw bucket).
+  the background) and `serve` (also serve from the raw bucket). Option `skip` declares block
+  ranges lost for good (`parseBlockRange('<from>-<to>')`): a gap lying entirely inside one is
+  passed over in every mode, after the raw bucket was tried; any other gap still fails. The
+  replica-cmds ingest exposes it as `--skip-blocks`.
+  The gateway's history is short, and per stream: hours for replica-cmds, days for fills. A
+  rescue must start within that window, so run `serve` with a short `--fallback-delay` where
+  upstream publishes often (replica-cmds files arrive about every 12 minutes).
 - `RawGateway`: blocks `from..to` of a `hyperliquid-gateway-proxy` subscription (options:
   `subscribe`, `notification`, `unsubscribe` method names and `blockNumber`), each with its JSON
   text byte for byte. Built on `GatewayStream` of `@subsquid/hyperliquid-gateway-client`, so it
