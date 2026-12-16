@@ -8,8 +8,8 @@ const MINUTE = 60_000
 const START = Date.parse('2026-12-16T12:00:00Z')
 
 const WARNING =
-    'data allowance used up (412.35 GB of 400 GB): the portal slows each historical stream to 0.5 MB/s ' +
-    'until 2027-01-08 00:00 UTC. See your options at https://portal.sqd.dev/app'
+    'data allowance used up: the portal slows down historical streams. ' +
+    'See your usage and options at https://portal.sqd.dev/app'
 const RECOVERY = 'the portal serves historical data at full speed again'
 
 type HeaderValues = Record<string, string | undefined>
@@ -24,9 +24,6 @@ function over(minute: number, override: HeaderValues = {}): Headers {
     return headers({
         'x-sqd-data-source': 'network',
         'x-sqd-usage-state': 'over',
-        'x-sqd-usage-limit-bytes': '400000000000',
-        'x-sqd-usage-used-bytes': '412345678901',
-        'x-sqd-usage-reset': '2027-01-08T00:00:00Z',
         'x-sqd-usage-floor-bytes-per-sec': '500000',
         'x-sqd-usage-as-of': new Date(START + minute * MINUTE).toISOString(),
         ...override,
@@ -115,8 +112,7 @@ describe('SlowdownNotice', () => {
         ['an organization without an allowance', within(0, {'x-sqd-usage-state': 'unmetered'})],
         ['a plan that slows nothing', over(0, {'x-sqd-usage-floor-bytes-per-sec': undefined})],
         ['usage that the portal has not computed yet', over(0, {'x-sqd-usage-as-of': undefined})],
-        ['a reset date that is not a date', over(0, {'x-sqd-usage-reset': 'soon'})],
-        ['a limit that is not a number', over(0, {'x-sqd-usage-limit-bytes': 'many'})],
+        ['a usage time that is not a date', over(0, {'x-sqd-usage-as-of': 'soon'})],
     ])('logs nothing for %s', (_, response) => {
         let {log, messages} = watch()
 
