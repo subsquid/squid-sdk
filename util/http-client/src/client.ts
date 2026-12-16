@@ -156,7 +156,7 @@ export class HttpClient {
                 httpRequestId: req.id,
                 httpRequestUrl: req.url,
                 httpRequestMethod: req.method,
-                httpRequestHeaders: Array.from(req.headers),
+                httpRequestHeaders: Array.from(req.headers, maskCredentials),
                 httpRequestBody: req.body
             }, 'http request')
         }
@@ -175,7 +175,7 @@ export class HttpClient {
                 info.reason = `got ${reason.status}`
                 info.httpResponseUrl = reason.url
                 info.httpResponseStatus = reason.status
-                info.httpResponseHeaders = Array.from(reason.headers)
+                info.httpResponseHeaders = Array.from(reason.headers, maskCredentials)
                 info.httpResponseBody = reason.body
             }
             this.log.warn(info, `request will be retried in ${pause} ms`)
@@ -188,7 +188,7 @@ export class HttpClient {
                 httpRequestId: req.id,
                 httpResponseUrl: url,
                 httpResponseStatus: status,
-                httpResponseHeaders: Array.from(headers)
+                httpResponseHeaders: Array.from(headers, maskCredentials)
             }, 'http headers')
         }
     }
@@ -439,15 +439,25 @@ export class HttpClient {
 }
 
 
+// Not a field of the response, so that nothing that prints its fields, such as console.table(), shows
+// the credentials. A private field would make the type nominal.
+const responseHeaders = new WeakMap<HttpResponse, Headers>()
+
+
 export class HttpResponse<T=any> {
     constructor(
         public readonly requestId: number,
         public readonly url: string,
         public readonly status: number,
-        public readonly headers: Headers,
+        headers: Headers,
         public readonly body: T,
         public readonly stream: boolean
     ) {
+        responseHeaders.set(this, headers)
+    }
+
+    get headers(): Headers {
+        return responseHeaders.get(this)!
     }
 
     get ok(): boolean {
@@ -462,10 +472,15 @@ export class HttpResponse<T=any> {
     toJSON() {
         return {
             status: this.status,
-            headers: Array.from(this.headers),
+            headers: Array.from(this.headers, maskCredentials),
             body: this.stream ? undefined : this.body,
             url: this.url
         }
+    }
+
+    // console.log() and util.inspect() don't call toJSON()
+    [Symbol.for('nodejs.util.inspect.custom')]() {
+        return {...this, headers: Object.fromEntries(Array.from(this.headers, maskCredentials))}
     }
 }
 
@@ -549,6 +564,21 @@ export function asRetryAfterPause(res: HttpResponse | Error): number | undefined
 
     return undefined
 }
+
+const CREDENTIAL_HEADERS = new Set([
+    'authorization',
+    'cookie',
+    'proxy-authorization',
+    'set-cookie',
+    'token',
+    'x-api-key'
+])
+
+
+function maskCredentials([name, value]: [string, string]): [string, string] {
+    return [name, CREDENTIAL_HEADERS.has(name.toLowerCase()) ? '***' : value]
+}
+
 
 const HTTP_DATE_REGEX = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 
