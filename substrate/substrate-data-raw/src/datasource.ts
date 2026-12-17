@@ -278,9 +278,15 @@ export class RpcDataSource {
                     assert(height != null)
                     let hash = await this.rpc.getBlockHash(height)
                     if (hash) {
+                        // Pass the hash along with the height, so that the processor can tell
+                        // the finalized block from a sibling on a short-lived fork.
+                        // Genesis needs no check.
+                        let finalizedHash = finalizedHeight > 0
+                            ? await this.rpc.getBlockHash(finalizedHeight)
+                            : null
                         await this.handleNewHeads({
                             best: {height, hash},
-                            finalized: {height: finalizedHeight}
+                            finalized: finalizedHash ? {height: finalizedHeight, hash: finalizedHash} : {height: finalizedHeight}
                         }, cb)
                     }
                 }
