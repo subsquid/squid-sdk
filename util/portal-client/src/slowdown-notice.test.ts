@@ -7,7 +7,16 @@ import {SlowdownNotice} from './slowdown-notice'
 const MINUTE = 60_000
 const START = Date.parse('2026-12-16T12:00:00Z')
 
-const WARNING =
+const WARNING = `
+==================================================================
+⚠️  Data allowance used up
+------------------------------------------------------------------
+
+The portal slows down your historical streams.
+See your usage and options at https://portal.sqd.dev/app
+==================================================================
+`
+const REMINDER =
     'data allowance used up: the portal slows down historical streams. ' +
     'See your usage and options at https://portal.sqd.dev/app'
 const RECOVERY = 'the portal serves historical data at full speed again'
@@ -50,7 +59,7 @@ describe('SlowdownNotice', () => {
         vi.useRealTimers()
     })
 
-    it('warns once, then again each hour while the portal slows the streams', () => {
+    it('warns once, then reminds each hour while the portal slows the streams', () => {
         let {log, messages} = watch()
         let notice = new SlowdownNotice(log)
 
@@ -62,7 +71,9 @@ describe('SlowdownNotice', () => {
 
         vi.setSystemTime(START + 60 * MINUTE)
         notice.observe(over(60))
-        expect(messages).toEqual([WARNING, WARNING])
+        vi.setSystemTime(START + 120 * MINUTE)
+        notice.observe(over(120))
+        expect(messages).toEqual([WARNING, REMINDER, REMINDER])
     })
 
     it('reports the return to full speed once, and warns at the next slowdown', () => {

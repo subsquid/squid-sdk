@@ -5,7 +5,17 @@ type Headers = Pick<HttpResponse['headers'], 'get' | 'has'>
 
 const REMIND_AFTER_MS = 60 * 60 * 1000
 
-const WARNING =
+const WARNING = `
+==================================================================
+⚠️  Data allowance used up
+------------------------------------------------------------------
+
+The portal slows down your historical streams.
+See your usage and options at https://portal.sqd.dev/app
+==================================================================
+`
+
+const REMINDER =
     'data allowance used up: the portal slows down historical streams. ' +
     'See your usage and options at https://portal.sqd.dev/app'
 
@@ -47,8 +57,8 @@ export class SlowdownNotice {
         if (!over || headers.get('x-sqd-data-source') !== 'network') return
 
         if (this.warnedAt === undefined || Date.now() - this.warnedAt >= REMIND_AFTER_MS) {
+            this.log?.warn(this.warnedAt === undefined ? WARNING : REMINDER)
             this.warnedAt = Date.now()
-            this.log?.warn(WARNING)
         }
     }
 }
