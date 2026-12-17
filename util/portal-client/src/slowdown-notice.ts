@@ -3,7 +3,7 @@ import type {Logger} from '@subsquid/logger'
 
 type Headers = Pick<HttpResponse['headers'], 'get' | 'has'>
 
-const REMIND_AFTER_MS = 60 * 60 * 1000
+const REMIND_AFTER_MS = 10 * 60 * 1000
 
 const WARNING = `
 ==================================================================

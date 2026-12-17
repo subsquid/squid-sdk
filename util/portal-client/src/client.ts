@@ -60,7 +60,7 @@ export interface PortalClientOptions {
 
     /**
      * Gets a warning while the portal slows the streams of an organization that used up its data
-     * allowance: once, then each hour. `null` turns it off.
+     * allowance: once, then every 10 minutes. `null` turns it off.
      * @default createLogger('sqd:portal-client')
      */
     log?: Logger | null
