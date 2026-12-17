@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/openreader",
+      "comment": "a connection that only asks for `totalCount` runs a single count instead of first probing `first + 1` ordered rows",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/openreader"
+}
