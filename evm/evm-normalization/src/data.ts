@@ -293,6 +293,7 @@ export interface TraceCallAction {
     value?: Qty,
     gas: Qty,
     input: Bytes,
+    sighash?: Bytes,
     callType: string
 }
 
