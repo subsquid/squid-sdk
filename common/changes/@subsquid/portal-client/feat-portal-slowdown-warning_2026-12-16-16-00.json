@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/portal-client",
+      "comment": "log a warning while the portal slows the streams of an organization that used up its data allowance, and name the client version in the user agent",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/portal-client"
+}

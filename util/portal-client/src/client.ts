@@ -1,13 +1,17 @@
 import {HttpBody, HttpClient, HttpClientOptions, HttpError, HttpResponse, RequestOptions} from '@subsquid/http-client'
+import {createLogger, type Logger} from '@subsquid/logger'
 import {addErrorContext, last, unexpectedCase, wait, withErrorContext} from '@subsquid/util-internal'
 import {fixUnsafeIntegers} from '@subsquid/util-internal-json-fix-unsafe-integers'
 import {cast} from '@subsquid/util-internal-validation'
+import {SlowdownNotice} from './slowdown-notice'
 import {Semaphore, Timer} from './util'
 import {getQuery, type AnyQuery, type GetQueryBlock} from './query'
 
 export * from './query'
 
-const USER_AGENT = `@subsquid/portal-client (https://sqd.ai)`
+const {version} = require('../package.json')
+
+const USER_AGENT = `@subsquid/portal-client:${version} (https://sqd.ai)`
 
 /**
  * Retry budget applied to portal requests when the caller configured none.
@@ -53,6 +57,13 @@ export interface PortalClientOptions {
      * well — to turn retries off, pass `retryAttempts: 0` per request.
      */
     http?: HttpClient | HttpClientOptions
+
+    /**
+     * Gets a warning while the portal slows the streams of an organization that used up its data
+     * allowance: once, then every 10 minutes. `null` turns it off.
+     * @default createLogger('sqd:portal-client')
+     */
+    log?: Logger | null
 
     /**
      * Minimum number of bytes to return.
@@ -171,6 +182,7 @@ export class PortalClient {
     private maxWaitTime: number
     private headRetrySchedule: number[]
     private defaultRetryAttempts: number
+    private slowdownNotice: SlowdownNotice
 
     constructor(options: PortalClientOptions) {
         this.url = new URL(options.url)
@@ -184,6 +196,9 @@ export class PortalClient {
         this.maxIdleTime = options.maxIdleTime ?? 500
         this.maxWaitTime = options.maxWaitTime ?? 5_000
         this.headRetrySchedule = options.headRetrySchedule ?? [100, 500, 1000, 2000]
+        this.slowdownNotice = new SlowdownNotice(
+            options.log === null ? undefined : options.log || createLogger('sqd:portal-client')
+        )
     }
 
     private getDatasetUrl(path: string): string {
@@ -295,6 +310,7 @@ export class PortalClient {
                 })
             )
 
+            this.slowdownNotice.observe(res.headers)
             let headers = getPortalStreamHeaders(res.headers)
 
             switch (res.status) {
