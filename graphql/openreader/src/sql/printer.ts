@@ -116,7 +116,7 @@ export class EntitySqlPrinter {
                 break
             }
             case "REF":
-                this.populateWhere(cursor.child(where.field), where.where, exps)
+                this.populateWhere(this.refCursor(cursor, where.field, where.where), where.where, exps)
                 break
             case "in": {
                 let args = where.values.map(v => this.param(v))
@@ -251,6 +251,17 @@ export class EntitySqlPrinter {
         }
     }
 
+    /**
+     * A filter on a FK relation, which touches nothing but the `id` of the referenced entity,
+     * is evaluated against the FK column, so that the referenced table is not joined.
+     */
+    private refCursor(cursor: Cursor, field: string, where: Where): Cursor {
+        if (cursor instanceof EntityCursor && isIdOnlyWhere(where)) {
+            return cursor.fkId(field) ?? cursor.child(field)
+        }
+        return cursor.child(field)
+    }
+
     private scalarBinaryCondition(sqlOp: string, cursor: Cursor, where: {field: string, value: unknown}, exps: string[]): void {
         let f = cursor.native(where.field)
         let p = this.param(where.value)
@@ -279,7 +290,8 @@ export class EntitySqlPrinter {
             if (typeof spec == "string") {
                 cb(field, cursor, spec)
             } else {
-                this.visitOrderBy(cursor.child(field), spec, cb)
+                let fkId = cursor instanceof EntityCursor && isIdOnlyOrderBy(spec) ? cursor.fkId(field) : undefined
+                this.visitOrderBy(fkId ?? cursor.child(field), spec, cb)
             }
         }
     }
@@ -450,3 +462,27 @@ export class QueryableSqlPrinter {
     }
 }
 
+
+
+function isIdOnlyWhere(where: Where): boolean {
+    switch(where.op) {
+        case 'AND':
+        case 'OR':
+            return where.args.every(isIdOnlyWhere)
+        case 'REF':
+        case 'some':
+        case 'every':
+        case 'none':
+            return false
+        default:
+            return where.field == 'id'
+    }
+}
+
+
+function isIdOnlyOrderBy(orderBy: OrderBy): boolean {
+    for (let field in orderBy) {
+        if (field != 'id' || typeof orderBy[field] != 'string') return false
+    }
+    return true
+}
