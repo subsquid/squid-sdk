@@ -3,21 +3,65 @@ import type {Logger} from '@subsquid/logger'
 
 type Headers = Pick<HttpResponse['headers'], 'get' | 'has'>
 
-const REMIND_AFTER_MS = 10 * 60 * 1000
+const MINUTE_MS = 60 * 1000
+const REMIND_AFTER_MS = 10 * MINUTE_MS
 
-const WARNING = `
+const USAGE_STATES = new Set(['within', 'over', 'unmetered'])
+
+const USAGE_URL = 'https://portal.sqd.dev/app'
+
+// A plan change can end the slowdown while the usage stays over the allowance.
+const RECOVERY = 'Portal slowdown ended: all blocks at full speed'
+
+function slowedBlocks(slowsRealTime: boolean): string {
+    return slowsRealTime ? 'historical and real-time blocks' : 'historical blocks'
+}
+
+/**
+ * Says when the reduced speed ends, with the reset time when the portal sends it. A reset at or
+ * before the newest usage seen comes from an older answer and is already past.
+ */
+function slowdownEnd(headers: Headers, newestAsOf: number): string {
+    let reset = Date.parse(headers.get('x-sqd-usage-reset') ?? '')
+    if (Number.isNaN(reset) || reset <= newestAsOf) {
+        return 'until the allowance resets or the plan changes'
+    }
+
+    // Round up: the speed is full again at the shown minute, not up to 59 seconds after it.
+    let resetMinute = Math.ceil(reset / MINUTE_MS) * MINUTE_MS
+    let resetAt = new Date(resetMinute).toISOString().slice(0, 16).replace('T', ' ')
+
+    return `until the allowance resets on ${resetAt} UTC or the plan changes`
+}
+
+function warning(slowsRealTime: boolean, end: string): string {
+    let realTimeSpeed = slowsRealTime ? 'reduced speed' : 'full speed'
+
+    return `
 ==================================================================
-⚠️  Data allowance used up
+⚠️  Portal data allowance used: ${slowedBlocks(slowsRealTime)} at reduced speed
 ------------------------------------------------------------------
 
-The portal slows down your historical streams.
-See your usage and options at https://portal.sqd.dev/app
+Your organization used its data allowance for this period.
+
+  Historical blocks:  reduced speed
+  Real-time blocks:   ${realTimeSpeed}
+
+The reduced speed lasts ${end}.
+
+See usage and plans: ${USAGE_URL}
 ==================================================================
 `
+}
 
-const REMINDER =
-    'data allowance used up: the portal slows down historical streams. ' +
-    'See your usage and options at https://portal.sqd.dev/app'
+function reminder(slowsRealTime: boolean, end: string): string {
+    let realTimeAtFullSpeed = slowsRealTime ? '' : ', real-time blocks at full speed'
+
+    return (
+        `Portal data allowance used: ${slowedBlocks(slowsRealTime)} at reduced speed${realTimeAtFullSpeed}. ` +
+        `The reduced speed lasts ${end}. See usage and plans: ${USAGE_URL}`
+    )
+}
 
 /**
  * Tells the user that the portal slows their streams because the organization used up its data
@@ -33,7 +77,8 @@ export class SlowdownNotice {
     observe(headers: Headers): void {
         let state = headers.get('x-sqd-usage-state')
         let asOf = Date.parse(headers.get('x-sqd-usage-as-of') ?? '')
-        if (state == null || Number.isNaN(asOf)) return
+        // A state that this SDK does not know says nothing about the speed, so it must not end a slowdown.
+        if (state == null || !USAGE_STATES.has(state) || Number.isNaN(asOf)) return
 
         let newer = asOf > this.newestAsOf
         if (newer) this.newestAsOf = asOf
@@ -46,19 +91,33 @@ export class SlowdownNotice {
             if (!newer) return
 
             if (!over && this.warnedAt !== undefined) {
-                this.log?.info('the portal serves historical data at full speed again')
+                this.log?.info(RECOVERY)
             }
 
             this.over = over
             this.warnedAt = undefined
         }
 
-        // The portal does not slow real-time data, also when the organization is over its allowance.
-        if (!over || headers.get('x-sqd-data-source') !== 'network') return
+        let pacedSources = parsePacedSources(headers)
+        let source = headers.get('x-sqd-data-source')
+        let paced = source != null && pacedSources.includes(source)
+
+        if (!over || !paced) return
 
         if (this.warnedAt === undefined || Date.now() - this.warnedAt >= REMIND_AFTER_MS) {
-            this.log?.warn(this.warnedAt === undefined ? WARNING : REMINDER)
+            let slowsRealTime = pacedSources.includes('real_time')
+            let end = slowdownEnd(headers, this.newestAsOf)
+            let line = this.warnedAt === undefined ? warning(slowsRealTime, end) : reminder(slowsRealTime, end)
+
+            this.log?.warn(line)
             this.warnedAt = Date.now()
         }
     }
+}
+
+/** A portal that does not name the paced sources slows only the network, not real-time data. */
+function parsePacedSources(headers: Headers): string[] {
+    let pacedSources = headers.get('x-sqd-usage-paced-sources') ?? 'network'
+
+    return pacedSources.split(',').map((paced) => paced.trim())
 }
