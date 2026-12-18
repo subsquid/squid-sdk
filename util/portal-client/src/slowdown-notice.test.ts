@@ -1,5 +1,5 @@
 import {HttpClient} from '@subsquid/http-client'
-import {Logger, type LogRecord} from '@subsquid/logger'
+import {Logger, LogLevel, type LogRecord} from '@subsquid/logger'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {PortalClient} from './client'
 import {SlowdownNotice} from './slowdown-notice'
@@ -7,19 +7,10 @@ import {SlowdownNotice} from './slowdown-notice'
 const MINUTE = 60_000
 const START = Date.parse('2026-12-16T12:00:00Z')
 
-const WARNING = `
-==================================================================
-⚠️  Data allowance used up
-------------------------------------------------------------------
-
-The portal slows down your historical streams.
-See your usage and options at https://portal.sqd.dev/app
-==================================================================
-`
-const REMINDER =
-    'data allowance used up: the portal slows down historical streams. ' +
-    'See your usage and options at https://portal.sqd.dev/app'
-const RECOVERY = 'the portal serves historical data at full speed again'
+// The banner has the warning sign; the reminder is one plain line.
+const WARNING = [LogLevel.WARN, expect.stringContaining('⚠️')]
+const REMINDER = [LogLevel.WARN, expect.not.stringContaining('⚠️')]
+const RECOVERY = [LogLevel.INFO, expect.any(String)]
 
 type HeaderValues = Record<string, string | undefined>
 
@@ -43,10 +34,10 @@ function within(minute: number, override: HeaderValues = {}): Headers {
     return over(minute, {'x-sqd-usage-state': 'within', ...override})
 }
 
-/** A logger, and every message it gets, in order. */
+/** A logger, and the level and text of every message it gets, in order. */
 function watch() {
-    let messages: (string | undefined)[] = []
-    let log = new Logger((rec: LogRecord) => messages.push(rec.msg), 'sqd:test')
+    let messages: [LogLevel, string | undefined][] = []
+    let log = new Logger((rec: LogRecord) => messages.push([rec.level, rec.msg]), 'sqd:test')
     return {log, messages}
 }
 
@@ -88,6 +79,16 @@ describe('SlowdownNotice', () => {
         expect(messages).toEqual([WARNING, RECOVERY, WARNING])
     })
 
+    it('reports full speed when a plan change ends the slowdown over the allowance', () => {
+        let {log, messages} = watch()
+        let notice = new SlowdownNotice(log)
+
+        notice.observe(over(0))
+        notice.observe(over(1, {'x-sqd-usage-floor-bytes-per-sec': undefined}))
+
+        expect(messages).toEqual([WARNING, RECOVERY])
+    })
+
     it('ignores a replica that still answers with the usage from before a change', () => {
         let {log, messages} = watch()
         let notice = new SlowdownNotice(log)
@@ -116,8 +117,25 @@ describe('SlowdownNotice', () => {
         expect(atFullSpeed.messages).toEqual([])
     })
 
+    it('ignores a usage state that it does not know', () => {
+        let {log, messages} = watch()
+        let notice = new SlowdownNotice(log)
+
+        notice.observe(over(0))
+        notice.observe(over(1, {'x-sqd-usage-state': 'paused'}))
+        notice.observe(over(1))
+
+        expect(messages).toEqual([WARNING])
+    })
+
     it.each([
         ['a real-time response', over(0, {'x-sqd-data-source': 'real_time'})],
+        [
+            'a real-time response that the portal does not pace',
+            over(0, {'x-sqd-data-source': 'real_time', 'x-sqd-usage-paced-sources': 'network'}),
+        ],
+        ['a network response that the portal does not pace', over(0, {'x-sqd-usage-paced-sources': 'real_time'})],
+        ['a response that names no source', over(0, {'x-sqd-data-source': undefined})],
         ['a portal that does not enforce usage', headers({'x-sqd-data-source': 'network'})],
         ['an organization within its allowance', within(0)],
         ['an organization without an allowance', within(0, {'x-sqd-usage-state': 'unmetered'})],
@@ -130,6 +148,85 @@ describe('SlowdownNotice', () => {
         new SlowdownNotice(log).observe(response)
 
         expect(messages).toEqual([])
+    })
+
+    it('warns for a real-time response when the portal paces real-time data', () => {
+        let {log, messages} = watch()
+
+        new SlowdownNotice(log).observe(
+            over(0, {'x-sqd-data-source': 'real_time', 'x-sqd-usage-paced-sources': 'network, real_time'}),
+        )
+
+        expect(messages).toEqual([WARNING])
+    })
+
+    it.each([
+        {
+            portalPaces: 'only the network',
+            pacedSources: undefined,
+            realTimeSpeed: 'full speed',
+            reminderSays: 'historical blocks at reduced speed, real-time blocks at full speed',
+        },
+        {
+            portalPaces: 'the network and real-time data',
+            pacedSources: 'network, real_time',
+            realTimeSpeed: 'reduced speed',
+            reminderSays: 'historical and real-time blocks at reduced speed.',
+        },
+    ])(
+        'gives the real-time speed when the portal paces $portalPaces',
+        ({pacedSources, realTimeSpeed, reminderSays}) => {
+            let {log, messages} = watch()
+            let notice = new SlowdownNotice(log)
+
+            notice.observe(over(0, {'x-sqd-usage-paced-sources': pacedSources}))
+            vi.setSystemTime(START + 10 * MINUTE)
+            notice.observe(over(10, {'x-sqd-usage-paced-sources': pacedSources}))
+
+            let [[, banner], [, reminder]] = messages
+            expect(banner).toMatch(new RegExp(`Real-time blocks: +${realTimeSpeed}`))
+            expect(reminder).toContain(reminderSays)
+        },
+    )
+
+    it.each([
+        {reset: '2027-01-08T00:00:00Z', end: 'until the allowance resets on 2027-01-08 00:00 UTC or the plan changes'},
+        {
+            reset: '2027-01-08T03:30:00+02:00',
+            end: 'until the allowance resets on 2027-01-08 01:30 UTC or the plan changes',
+        },
+        {
+            reset: '2027-01-01T04:05:59Z',
+            end: 'until the allowance resets on 2027-01-01 04:06 UTC or the plan changes',
+        },
+        {reset: undefined, end: 'until the allowance resets or the plan changes'},
+        {reset: 'soon', end: 'until the allowance resets or the plan changes'},
+    ])('says when the reduced speed ends for the reset time $reset', ({reset, end}) => {
+        let {log, messages} = watch()
+        let notice = new SlowdownNotice(log)
+
+        notice.observe(over(0, {'x-sqd-usage-reset': reset}))
+        vi.setSystemTime(START + 10 * MINUTE)
+        notice.observe(over(10, {'x-sqd-usage-reset': reset}))
+
+        let [[, banner], [, reminder]] = messages
+        expect(banner).toContain(`The reduced speed lasts ${end}.`)
+        expect(reminder).toContain(`The reduced speed lasts ${end}.`)
+    })
+
+    // A replica can answer with the usage of the period before, whose reset is already past.
+    it.each([
+        {resetAfterNewestUsage: 'before', reset: '2026-12-16T12:09:00Z'},
+        {resetAfterNewestUsage: 'at', reset: '2026-12-16T12:10:00Z'},
+    ])('gives no reset time that is $resetAfterNewestUsage the newest usage', ({reset}) => {
+        let {log, messages} = watch()
+        let notice = new SlowdownNotice(log)
+
+        notice.observe(over(10, {'x-sqd-data-source': 'real_time', 'x-sqd-usage-reset': '2027-01-16T12:00:00Z'}))
+        notice.observe(over(5, {'x-sqd-usage-reset': reset}))
+
+        let [[, banner]] = messages
+        expect(banner).toContain('The reduced speed lasts until the allowance resets or the plan changes.')
     })
 
     describe('with real-time responses, which the portal does not slow', () => {

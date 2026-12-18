@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/portal-client",
+      "comment": "warn about a portal slowdown on the sources that the portal names in x-sqd-usage-paced-sources, give the speed of historical and real-time blocks and the reset time in the warning, and ignore a usage state that the client does not know",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/portal-client"
+}
