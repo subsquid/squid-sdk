@@ -117,6 +117,38 @@ describe('HyperliquidGatewayDataSource', () => {
         await expect(take(source(client), 10, 1)).rejects.toThrow('gateway skipped blocks 10..11')
     })
 
+    it('reads a zone-less block time as UTC when judging staleness', async () => {
+        let prev = process.env.TZ
+        // east of UTC, a zone-less time read as local time would look 5.5 hours old
+        process.env.TZ = 'Asia/Kolkata'
+        try {
+            expect(new Date(2026, 0, 29).getTimezoneOffset(), 'TZ has not taken effect').toBe(-330)
+            let time = new Date(Date.now() - 1000).toISOString().slice(0, -1)
+            let {client, subs} = fakeClient(sub => {
+                sub.send({block_number: sub.from!, block_time: time, local_time: time, events: []})
+            })
+            let stream = createGatewayStream(client, {
+                gatewaySubscriptionTimeout: 10_000,
+                gatewayStalenessThreshold: 60_000,
+                gatewayStalenessTimeout: 50
+            })
+            // a stale subscription is reopened after the stream's retry delay (2 s)
+            let taken = take(new HyperliquidGatewayDataSource(stream), 10, 2)
+            await new Promise(resolve => setTimeout(resolve, 2500))
+            expect(subs.map(s => s.from)).toEqual([10])
+            // let the reader finish instead of waiting out the silence timeout
+            subs[0].send(block(11))
+            expect(await taken).toEqual([10, 11])
+        } finally {
+            if (prev === undefined) {
+                // biome-ignore lint/performance/noDelete: assigning undefined would set TZ to "undefined"
+            delete process.env.TZ
+            } else {
+                process.env.TZ = prev
+            }
+        }
+    }, 10_000)
+
     it('serves a repeated block once', async () => {
         let {client} = fakeClient(sub => {
             for (let n of [10, 11, 11, 12]) sub.send(block(n))
