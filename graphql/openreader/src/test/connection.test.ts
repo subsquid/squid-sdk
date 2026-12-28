@@ -1,4 +1,5 @@
-import {useDatabase, useServer} from "./setup"
+import {Pool} from "pg"
+import {db_config, useDatabase, useServer} from "./setup"
 
 describe('relay connections', function () {
     useDatabase([
@@ -191,5 +192,75 @@ describe('relay connections', function () {
                 totalCount: 0
             }
         })
+    })
+})
+
+
+describe('count-only connections', function () {
+    const statements: string[] = []
+    const pool = new Pool(db_config)
+    pool.on('connect', client => {
+        const query = client.query.bind(client) as (...args: any[]) => any
+        client.query = ((config: any, ...rest: any[]) => {
+            statements.push(typeof config == 'string' ? config : config.text)
+            return query(config, ...rest)
+        }) as typeof client.query
+    })
+    afterAll(() => pool.end())
+
+    useDatabase([
+        'create table letter (id text primary key)',
+        `insert into letter (id) values ('a'), ('b'), ('c'), ('d'), ('e'), ('f'), ('g')`,
+    ])
+
+    const client = useServer(`
+        type Letter @entity {
+            id: ID!
+        }
+    `, {connection: pool})
+
+    function selects(): string[] {
+        return statements.filter(sql => /^\s*SELECT/i.test(sql))
+    }
+
+    beforeEach(() => {
+        statements.length = 0
+    })
+
+    it('runs a single unordered count', async function () {
+        await client.test(`
+            query {
+                lettersConnection(orderBy: id_DESC, first: 2) { totalCount }
+            }
+        `, {
+            lettersConnection: {totalCount: 7}
+        })
+        expect(selects()).toHaveLength(1)
+        expect(selects()[0]).not.toMatch(/ORDER BY|LIMIT|OFFSET/i)
+    })
+
+    it('ignores the cursor', async function () {
+        await client.test(`
+            query {
+                lettersConnection(orderBy: id_ASC, first: 2, after: "6") { totalCount }
+            }
+        `, {
+            lettersConnection: {totalCount: 7}
+        })
+        expect(selects()).toHaveLength(1)
+    })
+
+    it('keeps the page query when pageInfo is requested', async function () {
+        await client.test(`
+            query {
+                lettersConnection(orderBy: id_ASC, first: 2) {
+                    totalCount
+                    pageInfo { hasNextPage }
+                }
+            }
+        `, {
+            lettersConnection: {totalCount: 7, pageInfo: {hasNextPage: true}}
+        })
+        expect(selects()[0]).toMatch(/ORDER BY/i)
     })
 })

@@ -566,6 +566,19 @@ export class SchemaBuilder {
 
                 context.openreader.responseSizeLimit?.check(() => getConnectionSize(model, typeName, req) + 1)
 
+                if (req.totalCount && !req.pageInfo && edgesTree == null) {
+                    // The page query would only probe `first + 1` ordered rows before the count below.
+                    // Ordering a filtered table can be far slower than counting it.
+                    return {
+                        totalCount: await context.openreader.executeQuery(new CountQuery(
+                            model,
+                            context.openreader.dbType,
+                            typeName,
+                            req.where
+                        ))
+                    }
+                }
+
                 let result = await context.openreader.executeQuery(new ConnectionQuery(
                     model,
                     context.openreader.dbType,
