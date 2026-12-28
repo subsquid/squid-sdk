@@ -175,6 +175,21 @@ export class EntityCursor implements Cursor {
         }
     }
 
+    /**
+     * Returns a cursor over the `id` of the entity referenced by the given FK field,
+     * which reads the FK column of this table instead of joining the referenced table.
+     *
+     * The FK column equals the `id` of the joined row only when every non-null
+     * FK value has a matching row, i.e. when the FK constraint is in place.
+     * For fields marked with `@disableForeignKeyConstraint` (and for non-FK fields)
+     * `undefined` is returned and the caller must fall back to {@link child}.
+     */
+    fkId(field: string): Cursor | undefined {
+        let prop = this.entity.properties[field]
+        if (prop?.type.kind != 'fk' || prop.type.disableConstraint) return undefined
+        return new FkIdCursor(this.column(field), prop.nullable)
+    }
+
     tsv(queryName: string): string {
         return this.ident(this.tableAlias) + "." + this.ident(toSnakeCase(queryName) + "_tsv")
     }
@@ -184,6 +199,41 @@ export class EntityCursor implements Cursor {
         let src = query.sources.find(src => src.entity == this.entityName)
         assert(src != null)
         return src.fields.map(f => `coalesce(${this.column(f)}, '')`).join(` || E'\\n\\n' || `)
+    }
+}
+
+
+/**
+ * A view of a referenced entity limited to its `id`, backed by the FK column of the referencing table.
+ */
+export class FkIdCursor implements Cursor {
+    constructor(
+        private column: string,
+        private nullable: boolean
+    ) {}
+
+    prop(field: string): Prop {
+        assert(field == 'id', `only id is available via FK column, but got ${field}`)
+        return {type: {kind: 'scalar', name: 'ID'}, nullable: this.nullable}
+    }
+
+    output(field: string): string {
+        this.prop(field)
+        return this.column
+    }
+
+    native(field: string): string {
+        this.prop(field)
+        return this.column
+    }
+
+    ref(field: string): string {
+        this.prop(field)
+        return this.column
+    }
+
+    child(field: string): Cursor {
+        throw unexpectedCase(field)
     }
 }
 

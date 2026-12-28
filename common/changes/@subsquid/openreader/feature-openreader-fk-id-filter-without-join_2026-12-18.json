@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/openreader",
+      "comment": "do not join the referenced table when a filter or sort on a FK relation uses only its `id` (e.g. `where: {owner: {id_in: [...]}}`); the FK column is compared directly. Relations marked with `@disableForeignKeyConstraint` and FKs stored inside JSON objects are still joined",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/openreader"
+}
