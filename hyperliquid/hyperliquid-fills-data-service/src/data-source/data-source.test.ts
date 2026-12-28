@@ -142,7 +142,7 @@ describe('HyperliquidGatewayDataSource', () => {
         } finally {
             if (prev === undefined) {
                 // biome-ignore lint/performance/noDelete: assigning undefined would set TZ to "undefined"
-            delete process.env.TZ
+                delete process.env.TZ
             } else {
                 process.env.TZ = prev
             }
