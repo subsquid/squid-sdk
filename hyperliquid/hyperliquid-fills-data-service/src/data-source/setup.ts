@@ -1,4 +1,5 @@
 import {Block as RawBlock} from '@subsquid/hyperliquid-fills-data'
+import {parseBlockTime} from '@subsquid/hyperliquid-fills-normalization'
 import {GatewayStream} from '@subsquid/hyperliquid-gateway-client'
 import {createLogger} from '@subsquid/logger'
 import {RpcClient} from '@subsquid/rpc-client'
@@ -37,7 +38,7 @@ export function createGatewayStream(client: RpcClient, options: Omit<DataSourceO
         staleness: {
             threshold: options.gatewayStalenessThreshold ?? 60_000,
             timeout: options.gatewayStalenessTimeout ?? 60_000,
-            blockTime: block => Date.parse(block.block_time)
+            blockTime: block => parseBlockTime(block.block_time)
         },
         log: createLogger('sqd:hyperliquid-data-service:gateway')
     })

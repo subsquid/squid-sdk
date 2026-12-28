@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@subsquid/hyperliquid-fills-normalization",
+      "comment": "read zone-less block times as UTC, whatever the timezone of the host; export `parseBlockTime()`",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@subsquid/hyperliquid-fills-normalization"
+}

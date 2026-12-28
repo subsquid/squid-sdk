@@ -59,7 +59,7 @@ export class Mapping implements DataSource<Block> {
             hash: normalized.header.hash,
             parentNumber: block.block_number - 1,
             parentHash: normalized.header.parentHash,
-            timestamp: Date.parse(block.block_time),
+            timestamp: normalized.header.timestamp,
             jsonLineZstd
         }
     }

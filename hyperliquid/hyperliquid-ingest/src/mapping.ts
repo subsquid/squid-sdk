@@ -88,7 +88,21 @@ export function mapRawBlock(raw: raw.Block): Block {
 
 
 function toTimestamp(time: string) {
-    let ts = Date.parse(time)
+    let ts = parseBlockTime(time)
     assert(Number.isSafeInteger(ts))
     return ts
 }
+
+
+/**
+ * Hyperliquid block times are ISO 8601 date-times without a zone designator, in UTC
+ * (e.g. `2025-11-08T03:43:29.065123456`). `Date.parse()` reads a zone-less date-time as local time,
+ * so the `Z` is supplied here: the result must not depend on the timezone of the host.
+ * A time that carries `Z` or an offset keeps it. Digits past milliseconds are truncated.
+ */
+function parseBlockTime(time: string): number {
+    return Date.parse(ZONELESS_TIME.test(time) ? `${time}Z` : time)
+}
+
+
+const ZONELESS_TIME = /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
